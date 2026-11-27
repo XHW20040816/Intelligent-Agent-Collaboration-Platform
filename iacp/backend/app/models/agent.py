@@ -1,0 +1,21 @@
+from sqlalchemy import Column, String, DateTime, JSON
+from app.models.base import Base, TimestampMixin
+
+
+class Agent(Base, TimestampMixin):
+    __tablename__ = "agents"
+    name = Column(String, nullable=False)
+    type = Column(String, nullable=False)
+    model = Column(String, nullable=False, default="")
+    api_format = Column(String, nullable=False, default="openai_chat")
+    api_key_hash = Column(String, nullable=False, default="")        # 加密存储的 API 密钥
+    api_key_prefix = Column(String, nullable=False, default="")       # API 密钥末4位（用于前端显示）
+    base_url = Column(String, nullable=False, default="")             # LLM API 端点（留空则自动推断）
+    capabilities = Column(JSON, default=[])
+    description = Column(String)
+    status = Column(String, default="online")
+    endpoint = Column(String, nullable=False)
+    last_heartbeat = Column(DateTime)
+    last_error = Column(String, nullable=True)
+    # 每个 Agent 的专属令牌（加密存储），空字符串表示沿用共享 AGENT_TOKEN
+    auth_token_enc = Column(String, nullable=False, default="")

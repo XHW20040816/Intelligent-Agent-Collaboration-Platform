@@ -1,0 +1,37 @@
+[
+  {
+    "name": "CodeAgent-01",
+    "type": "code_agent",
+    "script": "agents/code_agent/main.py",
+    "port": 8001,
+    "provider": ""
+  },
+  {
+    "name": "TestAgent-01",
+    "type": "test_agent",
+    "script": "agents/test_agent/main.py",
+    "port": 8002,
+    "provider": ""
+  },
+  {
+    "name": "ReviewAgent-01",
+    "type": "review_agent",
+    "script": "agents/review_agent/main.py",
+    "port": 8003,
+    "provider": ""
+  },
+  {
+    "name": "DocAgent-01",
+    "type": "doc_agent",
+    "script": "agents/doc_agent/main.py",
+    "port": 8004,
+    "provider": ""
+  },
+  {
+    "name": "PlanAgent-01",
+    "type": "plan_agent",
+    "script": "agents/plan_agent/main.py",
+    "port": 8005,
+    "provider": ""
+  }
+]

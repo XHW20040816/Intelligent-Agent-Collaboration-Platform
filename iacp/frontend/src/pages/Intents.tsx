@@ -1,0 +1,309 @@
+﻿import { useState, useEffect } from 'react';
+import { Card, Input, Button, Space, Typography, Tag, List, Spin, Divider, Alert, Steps, Select, Checkbox } from 'antd';
+import { SendOutlined, HistoryOutlined, FolderOutlined, PlusOutlined } from '@ant-design/icons';
+import { intentApi, taskApi, projectApi } from '../api';
+import type { Intent, SemanticContext, Project } from '../types';
+
+
+function renderSemanticContext(ctx: SemanticContext | undefined | null) {
+  if (!ctx) return null;
+
+  return (
+    <>
+      <Divider orientation="left">语义上下文</Divider>
+      <div style={{ background: '#f3eee2', borderRadius: 8, padding: 12, marginBottom: 12, border: '1px solid #e0d8c5' }}>
+        <Space direction="vertical" size="small" style={{ width: '100%' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <Typography.Text strong style={{ fontSize: 13 }}>领域：</Typography.Text>
+            <Tag color="geekblue">{ctx.domain}</Tag>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              (置信度 {ctx.confidence != null ? `${(ctx.confidence * 100).toFixed(0)}%` : '-'})
+            </Typography.Text>
+          </div>
+
+          {Object.keys(ctx.terms || {}).length > 0 && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+              <Typography.Text strong style={{ marginTop: 4, fontSize: 13 }}>术语解释：</Typography.Text>
+              <Space size={[4, 4]} wrap>
+                {Object.entries(ctx.terms).map(([term, def]) => (
+                  <Tag key={term} color="purple" style={{ maxWidth: 400 }} title={def}>
+                    {term}: {def.length > 40 ? def.slice(0, 40) + '...' : def}
+                  </Tag>
+                ))}
+              </Space>
+            </div>
+          )}
+
+          {(ctx.constraints || []).length > 0 && (
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+              <Typography.Text strong style={{ marginTop: 4, fontSize: 13 }}>非功能约束：</Typography.Text>
+              <Space size={[4, 4]} wrap>
+                {ctx.constraints.map((c, i) => (
+                  <Tag key={i} color="cyan">{c}</Tag>
+                ))}
+              </Space>
+            </div>
+          )}
+        </Space>
+      </div>
+    </>
+  );
+}
+
+export default function Intents() {
+  const [userInput, setUserInput] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [currentIntent, setCurrentIntent] = useState<Intent | null>(null);
+  const [history, setHistory] = useState<Intent[]>([]);
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [taskId, setTaskId] = useState<string | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(undefined);
+  const [createNew, setCreateNew] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('');
+
+  useEffect(() => {
+    projectApi.list(1, 200).then(setProjects).catch(() => {});
+  }, []);
+
+  const handleSubmit = async () => {
+    if (!userInput.trim()) return;
+    if (createNew && !newProjectName.trim()) return;
+    setSubmitting(true);
+    setCurrentIntent(null);
+    setTaskId(null);
+    try {
+      const projectId = createNew ? undefined : selectedProjectId;
+      const name = createNew ? newProjectName.trim() : undefined;
+      const result = await intentApi.submit(userInput.trim(), projectId, name);
+      setCurrentIntent(result);
+      setHistory((prev) => [result, ...prev]);
+      if (createNew) {
+        projectApi.list(1, 200).then(setProjects).catch(() => {});
+        setCreateNew(false);
+        setNewProjectName('');
+      }
+    } catch {
+      // error handled by interceptor
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateTask = async () => {
+    if (!currentIntent) return;
+    setCreatingTask(true);
+    try {
+      const task = await taskApi.create(currentIntent.id);
+      setTaskId(task.id);
+    } catch {
+      // error handled
+    } finally {
+      setCreatingTask(false);
+    }
+  };
+
+  return (
+    <div style={{ maxWidth: 900 }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/apollo.jpg')" }}>
+        <div className="page-art-content">
+          <div className="page-art-kicker">Intent Submission · 自然语言驱动</div>
+          <h2 className="page-art-title">意图提交</h2>
+          <p className="page-art-sub">如向神谕陈情：一句话描述所求，系统解析为结构化五元组。</p>
+        </div>
+      </div>
+
+      <Card title="提交开发意图" style={{ marginBottom: 16 }}>
+        <Space.Compact style={{ width: '100%' }}>
+          <Input.TextArea
+            value={userInput}
+            onChange={(e) => setUserInput(e.target.value)}
+            placeholder='用自然语言描述开发任务，例如："帮我用 Python FastAPI 写一个用户登录接口，包含 JWT 认证"'
+            autoSize={{ minRows: 3, maxRows: 6 }}
+            disabled={submitting}
+            onPressEnter={(e) => {
+              if (e.ctrlKey || e.metaKey) { e.preventDefault(); handleSubmit(); }
+            }}
+          />
+        </Space.Compact>
+        <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          {createNew ? (
+            <Input
+              placeholder="输入新项目名称"
+              value={newProjectName}
+              onChange={(e) => setNewProjectName(e.target.value)}
+              style={{ width: 240 }}
+              prefix={<PlusOutlined />}
+            />
+          ) : (
+            <Select
+              allowClear
+              placeholder="选择关联项目（可选）"
+              style={{ width: 260 }}
+              value={selectedProjectId}
+              onChange={setSelectedProjectId}
+              options={projects.map((p) => ({ label: p.name, value: p.id }))}
+              notFoundContent="暂无项目"
+              prefix={<FolderOutlined />}
+            />
+          )}
+          <Checkbox checked={createNew} onChange={(e) => setCreateNew(e.target.checked)}>
+            创建新项目
+          </Checkbox>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+            <Typography.Text type="secondary">Ctrl + Enter 提交</Typography.Text>
+            <Button
+              type="primary"
+              icon={<SendOutlined />}
+              onClick={handleSubmit}
+              loading={submitting}
+              disabled={!userInput.trim()}
+            >
+              {submitting ? '解析中...' : '提交意图'}
+            </Button>
+          </div>
+        </div>
+      </Card>
+
+      {submitting && <Spin tip="LLM 意图解析中..." style={{ display: 'block', margin: '40px auto' }} />}
+
+      {currentIntent && !submitting && (
+        <Card title="意图解析结果" style={{ marginBottom: 16 }}>
+          <Descriptions column={2} size="small" bordered>
+            <Descriptions.Item label="意图类型">
+              <Tag color="blue">{currentIntent.parsed?.intent_type}</Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="置信度">
+              {currentIntent.parsed?.confidence != null
+                ? `${(currentIntent.parsed.confidence * 100).toFixed(0)}%`
+                : '-'}
+            </Descriptions.Item>
+            <Descriptions.Item label="目标" span={2}>
+              {currentIntent.parsed?.target_description}
+            </Descriptions.Item>
+            {currentIntent.parsed?.constraints && (
+              <Descriptions.Item label="技术栈" span={2}>
+                <Space>
+                  {currentIntent.parsed.constraints.language && (
+                    <Tag>{currentIntent.parsed.constraints.language}</Tag>
+                  )}
+                  {currentIntent.parsed.constraints.framework && (
+                    <Tag color="blue">{currentIntent.parsed.constraints.framework}</Tag>
+                  )}
+                </Space>
+              </Descriptions.Item>
+            )}
+          </Descriptions>
+
+          {renderSemanticContext(currentIntent.semantic_context || currentIntent.parsed?.semantic_context)}
+
+          <Divider orientation="left">子任务拆分</Divider>
+          <Steps
+            direction="vertical"
+            size="small"
+            current={-1}
+            items={currentIntent.parsed?.subtasks?.map((st, idx) => ({
+              title: <Typography.Text strong>{st.description}</Typography.Text>,
+              description: (
+                <Space size={4}>
+                  <Tag color="purple">{st.agent_type}</Tag>
+                  <span style={{ fontSize: 12, color: '#8f8677' }}>node_id: {st.node_id}</span>
+                  {st.dependencies?.length > 0 && (
+                    <Tag color="orange">依赖: {st.dependencies.join(', ')}</Tag>
+                  )}
+                </Space>
+              ),
+            }))}
+          />
+
+          {currentIntent.parsed?.requirements && (
+            <>
+              <Divider orientation="left">需求列表</Divider>
+              <ul style={{ paddingLeft: 20 }}>
+                {currentIntent.parsed.requirements.map((r, i) => (
+                  <li key={i}>{r}</li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          <Divider />
+          <Space>
+            <Button
+              type="primary"
+              onClick={handleCreateTask}
+              loading={creatingTask}
+            >
+              创建任务并执行
+            </Button>
+            {taskId && (
+              <Alert
+                type="success"
+                message={`任务已创建: ${taskId.slice(0, 12)}...`}
+                showIcon
+              />
+            )}
+          </Space>
+        </Card>
+      )}
+
+      {history.length > 0 && (
+        <Card title={<><HistoryOutlined /> 历史意图</>} size="small">
+          <List
+            dataSource={history.slice(0, 10)}
+            renderItem={(item) => (
+              <List.Item
+                onClick={() => setCurrentIntent(item)}
+                style={{ cursor: 'pointer' }}
+              >
+                <List.Item.Meta
+                  title={
+                    <Typography.Text ellipsis style={{ maxWidth: 600 }}>
+                      {item.user_input}
+                    </Typography.Text>
+                  }
+                  description={
+                    <Space size={4}>
+                      <Tag>{item.status}</Tag>
+                      {item.parsed?.intent_type && (
+                        <Tag color="blue">{item.parsed.intent_type}</Tag>
+                      )}
+                    </Space>
+                  }
+                />
+              </List.Item>
+            )}
+          />
+        </Card>
+      )}
+    </div>
+  );
+}
+
+function Descriptions({ column, size, bordered, children }: {
+  column: number; size: 'small'; bordered: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: `repeat(${column}, 1fr)`, gap: 0, border: '1px solid #e4dcc9', borderRadius: 8, overflow: 'hidden' }}>
+      {children}
+    </div>
+  );
+}
+
+Descriptions.Item = function ({ label, children, span }: {
+  label: string; children: React.ReactNode; span?: number;
+}) {
+  return (
+    <div style={{
+      padding: '8px 12px',
+      borderBottom: '1px solid #e4dcc9',
+      gridColumn: span ? `span ${span}` : undefined,
+      display: 'flex',
+      gap: 8,
+    }}>
+      <span style={{ color: '#8f8677', fontSize: 13, minWidth: 70 }}>{label}</span>
+      <span style={{ fontSize: 13 }}>{children}</span>
+    </div>
+  );
+};

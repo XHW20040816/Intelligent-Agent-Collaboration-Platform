@@ -1,0 +1,195 @@
+"""自愈模块测试 — 断路器、降级策略、自适应参数。"""
+import pytest
+import pytest_asyncio
+from app.core.self_healing import (
+    CircuitBreaker,
+    get_circuit_breaker,
+    AdaptiveParams,
+    get_degradation_agent_types,
+    HEALING_CONFIG,
+)
+
+
+@pytest_asyncio.fixture
+async def _clean_circuit_state():
+    """清理 Redis 中的断路器状态，避免用例间互相污染。
+
+    断路器状态只有 Redis 一个来源，因此 Redis 不可用时直接跳过状态机用例。
+    每个用例先重建连接池，避免连接池绑定到上一个已关闭的事件循环。
+    """
+    from app.core import self_healing as sh
+    from app.core.redis_client import close_redis
+
+    await close_redis()
+    try:
+        r = await sh.get_circuit_breaker()._get_redis()
+        await r.ping()
+    except Exception:
+        pytest.skip("Redis 不可用，断路器状态机测试依赖 Redis")
+
+    keys = await r.keys("cb:*")
+    if keys:
+        await r.delete(*keys)
+    yield
+    keys = await r.keys("cb:*")
+    if keys:
+        await r.delete(*keys)
+    await close_redis()
+
+
+async def _force_open_timeout(cb, agent_key: str) -> None:
+    """把 OPEN 的 opened_at 置为 0，模拟熔断超时。"""
+    r = await cb._get_redis()
+    await r.hset(cb._key(agent_key), "opened_at", 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("_clean_circuit_state")
+class TestCircuitBreaker:
+    """断路器状态机测试（基于 Redis 的异步实现）。"""
+
+    async def test_initial_state(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-1")
+        assert (await cb.get_state("agent-1")).value == "closed"
+
+    async def test_closed_allows_request(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-1c")
+        assert await cb.allow_request("agent-1c")
+
+    async def test_open_after_threshold(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-1o")
+        threshold = HEALING_CONFIG["circuit_failure_threshold"]
+        for _ in range(threshold):
+            await cb.record_failure("agent-1o")
+        assert (await cb.get_state("agent-1o")).value == "open"
+        assert not await cb.allow_request("agent-1o")
+
+    async def test_half_open_after_timeout(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-2")
+        for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
+            await cb.record_failure("agent-2")
+        assert (await cb.get_state("agent-2")).value == "open"
+        # 模拟 OPEN 超时：将 opened_at 置为很久以前
+        await _force_open_timeout(cb, "agent-2")
+        assert await cb.allow_request("agent-2")
+        assert (await cb.get_state("agent-2")).value == "half_open"
+
+    async def test_half_open_success_to_closed(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-3")
+        # 制造 HALF_OPEN：熔断 → 超时 → 探测放行
+        for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
+            await cb.record_failure("agent-3")
+        await _force_open_timeout(cb, "agent-3")
+        await cb.allow_request("agent-3")
+        assert (await cb.get_state("agent-3")).value == "half_open"
+        # HALF_OPEN 下连续成功 success_to_close 次 → CLOSED
+        for _ in range(HEALING_CONFIG["circuit_success_to_close"]):
+            await cb.record_success("agent-3")
+        assert (await cb.get_state("agent-3")).value == "closed"
+
+    async def test_half_open_failure_back_to_open(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-4")
+        for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
+            await cb.record_failure("agent-4")
+        await _force_open_timeout(cb, "agent-4")
+        await cb.allow_request("agent-4")
+        assert (await cb.get_state("agent-4")).value == "half_open"
+        await cb.record_failure("agent-4")
+        assert (await cb.get_state("agent-4")).value == "open"
+
+    async def test_success_resets_failures(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-5")
+        await cb.record_failure("agent-5")
+        await cb.record_failure("agent-5")
+        await cb.record_success("agent-5")
+        # 两次失败后成功 → 失败计数器归零
+        data = await cb._read("agent-5")
+        assert int(data.get("failures", "0")) == 0
+
+    async def test_reset(self):
+        cb = CircuitBreaker()
+        for _ in range(5):
+            await cb.record_failure("agent-6")
+        await cb.reset("agent-6")
+        assert (await cb.get_state("agent-6")).value == "closed"
+        data = await cb._read("agent-6")
+        assert int(data.get("failures", "0")) == 0
+
+    async def test_singleton(self):
+        cb1 = get_circuit_breaker()
+        cb2 = get_circuit_breaker()
+        assert cb1 is cb2
+
+
+class TestFailOpen:
+    """Redis 不可用时断路器统一 fail-open，不再回落到进程内状态。"""
+
+    @pytest.mark.asyncio
+    async def test_redis_down_allows_request(self, monkeypatch):
+        from app.core import self_healing as sh
+
+        async def _raise(self):
+            raise RuntimeError("redis down in test")
+
+        monkeypatch.setattr(sh.CircuitBreaker, "_get_redis", _raise)
+
+        cb = sh.CircuitBreaker()
+        assert await cb.allow_request("fail-open-1") is True
+        assert (await cb.get_state("fail-open-1")).value == "closed"
+        # 记录成功/失败不应抛异常，也不应产生本地状态
+        await cb.record_success("fail-open-1")
+        await cb.record_failure("fail-open-1")
+        assert not hasattr(sh, "_local_circuit")
+
+
+class TestDegradationChain:
+    """降级策略测试。"""
+
+    def test_full_cycle_degradation(self):
+        chain = get_degradation_agent_types("full_cycle")
+        assert chain == ["code_agent", None]
+
+    def test_single_type_degradation(self):
+        chain = get_degradation_agent_types("code_generation")
+        assert chain == [None]
+
+    def test_unknown_type(self):
+        chain = get_degradation_agent_types("unknown_type")
+        assert chain == [None]
+
+
+class TestAdaptiveParams:
+    """自适应参数测试。"""
+
+    def test_temperature_increases(self):
+        p0 = AdaptiveParams.for_attempt(0)
+        p1 = AdaptiveParams.for_attempt(1)
+        p2 = AdaptiveParams.for_attempt(2)
+        assert p0["temperature"] < p1["temperature"] < p2["temperature"]
+
+    def test_temperature_capped(self):
+        p = AdaptiveParams.for_attempt(10)
+        assert p["temperature"] <= 0.9
+
+    def test_simplify_prompt_attempt_0(self):
+        original = "你需要生成完整的代码，包含导入、类定义、单元测试..."
+        result = AdaptiveParams.simplify_prompt(original, 0)
+        assert result == original
+
+    def test_simplify_prompt_attempt_1(self):
+        original = "A" * 600 + "最终代码"
+        result = AdaptiveParams.simplify_prompt(original, 1)
+        assert len(result) < len(original)
+        assert "核心" in result
+
+    def test_simplify_prompt_attempt_2(self):
+        original = "A" * 300 + "最终代码"
+        result = AdaptiveParams.simplify_prompt(original, 2)
+        assert "不要解释" in result

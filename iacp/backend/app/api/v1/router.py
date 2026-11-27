@@ -1,0 +1,39 @@
+from fastapi import APIRouter
+from app.core.redis_client import redis_health_check
+from app.api.v1.agents import router as agents_router
+from app.api.v1.intents import router as intents_router
+from app.api.v1.tasks import router as tasks_router
+from app.api.v1.executions import router as executions_router
+from app.api.v1.config import router as config_router
+from app.api.v1.knowledge import router as knowledge_router
+from app.api.v1.websocket import router as ws_router
+from app.api.v1.messages import router as messages_router
+from app.api.v1.skills import router as skills_router
+from app.api.v1.projects import router as projects_router
+from app.api.v1.auth import router as auth_router
+from app.api.v1.users import router as users_router
+
+api_router = APIRouter()
+
+
+@api_router.get("/health")
+async def health():
+    redis_ok, redis_msg = await redis_health_check()
+    return {
+        "status": "ok",
+        "redis": redis_msg,
+    }
+
+
+api_router.include_router(agents_router)
+api_router.include_router(intents_router)
+api_router.include_router(tasks_router)
+api_router.include_router(executions_router)
+api_router.include_router(config_router)
+api_router.include_router(knowledge_router)
+api_router.include_router(ws_router)
+api_router.include_router(messages_router)
+api_router.include_router(skills_router)
+api_router.include_router(projects_router)
+api_router.include_router(auth_router)
+api_router.include_router(users_router)
