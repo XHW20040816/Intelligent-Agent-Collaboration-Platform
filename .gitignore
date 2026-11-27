@@ -1,0 +1,41 @@
+# ── Python ──────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+**/venv/
+
+# ── 运行产物 ────────────────────────────────────────────────────────
+*.db
+*.sqlite3
+logs/
+chroma_db/
+**/uploads/projects/
+**/analysis/output/
+
+# ── Node / 前端构建 ─────────────────────────────────────────────────
+node_modules/
+dist/
+.vite/
+*.local
+
+# ── 环境变量与密钥 ──────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+.jwt_secret
+**/.jwt_secret
+
+# ── IDE / 系统 ──────────────────────────────────────────────────────
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# ── 答辩 / 临时材料（不纳入版本控制） ───────────────────────────────
+答辩PPT.html
+答辩PPT.pptx
+.tmp/
+.screenshots/

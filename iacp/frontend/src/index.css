@@ -1,0 +1,741 @@
+/* ═══════════════════════════════════════════════════════════════
+   IACP 视觉系统 · 现代极简 × 古希腊美学
+   米白 / 暖象牙 / 哑光炭灰 / 低饱和陶土金
+   ═══════════════════════════════════════════════════════════════ */
+
+:root {
+  --ivory: #fbf8f1;        /* 米白 */
+  --ivory-deep: #f5f0e4;   /* 暖象牙 */
+  --charcoal: #33302b;    /* 哑光炭灰 */
+  --charcoal-deep: #26231e;
+  --terracotta: #a9825f;   /* 低饱和陶土金 */
+  --bronze: #8c7a5b;
+  --olive: #7d8f69;
+  --brick: #a5574a;
+  --sand: #b08a45;
+  --line: #e0d8c5;
+  --text-main: #33302b;
+  --text-muted: #8f8677;
+  --font-serif: 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', 'Songti SC', SimSun, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--ivory-deep);
+  color: var(--text-main);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+/* ---------- 标题衬线 · 正文无衬线 ---------- */
+h1.ant-typography,
+h2.ant-typography,
+h3.ant-typography,
+h4.ant-typography,
+h5.ant-typography,
+.app-header-title,
+.logo-text,
+.ant-card-head-title,
+.ant-statistic-content {
+  font-family: var(--font-serif);
+  letter-spacing: 0.3px;
+}
+
+/* ---------- 全局滚动条 ---------- */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 122, 91, 0.28);
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 122, 91, 0.5);
+}
+
+/* ═══════════ 侧边栏 · 哑光炭灰 + 柱式竖向肌理 ═══════════ */
+.app-sider {
+  background: linear-gradient(180deg, #34312b 0%, #2c2924 60%, #26231e 100%) !important;
+  box-shadow: 2px 0 24px rgba(38, 35, 30, 0.28);
+  position: relative;
+  z-index: 10;
+}
+
+/* 柱式凹槽肌理（多立克竖线，纤细低透明度） */
+.app-sider::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 9px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(226, 215, 192, 0.09) 0 1px,
+    transparent 1px 4px
+  );
+  border-left: 1px solid rgba(226, 215, 192, 0.14);
+}
+
+.app-sider .ant-menu {
+  background: transparent;
+  padding-top: 8px;
+}
+
+.app-sider .ant-menu-item {
+  color: rgba(231, 220, 198, 0.68);
+  transition: all 0.3s ease;
+}
+
+.app-sider .ant-menu-item:hover {
+  color: #efe6d2;
+  background: rgba(231, 220, 198, 0.07) !important;
+}
+
+/* 选中项：陶土金细竖线 + 柔和底色（模拟柱身线条） */
+.app-sider .ant-menu-item-selected {
+  background: rgba(169, 130, 95, 0.16) !important;
+  color: #ecdfc4 !important;
+  box-shadow: inset 2px 0 0 var(--terracotta);
+}
+
+/* 古希腊图标 · 菜单内收窄至 18px */
+.app-sider .ant-menu-item svg {
+  width: 18px;
+  height: 18px;
+}
+
+.app-logo {
+  padding: 22px 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.app-logo-badge {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(169, 130, 95, 0.14);
+  border: 1px solid rgba(201, 180, 133, 0.42);
+  color: #e6d9c0;
+  flex-shrink: 0;
+}
+
+.logo-text {
+  font-family: "Cinzel", "Trajan Pro", "Times New Roman", "Songti SC", serif;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 3.5px;
+  color: #f3ecdd;
+  white-space: nowrap;
+}
+
+.logo-sub {
+  font-size: 11px;
+  color: rgba(201, 190, 166, 0.85);
+  letter-spacing: 1.4px;
+  white-space: nowrap;
+}
+
+/* ═══════════ 顶栏 ═══════════ */
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 9;
+  background: rgba(251, 248, 241, 0.9) !important;
+  backdrop-filter: saturate(150%) blur(10px);
+  -webkit-backdrop-filter: saturate(150%) blur(10px);
+}
+
+/* 顶栏底部：柱式凹槽装饰线 */
+.app-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 5px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(140, 122, 91, 0.16) 0 1px,
+    transparent 1px 6px
+  );
+}
+
+.app-header-title-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.app-header-title {
+  font-size: 17px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.5px;
+}
+
+/* 标题下方纤细水平装饰线 + 中央菱形 */
+.header-rule {
+  width: 88px;
+  height: 1px;
+  margin-top: 3px;
+  position: relative;
+  background: linear-gradient(
+    90deg,
+    rgba(169, 130, 95, 0) 0%,
+    rgba(169, 130, 95, 0.7) 28%,
+    rgba(169, 130, 95, 0.7) 72%,
+    rgba(169, 130, 95, 0) 100%
+  );
+}
+.header-rule::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  width: 5px;
+  height: 5px;
+  transform: translateX(-50%) rotate(45deg);
+  background: #c8b485;
+  opacity: 0.85;
+}
+
+/* ═══════════ 内容区 · 大理石肌理 ═══════════ */
+.app-content {
+  position: relative;
+  margin: 26px;
+  padding: 34px 38px;
+  background:
+    radial-gradient(120% 90% at 18% 0%, rgba(255, 255, 255, 0.65) 0%, rgba(255, 255, 255, 0) 55%),
+    radial-gradient(90% 70% at 85% 100%, rgba(169, 130, 95, 0.05) 0%, rgba(169, 130, 95, 0) 60%),
+    linear-gradient(158deg, #fbf8f1 0%, #f5f0e4 100%);
+  border-radius: 10px;
+  min-height: 280px;
+  overflow: auto;
+  box-shadow: 0 1px 2px rgba(51, 48, 43, 0.04), 0 10px 32px rgba(51, 48, 43, 0.06);
+  border: 1px solid rgba(224, 216, 197, 0.9);
+}
+
+/* 内容区 · 帕特农神庙水印（融入背景，右上角） */
+.app-content::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 560px;
+  height: 460px;
+  pointer-events: none;
+  background: url('/art/parthenon.jpg') no-repeat center / cover;
+  opacity: 0.05;
+  mix-blend-mode: multiply;
+  filter: sepia(0.35) saturate(0.7) brightness(1.1);
+  -webkit-mask-image: radial-gradient(ellipse 90% 90% at 70% 10%, #000 40%, transparent 80%);
+  mask-image: radial-gradient(ellipse 90% 90% at 70% 10%, #000 40%, transparent 80%);
+}
+
+/* 内容区 · 少女雕像水印（左下角，极低透明度，不干扰阅读） */
+.app-content::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 232px;
+  height: 322px;
+  pointer-events: none;
+  background: url('/art/kore.png') no-repeat left bottom / contain;
+  opacity: 0.09;
+  filter: grayscale(1) brightness(1.02);
+  -webkit-mask-image: radial-gradient(ellipse 88% 88% at 28% 82%, #000 38%, transparent 82%);
+  mask-image: radial-gradient(ellipse 88% 88% at 28% 82%, #000 38%, transparent 82%);
+}
+
+/* ═══════════ 卡片 · 顶部/底部回纹装饰 + 缓慢抬升 ═══════════ */
+.ant-card {
+  position: relative;
+  transition: box-shadow 0.45s ease, transform 0.45s ease;
+}
+
+/* 简化回纹条（纤细、低透明度，仅作边框点缀） */
+.ant-card::before,
+.ant-card::after {
+  content: '';
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  height: 7px;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='7' viewBox='0 0 14 7'%3E%3Cpath d='M1 1H13V6H6V3.5' fill='none' stroke='%23a9825f' stroke-width='1'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  opacity: 0.18;
+}
+.ant-card::before {
+  top: 5px;
+}
+.ant-card::after {
+  bottom: 5px;
+}
+
+.ant-card.hoverable:hover,
+.hover-lift:hover {
+  box-shadow: 0 12px 34px rgba(51, 48, 43, 0.1) !important;
+  transform: translateY(-3px);
+}
+
+/* ═══════════ 状态色（温润庄重） ═══════════ */
+.ant-table-thead > tr > th {
+  font-weight: 600 !important;
+  letter-spacing: 0.2px;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+
+.status-dot.online { background: var(--olive); }
+.status-dot.offline { background: var(--brick); }
+.status-dot.running { background: var(--terracotta); animation: pulse 1.8s infinite; }
+.status-dot.busy { background: var(--sand); }
+.status-dot.completed { background: var(--olive); }
+.status-dot.failed { background: var(--brick); }
+.status-dot.pending { background: #d8d0bc; }
+.status-dot.waiting { background: var(--sand); }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* ═══════════ 预设标签降噪（陶土/橄榄/青铜系） ═══════════ */
+.ant-tag-blue, .ant-tag-geekblue {
+  background: #efe7d6 !important;
+  color: #8a6e4b !important;
+  border-color: #e0d5bc !important;
+}
+.ant-tag-purple {
+  background: #ede2d2 !important;
+  color: #8c7a5b !important;
+  border-color: #decdb4 !important;
+}
+.ant-tag-cyan {
+  background: #e9eddc !important;
+  color: #6e7b52 !important;
+  border-color: #d9e0c4 !important;
+}
+.ant-tag-green {
+  background: #e9eedf !important;
+  color: #5f7050 !important;
+  border-color: #d4dec2 !important;
+}
+.ant-tag-gold {
+  background: #f2e9d3 !important;
+  color: #96813f !important;
+  border-color: #e4d7b4 !important;
+}
+.ant-tag-red, .ant-tag-volcano, .ant-tag-error {
+  background: #f2e1da !important;
+  color: #a5574a !important;
+  border-color: #e4cfc5 !important;
+}
+.ant-tag-orange {
+  background: #f2e9dc !important;
+  color: #a9743f !important;
+  border-color: #e4d5b8 !important;
+}
+.ant-tag-magenta, .ant-tag-pink {
+  background: #efe0dc !important;
+  color: #a56a62 !important;
+  border-color: #e0ccc5 !important;
+}
+
+/* ═══════════ DAG 画布 ═══════════ */
+.dag-container {
+  width: 100%;
+  height: calc(100vh - 200px);
+  border: 1px solid #d8d0bc;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.react-flow__node-dagNode {
+  padding: 12px 20px;
+  border-radius: 4px;
+  font-size: 13px;
+  border: 1px solid #d8d0bc;
+  background: #fbf8f1;
+  min-width: 160px;
+  text-align: center;
+  box-shadow: 0 2px 10px rgba(51, 48, 43, 0.06);
+}
+
+.react-flow__node-dagNode.running {
+  border-color: var(--terracotta);
+  background: #f1e8da;
+}
+
+.react-flow__node-dagNode.completed {
+  border-color: var(--olive);
+  background: #edf0e2;
+}
+
+.react-flow__node-dagNode.failed {
+  border-color: var(--brick);
+  background: #f4e4df;
+}
+
+.react-flow__node-dagNode.pending {
+  border-color: #d8d0bc;
+  background: #f7f3e9;
+}
+
+/* ═══════════ 代码 / 日志 · 哑光炭灰 ═══════════ */
+.code-card {
+  background: #2b2823;
+  border-radius: 8px;
+  padding: 16px;
+  overflow: auto;
+  max-height: 500px;
+}
+
+.code-card pre {
+  color: #cfc8b8;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.stat-card {
+  text-align: center;
+}
+
+.stat-card .ant-statistic-title {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.execution-log {
+  background: #2b2823;
+  border-radius: 8px;
+  padding: 16px;
+  min-height: 360px;
+  max-height: 400px;
+  overflow-y: auto;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 13px;
+  color: #cfc8b8;
+  line-height: 1.8;
+}
+
+.execution-log .log-info { color: #c8b485; }
+.execution-log .log-success { color: #9db08a; }
+.execution-log .log-error { color: #d19287; }
+.execution-log .log-warn { color: #c8a96e; }
+
+/* ═══════════ 艺术英雄横幅 · 帕特农神庙 ═══════════ */
+.hero-art {
+  position: relative;
+  min-height: 240px;
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  background: url('/art/parthenon.jpg') no-repeat center 32% / cover;
+  box-shadow: 0 12px 34px rgba(51, 48, 43, 0.16);
+}
+.hero-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(38, 35, 30, 0.86) 0%,
+    rgba(38, 35, 30, 0.55) 42%,
+    rgba(169, 130, 95, 0.16) 100%
+  );
+}
+
+/* 英雄横幅 · 天使雕像抠图（右侧，与神庙背景叠合） */
+.hero-art-statue {
+  position: absolute;
+  right: 2.5%;
+  bottom: -3%;
+  width: 27%;
+  height: 107%;
+  z-index: 1;
+  pointer-events: none;
+  background: url('/art/angel.png') no-repeat right bottom / contain;
+  opacity: 0.95;
+  filter: grayscale(0.25) contrast(1.06) drop-shadow(0 10px 26px rgba(20, 18, 14, 0.5));
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 12%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 12%);
+}
+
+.hero-art-content {
+  position: relative;
+  z-index: 2;
+  padding: 38px 44px;
+  color: #f3ecdd;
+}
+.hero-art-kicker {
+  font-size: 12px;
+  letter-spacing: 2.5px;
+  color: #c8b485;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+.hero-art-title {
+  font-family: var(--font-serif);
+  font-size: 30px;
+  font-weight: 600;
+  color: #f6efe1;
+  margin: 0 0 10px;
+  letter-spacing: 0.5px;
+}
+.hero-art-sub {
+  font-size: 14px;
+  line-height: 1.7;
+  color: rgba(243, 236, 221, 0.84);
+  max-width: 540px;
+  margin: 0;
+}
+.hero-art-chips {
+  margin-top: 18px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hero-art-chip {
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(200, 180, 133, 0.5);
+  background: rgba(38, 35, 30, 0.35);
+  color: #f0e7d3;
+  font-size: 12.5px;
+}
+
+/* ═══════════ 侧栏 · 大理石胸像幽灵剪影 ═══════════ */
+.sider-art {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 250px;
+  pointer-events: none;
+  background: url('/art/bust.png') no-repeat center bottom / 82% auto;
+  opacity: 0.12;
+  filter: grayscale(1) brightness(0) invert(1);
+  -webkit-mask-image: radial-gradient(ellipse 80% 74% at 50% 98%, #000 30%, transparent 80%);
+  mask-image: radial-gradient(ellipse 80% 74% at 50% 98%, #000 30%, transparent 80%);
+}
+
+/* ═══════════ 页眉艺术横幅（通用） ═══════════ */
+.page-art {
+  position: relative;
+  min-height: 176px;
+  border-radius: 10px;
+  overflow: hidden;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  background-color: #2b2620;
+  background-size: contain;
+  background-position: right center;
+  background-repeat: no-repeat;
+  box-shadow: 0 10px 28px rgba(51, 48, 43, 0.14);
+}
+.page-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(38, 35, 30, 0.97) 0%,
+    rgba(38, 35, 30, 0.94) 32%,
+    rgba(38, 35, 30, 0.74) 55%,
+    rgba(38, 35, 30, 0.22) 78%,
+    rgba(38, 35, 30, 0.06) 100%
+  );
+}
+.page-art-content {
+  position: relative;
+  z-index: 1;
+  padding: 20px 28px;
+  color: #f3ecdd;
+}
+.page-art-kicker {
+  font-size: 11px;
+  letter-spacing: 2.2px;
+  color: #c8b485;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+.page-art-title {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 600;
+  color: #f6efe1;
+  margin: 0;
+}
+.page-art-sub {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: rgba(243, 236, 221, 0.82);
+  margin: 6px 0 0;
+}
+
+/* ═══════════ 代码 / 日志 · 暗调古典纹理（赫拉克勒斯） ═══════════ */
+.code-card,
+.execution-log {
+  background-color: #2b2823;
+  background-image: url('/art/hercules.jpg');
+  background-size: cover;
+  background-position: center 22%;
+  background-blend-mode: soft-light;
+}
+
+/* ═══════════ 登录页 · 神庙与卷轴 ═══════════ */
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  background: var(--ivory-deep);
+}
+
+.login-hero {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 64px 56px;
+  color: #f3ecdd;
+  background: url('/art/parthenon.jpg') no-repeat center center / cover;
+  overflow: hidden;
+}
+
+.login-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(38, 35, 30, 0.42) 0%,
+    rgba(38, 35, 30, 0.78) 62%,
+    rgba(38, 35, 30, 0.94) 100%
+  );
+}
+
+.login-hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.login-hero-mark {
+  margin-bottom: 18px;
+  opacity: 0.92;
+}
+
+.login-hero-kicker {
+  font-size: 11px;
+  letter-spacing: 3px;
+  color: #c8b485;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+
+.login-hero-title {
+  font-family: var(--font-serif);
+  font-size: 46px;
+  line-height: 1.1;
+  color: #f6efe1;
+  margin: 0 0 14px;
+  font-weight: 600;
+}
+
+.login-hero-sub {
+  font-size: 14px;
+  line-height: 1.8;
+  color: rgba(243, 236, 221, 0.82);
+  margin: 0;
+}
+
+.login-panel {
+  width: 520px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 400px;
+  border: 1px solid var(--line);
+  box-shadow: 0 18px 44px rgba(51, 48, 43, 0.12);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.login-brand-sub {
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  color: var(--text-muted);
+}
+
+.login-foot {
+  margin-top: 22px;
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+.header-user {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 900px) {
+  .login-hero {
+    display: none;
+  }
+  .login-panel {
+    width: 100%;
+  }
+}

@@ -1,0 +1,534 @@
+"""
+自愈模块 — 断路器、故障转移、降级策略、自适应重试。
+
+组件:
+- CircuitBreaker: 基于 Redis 的断路器，三种状态 CLOSED → OPEN → HALF_OPEN
+- AgentFailover: 同类型 Agent 故障转移
+- DegradationStrategy: 任务降级 (full_cycle → code_only → description_only)
+- AdaptiveRetry: 自适应参数调整 (降低温度、简化 prompt)
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from enum import Enum
+from typing import Callable, Awaitable, Any
+from loguru import logger
+
+
+async def _check_task_cancelled(task_id: str) -> bool:
+    """检查任务是否已被取消（惰性导入避免循环依赖）。"""
+    if not task_id:
+        return False
+    try:
+        from app.core.redis_client import check_cancellation
+        return await check_cancellation(task_id)
+    except Exception:
+        return False
+
+
+class TaskCancelledError(Exception):
+    """任务已被取消的异常，用于在自愈流程中中断执行。"""
+    pass
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 配置
+# ═══════════════════════════════════════════════════════════════════
+
+HEALING_CONFIG = {
+    "base_backoff_seconds": 5,
+    "max_backoff_seconds": 30,
+    # 断路器参数
+    "circuit_failure_threshold": 3,       # 连续失败 N 次 → OPEN
+    "circuit_half_open_timeout": 60,      # OPEN 后等 N 秒 → HALF_OPEN
+    "circuit_success_to_close": 2,        # HALF_OPEN 需连续成功 N 次 → CLOSED
+    # 故障转移
+    "failover_max_agents": 2,             # 最多尝试 N 个备用 Agent
+    # 降级
+    "degradation_enabled": True,
+}
+
+
+def _get_max_retries() -> int:
+    """获取 max_retries，优先读取 config.settings，回退到默认值。"""
+    try:
+        from app.config import settings
+        return settings.max_retries
+    except Exception:
+        return 3
+
+
+def get_healing_config() -> dict:
+    return HEALING_CONFIG
+
+
+# 断路器状态唯一来源是 Redis。Redis 不可用时统一按「放行」处理（fail-open），
+# 不再维护进程内状态，避免同一 Agent 在不同进程/不同时间出现判定不一致。
+# ═══════════════════════════════════════════════════════════════════
+# 断路器 (Circuit Breaker) — 基于 Redis，多进程共享
+# ═══════════════════════════════════════════════════════════════════
+
+class CircuitState(str, Enum):
+    CLOSED = "closed"         # 正常通行
+    OPEN = "open"             # 熔断，拒绝请求
+    HALF_OPEN = "half_open"   # 试探恢复
+
+
+class CircuitBreaker:
+    """基于 Redis 的断路器，状态机多进程共享。
+
+    每个 Agent 在 Redis 中存储一个 hash (cb:{agent_key})，字段:
+        state, failures, successes, opened_at
+
+    状态机:
+        CLOSED ──(连续失败 >= threshold)──▶ OPEN
+        OPEN ──(超时 timeout 秒后)─────▶ HALF_OPEN
+        HALF_OPEN ──(成功 >= success_to_close)──▶ CLOSED
+        HALF_OPEN ──(再次失败)──────────▶ OPEN
+    """
+
+    PREFIX = "cb:"
+
+    def _key(self, agent_key: str) -> str:
+        return f"{self.PREFIX}{agent_key}"
+
+    async def _get_redis(self):
+        from app.core.redis_client import get_redis
+        return await get_redis()
+
+    async def _read(self, agent_key: str) -> dict:
+        try:
+            r = await self._get_redis()
+            data = await r.hgetall(self._key(agent_key))
+        except Exception as e:
+            logger.warning(f"[CircuitBreaker] Redis 不可用，按 CLOSED 处理: {e}")
+            return {"state": CircuitState.CLOSED, "failures": "0", "successes": "0", "opened_at": "0"}
+        if not data:
+            return {"state": CircuitState.CLOSED, "failures": "0", "successes": "0", "opened_at": "0"}
+        return {k.decode() if isinstance(k, bytes) else k: v.decode() if isinstance(v, bytes) else v for k, v in data.items()}
+
+    async def allow_request(self, agent_key: str) -> bool:
+        """检查是否允许向该 Agent 发送请求。
+
+        原子操作：用 Lua 脚本检查状态，若 OPEN 已超时则自动转到 HALF_OPEN。
+        HALF_OPEN 只允许一个探测请求。Redis 不可达时 fail-open（放行）。
+        """
+        lua = """
+        local key = KEYS[1]
+        local timeout = tonumber(ARGV[1])
+        local now = tonumber(ARGV[2])
+
+        local state = redis.call('HGET', key, 'state') or 'closed'
+        local opened_at = tonumber(redis.call('HGET', key, 'opened_at') or '0')
+
+        if state == 'open' then
+            if now - opened_at >= timeout then
+                redis.call('HSET', key, 'state', 'half_open', 'successes', '0', 'probe', '1', 'opened_at', now)
+                return 1
+            else
+                return 0
+            end
+        elseif state == 'half_open' then
+            local probe = redis.call('HGET', key, 'probe')
+            if probe == '1' then
+                return 0
+            end
+            redis.call('HSET', key, 'probe', '1')
+        end
+        return 1
+        """
+        try:
+            r = await self._get_redis()
+            result = await r.eval(lua, 1, self._key(agent_key),
+                                  HEALING_CONFIG["circuit_half_open_timeout"],
+                                  int(time.time()))
+            return result == 1
+        except Exception as e:
+            logger.warning(f"[CircuitBreaker] Redis 不可用，fail-open 放行: {e}")
+            return True
+
+    async def record_success(self, agent_key: str) -> None:
+        """记录一次成功调用。"""
+        lua = """
+        local key = KEYS[1]
+        local threshold = tonumber(ARGV[1])
+
+        redis.call('HSET', key, 'failures', '0', 'probe', '0')
+
+        local state = redis.call('HGET', key, 'state') or 'closed'
+        if state == 'half_open' then
+            local successes = tonumber(redis.call('HINCRBY', key, 'successes', 1) or '0')
+            if successes >= threshold then
+                redis.call('HSET', key, 'state', 'closed', 'successes', '0', 'probe', '0')
+            end
+        end
+        """
+        try:
+            r = await self._get_redis()
+            await r.eval(lua, 1, self._key(agent_key),
+                         HEALING_CONFIG["circuit_success_to_close"])
+        except Exception as e:
+            logger.warning(f"[CircuitBreaker] Redis 不可用，忽略成功记录: {e}")
+
+    async def record_failure(self, agent_key: str) -> None:
+        """记录一次失败调用。"""
+        lua = """
+        local key = KEYS[1]
+        local threshold = tonumber(ARGV[1])
+        local now = tonumber(ARGV[2])
+
+        local state = redis.call('HGET', key, 'state') or 'closed'
+        local failures = tonumber(redis.call('HINCRBY', key, 'failures', 1) or '0')
+
+        redis.call('HSET', key, 'last_failure_at', now, 'probe', '0')
+
+        if state == 'half_open' then
+            redis.call('HSET', key, 'state', 'open', 'opened_at', now)
+        elseif state == 'closed' and failures >= threshold then
+            redis.call('HSET', key, 'state', 'open', 'opened_at', now)
+        end
+        """
+        try:
+            r = await self._get_redis()
+            await r.eval(lua, 1, self._key(agent_key),
+                         HEALING_CONFIG["circuit_failure_threshold"],
+                         int(time.time()))
+        except Exception as e:
+            logger.warning(f"[CircuitBreaker] Redis 不可用，忽略失败记录: {e}")
+
+    async def get_state(self, agent_key: str) -> CircuitState:
+        data = await self._read(agent_key)
+        return CircuitState(data.get("state", CircuitState.CLOSED))
+
+    async def reset(self, agent_key: str) -> None:
+        try:
+            r = await self._get_redis()
+            await r.delete(self._key(agent_key))
+        except Exception:
+            pass
+
+
+# 全局单例
+_circuit_breaker: CircuitBreaker | None = None
+
+
+def get_circuit_breaker() -> CircuitBreaker:
+    global _circuit_breaker
+    if _circuit_breaker is None:
+        _circuit_breaker = CircuitBreaker()
+    return _circuit_breaker
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 降级策略
+# ═══════════════════════════════════════════════════════════════════
+
+DEGRADATION_CHAIN: dict[str, list[str | None]] = {
+    # full_cycle → 只生成代码 → LLM 纯文本兜底
+    "full_cycle": ["code_agent", None],
+    "code_generation": [None],
+    "test_generation": [None],
+    "code_review": [None],
+    "doc_generation": [None],
+}
+
+
+def get_degradation_agent_types(original_type: str) -> list[str | None]:
+    """获取降级链路。
+
+    None 表示最终兜底：直接用 LLM 以纯文本方式执行，不再走 Agent 协议。
+
+    Example:
+        original_type = "full_cycle"
+        → ["code_agent", None]
+        表示先尝试 code_agent，失败后用 LLM 纯文本
+    """
+    return DEGRADATION_CHAIN.get(original_type, [None])
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 自适应参数调整
+# ═══════════════════════════════════════════════════════════════════
+
+class AdaptiveParams:
+    """根据重试次数动态调整 LLM 调用参数。"""
+
+    @staticmethod
+    def for_attempt(attempt: int, base_temperature: float = 0.3) -> dict:
+        """重试次数越大 → 温度越高（增加随机性尝试不同输出）。"""
+        temp = min(base_temperature + attempt * 0.15, 0.9)
+        return {
+            "temperature": round(temp, 2),
+        }
+
+    @staticmethod
+    def simplify_prompt(base_prompt: str, attempt: int) -> str:
+        """重试时简化 prompt，减少生成复杂度要求。
+
+        attempt 0: 原始 prompt（无修改）
+        attempt 1: 缩短 prompt + 强调"只输出核心内容"
+        attempt 2+: 进一步精简
+        """
+        if attempt == 0:
+            return base_prompt
+        if attempt == 1:
+            short = base_prompt[:500]
+            return f"{short}\n\n注意：请直接输出最核心的结果，不要额外解释，缩短输出。"
+        return f"请简洁输出结果，不要解释:\n{base_prompt[:200]}"
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 指数退避重试 (保留原有功能)
+# ═══════════════════════════════════════════════════════════════════
+
+async def with_retry(
+    fn: Callable[[], Awaitable[Any]],
+    max_retries: int | None = None,
+    on_retry: Callable[[int, Exception], Awaitable[None]] | None = None,
+) -> Any:
+    """带指数退避的重试执行器。"""
+    if max_retries is None:
+        max_retries = _get_max_retries()
+
+    base = HEALING_CONFIG["base_backoff_seconds"]
+    cap = HEALING_CONFIG["max_backoff_seconds"]
+    last_exc: Exception | None = None
+
+    for attempt in range(max_retries + 1):
+        try:
+            return await fn()
+        except Exception as e:
+            last_exc = e
+            if attempt < max_retries:
+                delay = min(base * (2 ** attempt), cap)
+                if on_retry:
+                    await on_retry(attempt + 1, e)
+                await asyncio.sleep(delay)
+
+    raise last_exc  # type: ignore[misc]
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 自愈编排器 (组合断路器 + 故障转移 + 降级)
+# ═══════════════════════════════════════════════════════════════════
+
+class AttemptContext:
+    """单次重试尝试的上下文，传给回调函数。"""
+
+    def __init__(self):
+        self.attempt: int = 0                 # 当前重试次数 (0 = 首次)
+        self.agent_id: str | None = None      # 当前使用的 Agent ID
+        self.agent_type: str = "code_agent"   # 当前尝试的 agent_type
+        self.failed_agent_ids: list[str] = [] # 本子任务已失败的 Agent
+        self.is_degraded: bool = False        # 是否已进入降级模式
+        self.degradation_level: int = 0       # 降级层级
+
+
+async def self_healing_execute(
+    primary_agent_id: str | None,
+    agent_type: str,
+    db,  # AsyncSession
+    execute_with_agent: Callable[[str, str, str], Awaitable[dict]],
+    execute_llm_fallback: Callable[[str, int], Awaitable[dict]],
+    on_attempt: Callable[[AttemptContext, Exception | None], Awaitable[None]] | None = None,
+    query_text: str = "",
+    task_id: str = "",
+    max_attempts: int | None = None,
+) -> dict:
+    """自愈编排：断路器 + 故障转移 + 降级策略 的完整执行流程。
+
+    执行顺序:
+    1. 检查主 Agent 断路器状态
+    2. 断路器关闭 → 尝试主 Agent
+    3. 断路器打开 / 主 Agent 失败 → 查找同类型备用 Agent
+    4. 所有 Agent 不可用 / 失败 → 降级策略
+    5. 降级耗尽 → LLM 纯文本兜底
+
+    Args:
+        primary_agent_id: 首选 Agent ID (可为 None)
+        agent_type: 智能体类型
+        db: 数据库会话
+        execute_with_agent: 使用特定 Agent 执行的函数 (agent_id, agent_type, attempt) -> dict
+        execute_llm_fallback: LLM 兜底函数 (agent_type, attempt) -> dict
+        on_attempt: 每次尝试后的回调，参数 (AttemptContext, 异常或 None)
+        max_attempts: 最大尝试次数；demo 模式传 1 以跳过故障转移与降级
+
+    Returns:
+        执行结果 dict
+
+    Raises:
+        RuntimeError: 所有策略均失败
+    """
+    from app.services.agent_service import (
+        get_agent,
+        list_online_agents,
+        set_agent_error,
+    )
+
+    cb = get_circuit_breaker()
+    ctx = AttemptContext()
+    ctx.agent_type = agent_type
+    ctx.failed_agent_ids = []
+
+    # ─── 阶段 1: 断路器检查 + 主 Agent ────────────────────────────────
+    if primary_agent_id:
+        if await _check_task_cancelled(task_id):
+            raise TaskCancelledError(f"任务 {task_id} 已被取消")
+        if not await cb.allow_request(primary_agent_id):
+            logger.warning(
+                f"[SelfHealing] 断路器 OPEN，跳过主 Agent {primary_agent_id[:8]}..."
+            )
+            ctx.failed_agent_ids.append(primary_agent_id)
+        else:
+            try:
+                ctx.agent_id = primary_agent_id
+                ctx.attempt = 0
+                result = await execute_with_agent(primary_agent_id, agent_type, 0)
+                await cb.record_success(primary_agent_id)
+                if on_attempt:
+                    await on_attempt(ctx, None)
+                return result
+            except Exception as e:
+                await cb.record_failure(primary_agent_id)
+                ctx.failed_agent_ids.append(primary_agent_id)
+                logger.warning(
+                    f"[SelfHealing] 主 Agent {primary_agent_id[:8]} 失败: {e}"
+                )
+
+    # ─── demo 快速模式: 主 Agent 失败后直接 LLM 兜底，不重试/不降级 ───
+    if max_attempts is not None and max_attempts <= 1:
+        if await _check_task_cancelled(task_id):
+            raise TaskCancelledError(f"任务 {task_id} 已被取消")
+        ctx.attempt = 1
+        ctx.is_degraded = True
+        try:
+            result = await execute_llm_fallback(agent_type, ctx.attempt)
+            if on_attempt:
+                await on_attempt(ctx, None)
+            return result
+        except Exception as e:
+            if on_attempt:
+                await on_attempt(ctx, e)
+            raise
+
+    # ─── 阶段 2: 故障转移 — 查找同类型备用 Agent ────────────────────────
+    online_agents = await list_online_agents(db)
+    candidates = []
+    for a in online_agents:
+        if a["type"] == agent_type and a["id"] not in ctx.failed_agent_ids and await cb.allow_request(a["id"]):
+            candidates.append(a)
+
+    # 语义相似度排序：最匹配的备选排在最前
+    if query_text and len(candidates) > 1:
+        try:
+            from app.core.agent_discovery import search_agents
+            scored = await asyncio.to_thread(
+                search_agents, query_text, max(len(candidates), 5)
+            )
+            scored_map = {agent_id: s for agent_id, s in scored}
+            candidates.sort(
+                key=lambda a: scored_map.get(a["id"], -1.0),
+                reverse=True,
+            )
+            logger.info(
+                f"[SelfHealing] 故障转移候选按语义排序: "
+                f"{[(c['name'], round(scored_map.get(c['id'], -1), 2)) for c in candidates[:3]]}"
+            )
+        except Exception:
+            pass
+
+    for idx, alt_agent in enumerate(candidates[:HEALING_CONFIG["failover_max_agents"]]):
+        if await _check_task_cancelled(task_id):
+            raise TaskCancelledError(f"任务 {task_id} 已被取消")
+        alt_id = alt_agent["id"]
+        ctx.agent_id = alt_id
+        ctx.attempt = idx + 1
+
+        try:
+            logger.info(f"[SelfHealing] 故障转移 → 备用 Agent {alt_agent['name']}({alt_id[:8]})")
+            result = await execute_with_agent(alt_id, agent_type, ctx.attempt)
+            await cb.record_success(alt_id)
+            if on_attempt:
+                await on_attempt(ctx, None)
+            return result
+        except Exception as e:
+            await cb.record_failure(alt_id)
+            ctx.failed_agent_ids.append(alt_id)
+            logger.warning(f"[SelfHealing] 备用 Agent {alt_id[:8]} 也失败: {e}")
+            if on_attempt:
+                await on_attempt(ctx, e)
+
+    # ─── 阶段 3: 降级策略 ───────────────────────────────────────────
+    if HEALING_CONFIG["degradation_enabled"]:
+        if await _check_task_cancelled(task_id):
+            raise TaskCancelledError(f"任务 {task_id} 已被取消")
+        degradation_chain = get_degradation_agent_types(agent_type)
+        for level, degraded_type in enumerate(degradation_chain):
+            if degraded_type == agent_type:
+                continue  # 跳过原始类型（已在阶段 1-2 尝试）
+            if degraded_type is None:
+                # 最终兜底: LLM 纯文本
+                logger.info(f"[SelfHealing] 降级至 LLM 纯文本兜底 (level={level})")
+                ctx.is_degraded = True
+                ctx.degradation_level = level
+                try:
+                    result = await execute_llm_fallback(agent_type, ctx.attempt)
+                    if on_attempt:
+                        await on_attempt(ctx, None)
+                    return result
+                except Exception as e:
+                    logger.error(f"[SelfHealing] LLM 兜底失败: {e}")
+                    if on_attempt:
+                        await on_attempt(ctx, e)
+                    break
+
+            # 尝试降级到另一个 agent_type
+            alt_agents = []
+            for a in online_agents:
+                if a["type"] == degraded_type and a["id"] not in ctx.failed_agent_ids and await cb.allow_request(a["id"]):
+                    alt_agents.append(a)
+
+            for alt in alt_agents[:1]:
+                alt_id = alt["id"]
+                ctx.agent_id = alt_id
+                ctx.is_degraded = True
+                ctx.degradation_level = level
+                ctx.attempt += 1
+
+                try:
+                    logger.info(
+                        f"[SelfHealing] 降级 {agent_type} → {degraded_type} "
+                        f"(Agent: {alt['name']}({alt_id[:8]}))"
+                    )
+                    result = await execute_with_agent(alt_id, degraded_type, ctx.attempt)
+                    await cb.record_success(alt_id)
+                    if on_attempt:
+                        await on_attempt(ctx, None)
+                    return result
+                except Exception as e:
+                    await cb.record_failure(alt_id)
+                    ctx.failed_agent_ids.append(alt_id)
+                    logger.warning(f"[SelfHealing] 降级 Agent {alt_id[:8]} 失败: {e}")
+                    if on_attempt:
+                        await on_attempt(ctx, e)
+
+            # 该层级无可用 Agent → 直接用 LLM 按降级类型生成
+            try:
+                logger.info(
+                    f"[SelfHealing] 降级 {agent_type} → LLM({degraded_type})"
+                )
+                ctx.attempt += 1
+                result = await execute_llm_fallback(degraded_type, ctx.attempt)
+                if on_attempt:
+                    await on_attempt(ctx, None)
+                return result
+            except Exception as e:
+                logger.warning(f"[SelfHealing] 降级 LLM({degraded_type}) 失败: {e}")
+                if on_attempt:
+                    await on_attempt(ctx, e)
+
+    raise RuntimeError(
+        f"自愈失败: agent_type={agent_type}, "
+        f"failed_agents={[a[:8] for a in ctx.failed_agent_ids]}"
+    )

@@ -1,0 +1,157 @@
+"""
+WebSocket 端点 — 实时推送任务和子任务状态变更。
+
+使用 Redis Pub/Sub 作为消息总线，WebSocket 作为前端通道。
+客户端连接后同时订阅 task_status 和 subtask_status 两个频道。
+"""
+import asyncio
+import time
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from loguru import logger
+from sqlalchemy import select
+import jwt
+
+from app.config import settings
+from app.api.deps import async_session
+from app.models.task import Task
+from app.core.redis_client import (
+    subscribe_channel,
+    CHANNEL_TASK_STATUS,
+    CHANNEL_SUBTASK_STATUS,
+)
+
+router = APIRouter(tags=["websocket"])
+
+
+def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
+    """读取客户端 token。
+
+    优先从 `Sec-WebSocket-Protocol: iacp-auth, <token>` 读取，避免 token 出现在
+    URL 中被访问日志记录；同时保留 `?token=` 作为兼容旧客户端的回退方案。
+
+    返回 (token, 是否来自子协议)。
+    """
+    raw = websocket.headers.get("sec-websocket-protocol", "")
+    protocols = [p.strip() for p in raw.split(",") if p.strip()]
+    if len(protocols) >= 2 and protocols[0] == "iacp-auth":
+        return protocols[1], True
+    return (websocket.query_params.get("token") or "").strip(), False
+
+
+def _ws_user(token: str) -> dict | None:
+    """校验 WebSocket 连接的 access token。"""
+    if not token:
+        return None
+
+    old_token = (settings.api_token or "").strip()
+    if old_token and token == old_token:
+        return {"id": "api-token", "role": "admin", "username": "api_token"}
+
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"verify_exp": True},
+        )
+    except jwt.InvalidTokenError:
+        return None
+
+    if payload.get("type") != "access":
+        return None
+    return {
+        "id": payload.get("sub", ""),
+        "role": payload.get("role", "user"),
+        "username": payload.get("username", ""),
+    }
+
+
+_AUTH_CACHE_TTL = 30.0
+
+
+async def _may_receive(event: dict, user: dict, cache: dict[str, tuple[bool, float]]) -> bool:
+    """普通用户只能收到自己任务的事件；管理员可接收全部。
+
+    `cache` 是连接级缓存（task_id -> (allowed, expire_at)），避免每个事件都查库。
+    """
+    if user.get("role") == "admin":
+        return True
+    task_id = event.get("task_id")
+    if not task_id:
+        return False
+
+    now = time.monotonic()
+    cached = cache.get(task_id)
+    if cached and cached[1] > now:
+        return cached[0]
+
+    async with async_session() as session:
+        result = await session.execute(
+            select(Task.id).where(Task.id == task_id, Task.owner_id == user.get("id"))
+        )
+        allowed = result.scalar_one_or_none() is not None
+
+    if len(cache) > 512:
+        # 清理过期项，避免长时间连接无限增长
+        for key in [k for k, (_, exp) in cache.items() if exp <= now]:
+            cache.pop(key, None)
+    cache[task_id] = (allowed, now + _AUTH_CACHE_TTL)
+    return allowed
+
+
+@router.websocket("/ws")
+async def websocket_status(
+    websocket: WebSocket,
+):
+    """WebSocket 实时状态推送。
+
+    连接需携带 access token：优先通过 `Sec-WebSocket-Protocol: iacp-auth, <token>`，
+    兼容旧客户端的 `?token=<access_token>`；未通过校验直接以 1008 关闭。
+    连接后自动订阅 task_status 和 subtask_status 两个 Redis 频道，
+    普通用户只会收到自己任务的事件。
+    """
+    token, via_subprotocol = _ws_token(websocket)
+    user = _ws_user(token)
+    if user is None:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept(subprotocol="iacp-auth" if via_subprotocol else None)
+    logger.info(f"[WebSocket] 客户端已连接: {user.get('username')}")
+
+    auth_cache: dict[str, tuple[bool, float]] = {}
+
+    async def forward_channel(channel: str):
+        """从 Redis 频道读取并转发到 WebSocket。"""
+        try:
+            async for event in subscribe_channel(channel):
+                if not await _may_receive(event, user, auth_cache):
+                    continue
+                event["_channel"] = channel
+                await websocket.send_json(event)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.warning(f"[WebSocket] 频道 {channel} 转发异常: {e}")
+
+    tasks = [
+        asyncio.create_task(forward_channel(CHANNEL_TASK_STATUS)),
+        asyncio.create_task(forward_channel(CHANNEL_SUBTASK_STATUS)),
+    ]
+
+    try:
+        # 保持连接，等待客户端消息（作为心跳）
+        while True:
+            data = await websocket.receive_text()
+            if data == "ping":
+                await websocket.send_json({"type": "pong"})
+    except WebSocketDisconnect:
+        logger.info("[WebSocket] 客户端已断开")
+    except Exception:
+        pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        # 等待任务取消完成
+        await asyncio.gather(*tasks, return_exceptions=True)

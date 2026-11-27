@@ -1,0 +1,214 @@
+import asyncio
+import time
+from datetime import datetime, timezone
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from app.models.agent import Agent
+from app.config import settings
+from loguru import logger
+
+
+# 索引重建是重操作（加载 embedding 模型 + encode），放到后台单飞执行
+_rebuild_task: asyncio.Task | None = None
+# 重建期间又有新变更时置位，当前轮结束后再补一轮，避免丢更新
+_rebuild_pending = False
+# Agent 列表轮询的状态刷新节流（秒）
+STATUS_REFRESH_INTERVAL = 10.0
+_last_status_refresh = 0.0
+
+
+async def rebuild_discovery_index(db: AsyncSession) -> None:
+    """从数据库刷新 Agent 语义发现索引。faiss 未安装时静默跳过。"""
+    try:
+        from app.core.agent_discovery import build_index
+        result = await db.execute(select(Agent).where(Agent.status.in_(["online", "busy"])))
+        agents = result.scalars().all()
+        agent_dicts = [
+            {"id": a.id, "name": a.name, "type": a.type, "capabilities": a.capabilities}
+            for a in agents
+        ]
+        await asyncio.to_thread(build_index, agent_dicts)
+    except (ModuleNotFoundError, RuntimeError):
+        pass  # faiss 未安装或加载失败，跳过索引重建
+    except Exception:
+        logger.exception("[AgentDiscovery] 索引重建失败")
+
+
+async def _rebuild_discovery_index_worker() -> None:
+    """后台任务：使用独立 session 重建索引，避免请求内同步等待。"""
+    from app.api.deps import async_session
+    global _rebuild_task, _rebuild_pending
+    try:
+        while True:
+            _rebuild_pending = False
+            async with async_session() as session:
+                await rebuild_discovery_index(session)
+            if not _rebuild_pending:
+                break
+    finally:
+        _rebuild_task = None
+        # 处理「任务即将结束时有新请求」的竞态
+        if _rebuild_pending:
+            schedule_discovery_index_rebuild()
+
+
+def schedule_discovery_index_rebuild() -> None:
+    """调度一次后台索引重建；已有任务在跑时标记补跑，避免丢更新。"""
+    global _rebuild_task, _rebuild_pending
+    if _rebuild_task is not None and not _rebuild_task.done():
+        _rebuild_pending = True
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _rebuild_task = loop.create_task(_rebuild_discovery_index_worker())
+
+
+def _utcnow_naive():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _ensure_naive(dt):
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.replace(tzinfo=None)
+    return dt
+
+
+async def check_heartbeat_and_update(db: AsyncSession, agent: Agent) -> str:
+    """根据 Agent 的最后心跳时间判定在线状态。
+
+    超时判定: 超过 settings.agent_offline_timeout 秒未收到心跳 → offline
+    上线自动恢复: 已有心跳且在超时内 → 保持/恢复 online
+    """
+    if agent.last_heartbeat is None:
+        was_active = agent.status in ("online", "busy", "error")
+        if agent.status != "offline":
+            agent.status = "offline"
+            await db.commit()
+        if was_active:
+            schedule_discovery_index_rebuild()
+        return "offline"
+
+    now = _utcnow_naive()
+    hb = _ensure_naive(agent.last_heartbeat)
+    elapsed = (now - hb).total_seconds()
+
+    if elapsed > settings.agent_offline_timeout:
+        was_active = agent.status in ("online", "busy", "error")
+        if was_active:
+            agent.status = "offline"
+        if was_active:
+            await db.commit()
+            schedule_discovery_index_rebuild()
+        return "offline"
+
+    return agent.status
+
+
+async def refresh_all_agent_status(db: AsyncSession, force: bool = False) -> int:
+    """批量刷新所有 Agent 在线状态。
+
+    默认 10 秒节流，避免前端列表轮询持续写库。
+    Returns:
+        状态发生变更的 Agent 数量
+    """
+    global _last_status_refresh
+    current = time.monotonic()
+    if not force and current - _last_status_refresh < STATUS_REFRESH_INTERVAL:
+        return 0
+    _last_status_refresh = current
+
+    now = _utcnow_naive()
+    changed = 0
+    result = await db.execute(
+        select(Agent).where(Agent.status.in_(["online", "busy", "error"]))
+    )
+    for agent in result.scalars().all():
+        if agent.last_heartbeat is None:
+            agent.status = "offline"
+            changed += 1
+            continue
+        hb = _ensure_naive(agent.last_heartbeat)
+        elapsed = (now - hb).total_seconds()
+        if elapsed > settings.agent_offline_timeout:
+            agent.status = "offline"
+            changed += 1
+    if changed > 0:
+        await db.commit()
+        schedule_discovery_index_rebuild()
+    return changed
+
+
+async def activate_all_agents(db: AsyncSession) -> int:
+    count = 0
+    result = await db.execute(select(Agent))
+    for agent in result.scalars().all():
+        agent.status = "online"
+        agent.last_heartbeat = _utcnow_naive()
+        await asyncio.sleep(0.001)
+        count += 1
+    await db.commit()
+    schedule_discovery_index_rebuild()
+    return count
+
+
+async def list_online_agents(db: AsyncSession) -> list[dict]:
+    await refresh_all_agent_status(db)
+    result = await db.execute(
+        select(Agent).where(Agent.status.in_(["online", "busy"]))
+    )
+    agents = result.scalars().all()
+    return [
+        {"id": a.id, "name": a.name, "type": a.type, "capabilities": a.capabilities}
+        for a in agents
+    ]
+
+
+async def get_agent(db: AsyncSession, agent_id: str) -> dict | None:
+    result = await db.execute(select(Agent).where(Agent.id == agent_id))
+    agent = result.scalar_one_or_none()
+    if not agent:
+        return None
+    await check_heartbeat_and_update(db, agent)
+    return {
+        "id": agent.id, "name": agent.name, "type": agent.type,
+        "endpoint": agent.endpoint, "capabilities": agent.capabilities,
+    }
+
+
+# ─── Agent 状态写入辅助函数 ─────────────────────────────────────────
+
+async def set_agent_busy(db: AsyncSession, agent_id: str) -> bool:
+    result = await db.execute(select(Agent).where(Agent.id == agent_id))
+    agent = result.scalar_one_or_none()
+    if not agent:
+        return False
+    agent.status = "busy"
+    await db.commit()
+    return True
+
+
+async def set_agent_online(db: AsyncSession, agent_id: str) -> bool:
+    result = await db.execute(select(Agent).where(Agent.id == agent_id))
+    agent = result.scalar_one_or_none()
+    if not agent:
+        return False
+    agent.status = "online"
+    agent.last_error = None
+    await db.commit()
+    return True
+
+
+async def set_agent_error(db: AsyncSession, agent_id: str, reason: str = "") -> bool:
+    result = await db.execute(select(Agent).where(Agent.id == agent_id))
+    agent = result.scalar_one_or_none()
+    if not agent:
+        return False
+    agent.status = "error"
+    if reason:
+        agent.last_error = reason[:1000]
+    await db.commit()
+    return True

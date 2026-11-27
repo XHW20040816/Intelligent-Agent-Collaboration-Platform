@@ -1,0 +1,81 @@
+import React from 'react';
+import ReactDOM from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+import { ConfigProvider, theme, App as AntApp } from 'antd';
+import zhCN from 'antd/locale/zh_CN';
+import App from './App';
+import './index.css';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <ConfigProvider
+      locale={zhCN}
+      theme={{
+        algorithm: theme.defaultAlgorithm,
+        token: {
+          colorPrimary: '#a9825f',
+          colorInfo: '#a9825f',
+          colorLink: '#a9825f',
+          colorSuccess: '#7d8f69',
+          colorWarning: '#b08a45',
+          colorError: '#a5574a',
+          colorTextBase: '#33302b',
+          colorBgLayout: '#f5f0e4',
+          colorBgContainer: '#fbf8f1',
+          colorBorder: '#e0d8c5',
+          colorBorderSecondary: '#e8e1d0',
+          borderRadius: 6,
+          fontFamily:
+            "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif",
+          boxShadowTertiary: '0 1px 2px rgba(51, 48, 43, 0.04), 0 4px 16px rgba(51, 48, 43, 0.06)',
+        },
+        components: {
+          Layout: {
+            siderBg: 'transparent',
+            headerBg: 'rgba(251, 248, 241, 0.9)',
+            headerHeight: 64,
+            headerPadding: '0 32px',
+          },
+          Menu: {
+            darkItemBg: 'transparent',
+            darkSubMenuItemBg: 'transparent',
+            darkItemSelectedBg: 'rgba(169, 130, 95, 0.16)',
+            darkItemSelectedColor: '#ecdfc4',
+            darkItemColor: 'rgba(231, 220, 198, 0.68)',
+            itemHeight: 44,
+            itemMarginInline: 12,
+            itemBorderRadius: 6,
+          },
+          Card: {
+            borderRadiusLG: 10,
+            colorBorderSecondary: '#e8e1d0',
+            boxShadowTertiary: '0 1px 2px rgba(51, 48, 43, 0.04), 0 8px 24px rgba(51, 48, 43, 0.06)',
+          },
+          Table: {
+            headerBg: '#f3eee2',
+            headerColor: '#8f8677',
+            headerSplitColor: 'transparent',
+            rowHoverBg: '#f3ede0',
+            borderColor: '#e4dcc9',
+          },
+          Tabs: {
+            itemSelectedColor: '#a9825f',
+            inkBarColor: '#a9825f',
+            horizontalItemPadding: '10px 0',
+          },
+          Button: { borderRadius: 6, controlHeight: 36, fontWeight: 500 },
+          Input: { borderRadius: 6 },
+          Tag: { borderRadiusSM: 4 },
+          Statistic: { titleFontSize: 13, contentFontSize: 28 },
+          Modal: { borderRadiusLG: 10 },
+        },
+      }}
+    >
+      <AntApp>
+        <BrowserRouter>
+          <App />
+        </BrowserRouter>
+      </AntApp>
+    </ConfigProvider>
+  </React.StrictMode>
+);
