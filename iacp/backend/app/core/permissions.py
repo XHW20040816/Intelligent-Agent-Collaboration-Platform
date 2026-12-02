@@ -1,0 +1,124 @@
+"""角色-权限矩阵与路径规则（配置化，避免权限硬编码在中间件里）。
+
+角色：
+- admin      系统管理员，拥有全部权限（含用户、角色管理）；
+- ops_admin  运维管理员：Agent / 技能 / 配置 / 审计 / 消息，不管用户；
+- biz_admin  业务管理员：用户 / 知识库 / 审计 / 消息，不管 Agent 与配置；
+- user       普通用户，仅本人数据。
+
+新增权限点只需改 ROLE_PERMISSIONS 与 PERMISSION_RULES，不动中间件分支。
+"""
+from __future__ import annotations
+
+ROLE_PERMISSIONS: dict[str, set[str]] = {
+    "admin": {"*"},
+    "ops_admin": {
+        "agent:manage", "config:manage", "message:read",
+        "audit:read", "knowledge:manage",
+    },
+    "biz_admin": {
+        "user:manage", "knowledge:manage", "message:read", "audit:read",
+    },
+    "user": set(),
+}
+
+ALL_ROLES = tuple(ROLE_PERMISSIONS)
+ASSIGNABLE_ROLES = ("user", "biz_admin", "ops_admin")
+
+# 运行期角色表（数据库可覆盖/新增），进程内缓存，写入后立即刷新
+_CUSTOM_ROLES: dict[str, set[str]] = {}
+_CUSTOM_LABELS: dict[str, str] = {}
+
+
+def apply_custom_roles(items: list[dict]) -> None:
+    _CUSTOM_ROLES.clear()
+    _CUSTOM_LABELS.clear()
+    for item in items:
+        name = item.get("name")
+        if not name or name in ROLE_PERMISSIONS:
+            continue
+        _CUSTOM_ROLES[name] = set(item.get("permissions") or [])
+        _CUSTOM_LABELS[name] = item.get("label") or name
+
+
+def upsert_custom_role(name: str, permissions: list[str], label: str = "") -> None:
+    if name in ROLE_PERMISSIONS:
+        raise ValueError("内置角色不可覆盖")
+    _CUSTOM_ROLES[name] = set(permissions)
+    _CUSTOM_LABELS[name] = label or name
+
+
+def remove_custom_role(name: str) -> None:
+    _CUSTOM_ROLES.pop(name, None)
+    _CUSTOM_LABELS.pop(name, None)
+
+
+def all_roles() -> list[dict]:
+    result = [
+        {"name": role, "label": role, "permissions": permissions_for_role(role), "builtin": True}
+        for role in ROLE_PERMISSIONS
+    ]
+    result.extend(
+        {
+            "name": name,
+            "label": _CUSTOM_LABELS.get(name, name),
+            "permissions": sorted(perms),
+            "builtin": False,
+        }
+        for name, perms in sorted(_CUSTOM_ROLES.items())
+    )
+    return result
+
+
+def assignable_roles() -> tuple[str, ...]:
+    return tuple(ASSIGNABLE_ROLES) + tuple(sorted(_CUSTOM_ROLES))
+
+
+def _perms_of(role: str | None) -> set[str]:
+    role = role or "user"
+    if role in ROLE_PERMISSIONS:
+        return ROLE_PERMISSIONS[role]
+    return _CUSTOM_ROLES.get(role, set())
+
+
+def permissions_for_role(role: str | None) -> list[str]:
+    perms = _perms_of(role)
+    if "*" in perms:
+        # 展开为稳定排序的显式权限，便于前端与审计展示
+        return ["*"] + sorted(ROLE_PERMISSIONS["ops_admin"] | ROLE_PERMISSIONS["biz_admin"] | {"user:manage"})
+    return sorted(perms)
+
+
+def has_permission(role: str | None, permission: str) -> bool:
+    perms = _perms_of(role)
+    return "*" in perms or permission in perms
+
+
+def required_permission(path: str, method: str) -> str | None:
+    """按路径与方法返回所需权限；None 表示登录即可。"""
+    if method in ("GET", "HEAD", "OPTIONS"):
+        if path.startswith("/api/v1/audit-logs"):
+            return "audit:read"
+        if path.startswith("/api/v1/messages"):
+            return "message:read"
+        if path.startswith("/api/v1/users") and not path.startswith("/api/v1/users/me"):
+            return "user:manage"
+        return None
+
+    if path.startswith("/api/v1/auth"):
+        return None
+    if path.startswith("/api/v1/users/me"):
+        return None
+    if path.startswith("/api/v1/users"):
+        return "user:manage"
+    if path.startswith("/api/v1/config"):
+        return "config:manage"
+    if path.startswith("/api/v1/agents"):
+        return "agent:manage"
+    if path.startswith("/api/v1/skills"):
+        return "agent:manage"
+    if path.startswith("/api/v1/knowledge") and not path.startswith("/api/v1/knowledge/organize"):
+        return "knowledge:manage"
+    if path.startswith("/api/v1/audit-logs"):
+        return "audit:read"
+    return None

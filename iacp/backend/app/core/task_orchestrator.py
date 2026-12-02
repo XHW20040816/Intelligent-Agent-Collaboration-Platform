@@ -1,7 +1,7 @@
 from app.schemas.task import DAGNode, DAGEdge, TaskDAG
 
 
-def build_dag(subtasks: list[dict]) -> TaskDAG:
+def build_dag(subtasks: list[dict], project: dict | None = None) -> TaskDAG:
     nodes = []
     edges = []
     for st in subtasks:
@@ -11,11 +11,12 @@ def build_dag(subtasks: list[dict]) -> TaskDAG:
             description=st["description"],
             input_hint=st.get("input_hint", ""),
             dependencies=[str(d) for d in st.get("dependencies", [])],
+            files=[str(f) for f in st.get("files", []) if isinstance(f, str)],
         )
         nodes.append(node)
         for dep in node.dependencies:
             edges.append(DAGEdge(source=dep, target=node.node_id, data_type="output"))
-    return TaskDAG(nodes=nodes, edges=edges)
+    return TaskDAG(nodes=nodes, edges=edges, project=project or {})
 
 
 def validate_dag(dag: TaskDAG) -> bool:

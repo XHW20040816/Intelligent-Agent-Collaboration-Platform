@@ -1,6 +1,11 @@
 ﻿import { useEffect, useState } from 'react';
 import { Card, Table, Tag, Input, Space, Typography, Modal, Button, App } from 'antd';
-import { ReloadOutlined, SearchOutlined, ArrowRightOutlined, CopyOutlined } from '@ant-design/icons';
+import {
+  ReloadOutlined,
+  SearchOutlined,
+  ArrowRightOutlined,
+  CopyOutlined,
+} from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { messageApi } from '../api';
@@ -43,7 +48,17 @@ function formatContent(content: Record<string, unknown>): React.ReactNode {
     }
   }
   return (
-    <pre style={{ fontSize: 12, maxHeight: 400, overflow: 'auto', background: '#f3eee2', padding: 12, borderRadius: 4, margin: 0 }}>
+    <pre
+      style={{
+        fontSize: 12,
+        maxHeight: 400,
+        overflow: 'auto',
+        background: '#f3eee2',
+        padding: 12,
+        borderRadius: 4,
+        margin: 0,
+      }}
+    >
       {JSON.stringify(content, null, 2)}
     </pre>
   );
@@ -69,11 +84,16 @@ export default function MessagesPage() {
     }
   };
 
-  useEffect(() => { fetchMessages(); }, []);
+  useEffect(() => {
+    fetchMessages();
+  }, []);
 
   const handleFilter = () => {
     const s = sessionFilter.trim();
-    if (!s) { fetchMessages(); return; }
+    if (!s) {
+      fetchMessages();
+      return;
+    }
     fetchMessages(s);
   };
 
@@ -110,10 +130,16 @@ export default function MessagesPage() {
       key: 'path',
       width: 240,
       render: (_, r: Message) => {
-        const senderLabel = r.sender_id.includes('orchestrator') ? '编排器' :
-          r.sender_id.includes('llm:') ? r.sender_id : r.sender_id.slice(0, 14);
-        const receiverLabel = r.receiver_id.includes('orchestrator') ? '编排器' :
-          r.receiver_id.includes('llm:') ? r.receiver_id : r.receiver_id.slice(0, 14);
+        const senderLabel = r.sender_id.includes('orchestrator')
+          ? '编排器'
+          : r.sender_id.includes('llm:')
+            ? r.sender_id
+            : r.sender_id.slice(0, 14);
+        const receiverLabel = r.receiver_id.includes('orchestrator')
+          ? '编排器'
+          : r.receiver_id.includes('llm:')
+            ? r.receiver_id
+            : r.receiver_id.slice(0, 14);
         return (
           <Space size={4}>
             <Typography.Text code style={{ fontSize: 11 }} ellipsis={{ tooltip: r.sender_id }}>
@@ -142,10 +168,7 @@ export default function MessagesPage() {
 
   return (
     <div>
-      <div
-        className="page-art"
-        style={{ backgroundImage: "url('/art/angel.jpg')" }}
-      >
+      <div className="page-art" style={{ backgroundImage: "url('/art/angel.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Message Log · 智能体通信</div>
           <h2 className="page-art-title">消息日志</h2>
@@ -169,7 +192,9 @@ export default function MessagesPage() {
             allowClear
             onClear={() => fetchMessages()}
           />
-          <Button icon={<SearchOutlined />} onClick={handleFilter}>过滤</Button>
+          <Button icon={<SearchOutlined />} onClick={handleFilter}>
+            过滤
+          </Button>
         </Space.Compact>
         <Typography.Text type="secondary" style={{ fontSize: 13 }}>
           共 {messages.length} 条消息
@@ -178,11 +203,17 @@ export default function MessagesPage() {
 
       <Card size="small" styles={{ body: { padding: 0 } }}>
         <Table
+          data-i18n-ignore
           dataSource={messages}
           columns={columns}
           rowKey={(r) => r.id}
           loading={loading}
-          pagination={{ pageSize: 25, size: 'small', showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }}
+          pagination={{
+            pageSize: 25,
+            size: 'small',
+            showSizeChanger: true,
+            showTotal: (t) => `共 ${t} 条`,
+          }}
           size="small"
           scroll={{ x: 750 }}
           onRow={(record) => ({
@@ -190,7 +221,7 @@ export default function MessagesPage() {
               setExpandedRows((prev) =>
                 prev.includes(record.id)
                   ? prev.filter((id) => id !== record.id)
-                  : [...prev, record.id]
+                  : [...prev, record.id],
               );
             },
             style: { cursor: 'pointer' },
@@ -244,19 +275,27 @@ export default function MessagesPage() {
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
             <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
               <div>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>Message ID</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  Message ID
+                </Typography.Text>
                 <br />
-                <Typography.Text code style={{ fontSize: 12 }}>{selectedMsg.msg_id}</Typography.Text>
+                <Typography.Text code style={{ fontSize: 12 }}>
+                  {selectedMsg.msg_id}
+                </Typography.Text>
               </div>
               <div>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>时间</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  时间
+                </Typography.Text>
                 <br />
                 <Typography.Text style={{ fontSize: 13 }}>
                   {dayjs(selectedMsg.timestamp).format('YYYY-MM-DD HH:mm:ss')}
                 </Typography.Text>
               </div>
               <div>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>类型</Typography.Text>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  类型
+                </Typography.Text>
                 <br />
                 <Tag color={PERFORMATIVE_COLORS[selectedMsg.performative]}>
                   {selectedMsg.performative}
@@ -264,7 +303,9 @@ export default function MessagesPage() {
               </div>
               {selectedMsg.in_reply_to && (
                 <div>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>回复</Typography.Text>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    回复
+                  </Typography.Text>
                   <br />
                   <Typography.Text code style={{ fontSize: 11 }}>
                     {selectedMsg.in_reply_to.slice(0, 20)}...

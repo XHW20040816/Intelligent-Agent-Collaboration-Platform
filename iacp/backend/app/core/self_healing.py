@@ -79,7 +79,7 @@ class CircuitBreaker:
     """基于 Redis 的断路器，状态机多进程共享。
 
     每个 Agent 在 Redis 中存储一个 hash (cb:{agent_key})，字段:
-        state, failures, successes, opened_at
+        state, failures, successes, opened_at, probe, probe_token, generation
 
     状态机:
         CLOSED ──(连续失败 >= threshold)──▶ OPEN
@@ -108,12 +108,8 @@ class CircuitBreaker:
             return {"state": CircuitState.CLOSED, "failures": "0", "successes": "0", "opened_at": "0"}
         return {k.decode() if isinstance(k, bytes) else k: v.decode() if isinstance(v, bytes) else v for k, v in data.items()}
 
-    async def allow_request(self, agent_key: str) -> bool:
-        """检查是否允许向该 Agent 发送请求。
-
-        原子操作：用 Lua 脚本检查状态，若 OPEN 已超时则自动转到 HALF_OPEN。
-        HALF_OPEN 只允许一个探测请求。Redis 不可达时 fail-open（放行）。
-        """
+    async def acquire_request(self, agent_key: str) -> tuple[bool, str]:
+        """原子获取执行许可；HALF_OPEN 探测返回用于结果校验的令牌。"""
         lua = """
         local key = KEYS[1]
         local timeout = tonumber(ARGV[1])
@@ -124,76 +120,100 @@ class CircuitBreaker:
 
         if state == 'open' then
             if now - opened_at >= timeout then
-                redis.call('HSET', key, 'state', 'half_open', 'successes', '0', 'probe', '1', 'opened_at', now)
-                return 1
-            else
-                return 0
+                local generation = redis.call('HINCRBY', key, 'generation', 1)
+                redis.call('HSET', key, 'state', 'half_open', 'successes', '0',
+                           'probe', '1', 'probe_token', generation, 'opened_at', now)
+                return {1, tostring(generation)}
             end
+            return {0, ''}
         elseif state == 'half_open' then
             local probe = redis.call('HGET', key, 'probe')
-            if probe == '1' then
-                return 0
+            if probe == '1' and now - opened_at < timeout then
+                return {0, ''}
             end
-            redis.call('HSET', key, 'probe', '1')
+            local generation = redis.call('HINCRBY', key, 'generation', 1)
+            redis.call('HSET', key, 'probe', '1', 'probe_token', generation, 'opened_at', now)
+            return {1, tostring(generation)}
         end
-        return 1
+        return {1, ''}
         """
         try:
             r = await self._get_redis()
             result = await r.eval(lua, 1, self._key(agent_key),
                                   HEALING_CONFIG["circuit_half_open_timeout"],
                                   int(time.time()))
-            return result == 1
+            return bool(result[0]), str(result[1])
         except Exception as e:
             logger.warning(f"[CircuitBreaker] Redis 不可用，fail-open 放行: {e}")
-            return True
+            return True, ""
 
-    async def record_success(self, agent_key: str) -> None:
-        """记录一次成功调用。"""
+    async def allow_request(self, agent_key: str) -> bool:
+        """检查是否允许请求；需要记录探测结果时使用 acquire_request。"""
+        allowed, _ = await self.acquire_request(agent_key)
+        return allowed
+
+    async def record_success(self, agent_key: str, probe_token: str = "") -> None:
+        """记录一次成功调用；过期探测结果不能覆盖新探测或 OPEN 状态。"""
         lua = """
         local key = KEYS[1]
         local threshold = tonumber(ARGV[1])
-
-        redis.call('HSET', key, 'failures', '0', 'probe', '0')
-
+        local probe_token = ARGV[2]
         local state = redis.call('HGET', key, 'state') or 'closed'
+
         if state == 'half_open' then
+            local current_token = redis.call('HGET', key, 'probe_token') or ''
+            if probe_token == '' or current_token ~= probe_token then
+                return 0
+            end
+            redis.call('HSET', key, 'failures', '0', 'probe', '0')
             local successes = tonumber(redis.call('HINCRBY', key, 'successes', 1) or '0')
             if successes >= threshold then
                 redis.call('HSET', key, 'state', 'closed', 'successes', '0', 'probe', '0')
             end
+        elseif state == 'closed' then
+            redis.call('HSET', key, 'failures', '0')
         end
+        return 1
         """
         try:
             r = await self._get_redis()
             await r.eval(lua, 1, self._key(agent_key),
-                         HEALING_CONFIG["circuit_success_to_close"])
+                         HEALING_CONFIG["circuit_success_to_close"],
+                         probe_token)
         except Exception as e:
             logger.warning(f"[CircuitBreaker] Redis 不可用，忽略成功记录: {e}")
 
-    async def record_failure(self, agent_key: str) -> None:
-        """记录一次失败调用。"""
+    async def record_failure(self, agent_key: str, probe_token: str = "") -> None:
+        """记录一次失败调用；过期探测结果不能覆盖新探测或 OPEN 状态。"""
         lua = """
         local key = KEYS[1]
         local threshold = tonumber(ARGV[1])
         local now = tonumber(ARGV[2])
-
+        local probe_token = ARGV[3]
         local state = redis.call('HGET', key, 'state') or 'closed'
-        local failures = tonumber(redis.call('HINCRBY', key, 'failures', 1) or '0')
-
-        redis.call('HSET', key, 'last_failure_at', now, 'probe', '0')
 
         if state == 'half_open' then
-            redis.call('HSET', key, 'state', 'open', 'opened_at', now)
-        elseif state == 'closed' and failures >= threshold then
-            redis.call('HSET', key, 'state', 'open', 'opened_at', now)
+            local current_token = redis.call('HGET', key, 'probe_token') or ''
+            if probe_token == '' or current_token ~= probe_token then
+                return 0
+            end
+            redis.call('HINCRBY', key, 'failures', 1)
+            redis.call('HSET', key, 'state', 'open', 'opened_at', now, 'probe', '0')
+        elseif state == 'closed' then
+            local failures = tonumber(redis.call('HINCRBY', key, 'failures', 1) or '0')
+            redis.call('HSET', key, 'last_failure_at', now)
+            if failures >= threshold then
+                redis.call('HSET', key, 'state', 'open', 'opened_at', now, 'probe', '0')
+            end
         end
+        return 1
         """
         try:
             r = await self._get_redis()
             await r.eval(lua, 1, self._key(agent_key),
                          HEALING_CONFIG["circuit_failure_threshold"],
-                         int(time.time()))
+                         int(time.time()),
+                         probe_token)
         except Exception as e:
             logger.warning(f"[CircuitBreaker] Redis 不可用，忽略失败记录: {e}")
 
@@ -264,18 +284,27 @@ class AdaptiveParams:
 
     @staticmethod
     def simplify_prompt(base_prompt: str, attempt: int) -> str:
-        """重试时简化 prompt，减少生成复杂度要求。
+        """重试时追加"更简短"的收敛指令，但 **不截断 prompt**。
 
-        attempt 0: 原始 prompt（无修改）
-        attempt 1: 缩短 prompt + 强调"只输出核心内容"
-        attempt 2+: 进一步精简
+        历史实现是 `base_prompt[:500]` / `base_prompt[:200]`：code_agent 的 prompt
+        有 500+ 字符，截断把任务描述、用户意图、输出格式示例一起切掉了。
+        第 2 次重试只剩 200 字符的开场白（连任务是什么都没有），模型只能瞎写，
+        于是"自愈重试"反而比首次更差，最后以校验失败告终。
+
+        任务描述是 prompt 里唯一不可省的部分，所以只追加指令、不删内容：
+        降低输出规模靠"少写解释/少写无关文件"，不靠删掉需求。
         """
-        if attempt == 0:
+        if attempt <= 0:
             return base_prompt
         if attempt == 1:
-            short = base_prompt[:500]
-            return f"{short}\n\n注意：请直接输出最核心的结果，不要额外解释，缩短输出。"
-        return f"请简洁输出结果，不要解释:\n{base_prompt[:200]}"
+            return (
+                f"{base_prompt}\n\n"
+                "注意：请直接输出最核心的结果，不要额外解释，缩短输出。"
+            )
+        return (
+            f"{base_prompt}\n\n"
+            "要求：只输出最关键的部分，省略解释性文字和无关文件，不要输出占位代码。"
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -370,12 +399,16 @@ async def self_healing_execute(
     ctx = AttemptContext()
     ctx.agent_type = agent_type
     ctx.failed_agent_ids = []
+    # 记录最后一次失败的真实原因：所有策略耗尽后只抛"自愈失败"会让调用方
+    # （子任务 error_message、前端、日志）看不到根因，排查时只能靠猜。
+    last_error: Exception | None = None
 
     # ─── 阶段 1: 断路器检查 + 主 Agent ────────────────────────────────
     if primary_agent_id:
         if await _check_task_cancelled(task_id):
             raise TaskCancelledError(f"任务 {task_id} 已被取消")
-        if not await cb.allow_request(primary_agent_id):
+        allowed, probe_token = await cb.acquire_request(primary_agent_id)
+        if not allowed:
             logger.warning(
                 f"[SelfHealing] 断路器 OPEN，跳过主 Agent {primary_agent_id[:8]}..."
             )
@@ -385,13 +418,14 @@ async def self_healing_execute(
                 ctx.agent_id = primary_agent_id
                 ctx.attempt = 0
                 result = await execute_with_agent(primary_agent_id, agent_type, 0)
-                await cb.record_success(primary_agent_id)
+                await cb.record_success(primary_agent_id, probe_token)
                 if on_attempt:
                     await on_attempt(ctx, None)
                 return result
             except Exception as e:
-                await cb.record_failure(primary_agent_id)
+                await cb.record_failure(primary_agent_id, probe_token)
                 ctx.failed_agent_ids.append(primary_agent_id)
+                last_error = e
                 logger.warning(
                     f"[SelfHealing] 主 Agent {primary_agent_id[:8]} 失败: {e}"
                 )
@@ -416,15 +450,16 @@ async def self_healing_execute(
     online_agents = await list_online_agents(db)
     candidates = []
     for a in online_agents:
-        if a["type"] == agent_type and a["id"] not in ctx.failed_agent_ids and await cb.allow_request(a["id"]):
+        if a["type"] == agent_type and a["id"] not in ctx.failed_agent_ids:
             candidates.append(a)
 
     # 语义相似度排序：最匹配的备选排在最前
     if query_text and len(candidates) > 1:
         try:
             from app.core.agent_discovery import search_agents
+            valid_ids = {c["id"] for c in candidates}
             scored = await asyncio.to_thread(
-                search_agents, query_text, max(len(candidates), 5)
+                search_agents, query_text, max(len(candidates), 5), valid_ids
             )
             scored_map = {agent_id: s for agent_id, s in scored}
             candidates.sort(
@@ -442,19 +477,23 @@ async def self_healing_execute(
         if await _check_task_cancelled(task_id):
             raise TaskCancelledError(f"任务 {task_id} 已被取消")
         alt_id = alt_agent["id"]
+        allowed, probe_token = await cb.acquire_request(alt_id)
+        if not allowed:
+            continue
         ctx.agent_id = alt_id
         ctx.attempt = idx + 1
 
         try:
             logger.info(f"[SelfHealing] 故障转移 → 备用 Agent {alt_agent['name']}({alt_id[:8]})")
             result = await execute_with_agent(alt_id, agent_type, ctx.attempt)
-            await cb.record_success(alt_id)
+            await cb.record_success(alt_id, probe_token)
             if on_attempt:
                 await on_attempt(ctx, None)
             return result
         except Exception as e:
-            await cb.record_failure(alt_id)
+            await cb.record_failure(alt_id, probe_token)
             ctx.failed_agent_ids.append(alt_id)
+            last_error = e
             logger.warning(f"[SelfHealing] 备用 Agent {alt_id[:8]} 也失败: {e}")
             if on_attempt:
                 await on_attempt(ctx, e)
@@ -478,7 +517,8 @@ async def self_healing_execute(
                         await on_attempt(ctx, None)
                     return result
                 except Exception as e:
-                    logger.error(f"[SelfHealing] LLM 兜底失败: {e}")
+                    logger.error(f"[SelfHealing] LLM 兜底失败: {type(e).__name__}: {e}")
+                    last_error = e
                     if on_attempt:
                         await on_attempt(ctx, e)
                     break
@@ -486,11 +526,14 @@ async def self_healing_execute(
             # 尝试降级到另一个 agent_type
             alt_agents = []
             for a in online_agents:
-                if a["type"] == degraded_type and a["id"] not in ctx.failed_agent_ids and await cb.allow_request(a["id"]):
+                if a["type"] == degraded_type and a["id"] not in ctx.failed_agent_ids:
                     alt_agents.append(a)
 
             for alt in alt_agents[:1]:
                 alt_id = alt["id"]
+                allowed, probe_token = await cb.acquire_request(alt_id)
+                if not allowed:
+                    continue
                 ctx.agent_id = alt_id
                 ctx.is_degraded = True
                 ctx.degradation_level = level
@@ -502,13 +545,14 @@ async def self_healing_execute(
                         f"(Agent: {alt['name']}({alt_id[:8]}))"
                     )
                     result = await execute_with_agent(alt_id, degraded_type, ctx.attempt)
-                    await cb.record_success(alt_id)
+                    await cb.record_success(alt_id, probe_token)
                     if on_attempt:
                         await on_attempt(ctx, None)
                     return result
                 except Exception as e:
-                    await cb.record_failure(alt_id)
+                    await cb.record_failure(alt_id, probe_token)
                     ctx.failed_agent_ids.append(alt_id)
+                    last_error = e
                     logger.warning(f"[SelfHealing] 降级 Agent {alt_id[:8]} 失败: {e}")
                     if on_attempt:
                         await on_attempt(ctx, e)
@@ -524,11 +568,19 @@ async def self_healing_execute(
                     await on_attempt(ctx, None)
                 return result
             except Exception as e:
-                logger.warning(f"[SelfHealing] 降级 LLM({degraded_type}) 失败: {e}")
+                last_error = e
+                logger.warning(
+                    f"[SelfHealing] 降级 LLM({degraded_type}) 失败: {type(e).__name__}: {e}"
+                )
                 if on_attempt:
                     await on_attempt(ctx, e)
 
+    cause = (
+        f"{type(last_error).__name__}: {last_error}"
+        if last_error is not None
+        else "无可用 Agent，且降级链路全部失败"
+    )
     raise RuntimeError(
         f"自愈失败: agent_type={agent_type}, "
-        f"failed_agents={[a[:8] for a in ctx.failed_agent_ids]}"
-    )
+        f"failed_agents={[a[:8] for a in ctx.failed_agent_ids]}, 最后错误={cause}"
+    ) from last_error

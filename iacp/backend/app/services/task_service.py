@@ -48,7 +48,7 @@ async def create_task_from_intent(
         bool(agents_by_type.get("plan_agent")),
     )
 
-    dag = build_dag(subtasks_def)
+    dag = build_dag(subtasks_def, project=intent.parsed.get("project_spec") or {})
 
     # DAG 结构校验：检查依赖完整性 + 无环
     if not validate_dag(dag):
@@ -86,6 +86,9 @@ async def create_task_from_intent(
                 "language": language,
                 "framework": framework,
                 "semantic_context": intent.semantic_context,
+                # 文件级归属 + 项目清单：执行引擎据此注入项目上下文、判定"谁写哪个文件"
+                "files": list(node.files or []),
+                "project": dag.project,
             },
         )
         db.add(sub)
@@ -144,24 +147,40 @@ async def _match_best_agent(
             return candidates[0]
 
         # 语义搜索 — 按描述对同类型 Agent 排序（embedding 为同步阻塞调用）
+        # 传入当前有效候选 id，让陈旧索引（多 worker 下其它进程注册/下线 Agent）自动弃用
+        valid_ids = {c.id for c in candidates}
         scored = await asyncio.to_thread(
-            search_agents, description, max(len(candidates), 5)
+            search_agents, description, max(len(candidates), 5), valid_ids
         )
         scored_ids = {agent_id: score for agent_id, score in scored}
 
-        # 按得分降序，未搜到的排末尾
-        sorted_candidates = sorted(
-            candidates,
-            key=lambda a: scored_ids.get(a.id, -1.0),
-            reverse=True,
+        best_score = max(
+            (scored_ids[c.id] for c in candidates if c.id in scored_ids),
+            default=-1.0,
         )
-        best = sorted_candidates[0]
-        if scored_ids.get(best.id, -1) > 0.3:
+        if best_score > 0.3:
+            # 语义分为主，叠加实时负载：避免把新子任务继续压给 busy 实例
+            from app.core.agent_scheduler import rank_candidates
+            from app.core.agent_metrics import success_rates
+
+            rates = await success_rates([c.id for c in candidates])
+            sorted_candidates = rank_candidates(candidates, scored_ids, success_rates=rates)
+            best = sorted_candidates[0]
             logger.info(
-                f"[AgentDiscovery] 语义匹配: {best.name}({best.id[:8]}) "
-                f"score={scored_ids[best.id]:.2f} for '{description[:40]}'"
+                f"[AgentDiscovery] 语义+负载匹配: {best.name}({best.id[:8]}) "
+                f"score={scored_ids.get(best.id, 0.0):.2f} status={best.status} "
+                f"for '{description[:40]}'"
             )
-        return best
+            return best
+
+        # 最高分 <= 0.3：语义排序不可信（索引陈旧或描述与能力不相关），
+        # 不再静默采用语义顺序，退回确定性的类型匹配默认顺序
+        logger.warning(
+            f"[AgentDiscovery] 语义匹配分数过低 (best={best_score:.2f} <= 0.3)，"
+            f"退回类型匹配默认顺序 (agent_type={agent_type}, "
+            f"description='{description[:40]}')"
+        )
+        return candidates[0]
     except Exception:
         # FAISS 索引未构建或无 agent → 降级为类型匹配
         candidates = agents_by_type.get(agent_type, [])

@@ -1,7 +1,21 @@
 ﻿import { useEffect, useState, useRef, useCallback } from 'react';
-import { Card, Button, Space, Typography, Tag, Progress, List, App, Row, Col, Alert, Popconfirm, Switch } from 'antd';
+import {
+  Card,
+  Button,
+  Space,
+  Typography,
+  Tag,
+  Progress,
+  List,
+  App,
+  Row,
+  Col,
+  Alert,
+  Popconfirm,
+  Switch,
+} from 'antd';
 import { ReloadOutlined, CaretRightOutlined, StopOutlined } from '@ant-design/icons';
-import { taskApi, executionApi, createStatusWebSocket } from '../api';
+import { taskApi, executionApi, tokenStore, createStatusWebSocket } from '../api';
 import type { Task, SubTask } from '../types';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -43,8 +57,12 @@ export default function Executions() {
       addLog('info', `任务 ${taskId.slice(0, 8)}... 开始执行`);
       startPolling(taskId);
       fetchTasks();
-    } catch {
-      message.error('启动失败');
+    } catch (err) {
+      // 并发双击时后端返回 409，把服务端的说明直接展示出来
+      message.error(
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          '启动失败',
+      );
     }
   };
 
@@ -60,8 +78,9 @@ export default function Executions() {
         pollRef.current = undefined;
       }
       addLog('info', `任务执行结束，最终状态: cancelled`);
-    } catch (e: any) {
-      message.error(e?.response?.status === 400 ? '当前状态无法取消' : '取消失败');
+    } catch (e) {
+      const status = (e as { response?: { status?: number } })?.response?.status;
+      message.error(status === 400 ? '当前状态无法取消' : '取消失败');
     }
   };
 
@@ -100,13 +119,14 @@ export default function Executions() {
 
         // 所有子任务已终止 → 停止轮询
         const allTerminal = (t.subtasks || []).every((st: SubTask) =>
-          ['completed', 'failed', 'cancelled'].includes(st.status)
+          ['completed', 'failed', 'cancelled'].includes(st.status),
         );
         const hasCancelled = (t.subtasks || []).some((st: SubTask) => st.status === 'cancelled');
-        const isDone = t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled';
+        const isDone =
+          t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled';
 
         if (allTerminal || isDone) {
-          const finalStatus = isDone ? t.status : (hasCancelled ? 'cancelled' : 'completed');
+          const finalStatus = isDone ? t.status : hasCancelled ? 'cancelled' : 'completed';
           addLog('info', `任务执行结束，最终状态: ${finalStatus}`);
           clearInterval(pollRef.current!);
           pollRef.current = undefined;
@@ -120,7 +140,10 @@ export default function Executions() {
   };
 
   const addLog = (level: string, text: string) => {
-    setLogs((prev) => [...prev.slice(-200), `[${new Date().toLocaleTimeString()}] [${level.toUpperCase()}] ${text}`]);
+    setLogs((prev) => [
+      ...prev.slice(-200),
+      `[${new Date().toLocaleTimeString()}] [${level.toUpperCase()}] ${text}`,
+    ]);
   };
 
   useEffect(() => {
@@ -139,9 +162,16 @@ export default function Executions() {
     let timer: number | undefined;
     let ws: WebSocket | null = null;
 
-    const connect = () => {
+    const connect = async () => {
       if (closed) return;
-      ws = createStatusWebSocket();
+      const accessToken = await tokenStore.ensureFreshAccessToken();
+      if (closed) return;
+      if (!accessToken) {
+        message.error('登录状态已失效，无法建立实时连接');
+        setUseWebSocket(false);
+        return;
+      }
+      ws = createStatusWebSocket(accessToken);
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -151,12 +181,24 @@ export default function Executions() {
       ws.onmessage = (e) => {
         try {
           const event = JSON.parse(e.data);
-          const channel = event._channel || '';
-          if (channel.includes('task_status') && event.task_id) {
-            addLog('info', `[WS] 任务状态: ${event.status}`);
-            fetchTasks();
-          } else if (channel.includes('subtask_status') && event.subtask_id) {
+          // 服务端应用层保活 ping：必须回 pong，否则 90s 空闲会被服务端回收
+          if (event.type === 'ping') {
+            try {
+              ws?.send('pong');
+            } catch {}
+            return;
+          }
+          const channel = String(event._channel || '');
+          // 后端频道名是 iacp:task:status / iacp:subtask:status（冒号分隔），
+          // 同时兼容旧的 task_status 命名，避免推送被静默丢弃。
+          const isTask = channel.includes('task:status') || channel.includes('task_status');
+          const isSubtask =
+            channel.includes('subtask:status') || channel.includes('subtask_status');
+          if (isSubtask && event.subtask_id) {
             addLog('info', `[WS] 子任务状态: ${event.status}`);
+            fetchTasks();
+          } else if (isTask && event.task_id) {
+            addLog('info', `[WS] 任务状态: ${event.status}`);
             fetchTasks();
           }
         } catch {}
@@ -178,7 +220,9 @@ export default function Executions() {
       if (timer) window.clearTimeout(timer);
       ws?.close();
     };
-  }, [useWebSocket]);
+    // 依赖中排除 fetchTasks：其只读取最新任务列表，不参与 WS 生命周期
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useWebSocket, message]);
 
   return (
     <div>
@@ -191,10 +235,15 @@ export default function Executions() {
       </div>
 
       <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>刷新</Button>
+        <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
+          刷新
+        </Button>
         <Space>
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>实时推送</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            实时推送
+          </Typography.Text>
           <Switch
+            aria-label="实时推送"
             checked={useWebSocket}
             onChange={(v) => setUseWebSocket(v)}
             size="small"
@@ -213,7 +262,10 @@ export default function Executions() {
               dataSource={tasks}
               renderItem={(t) => (
                 <List.Item
-                  style={{ cursor: 'pointer', background: selectedTask?.id === t.id ? '#efe7d6' : undefined }}
+                  style={{
+                    cursor: 'pointer',
+                    background: selectedTask?.id === t.id ? '#efe7d6' : undefined,
+                  }}
                   onClick={() => setSelectedTask(t)}
                   extra={
                     <Space>
@@ -222,7 +274,10 @@ export default function Executions() {
                           size="small"
                           type="primary"
                           icon={<CaretRightOutlined />}
-                          onClick={(e) => { e.stopPropagation(); handleStartExecution(t.id); }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleStartExecution(t.id);
+                          }}
                         >
                           执行
                         </Button>
@@ -231,8 +286,13 @@ export default function Executions() {
                         <Popconfirm
                           title="确定要取消执行吗？"
                           description="正在运行的子任务将继续完成，尚未开始的将被跳过。"
-                          onConfirm={(e) => { e?.stopPropagation(); handleCancelExecution(t.id); }}
-                          onCancel={(e) => { e?.stopPropagation(); }}
+                          onConfirm={(e) => {
+                            e?.stopPropagation();
+                            handleCancelExecution(t.id);
+                          }}
+                          onCancel={(e) => {
+                            e?.stopPropagation();
+                          }}
                           okText="确认取消"
                           cancelText="返回"
                         >
@@ -240,7 +300,9 @@ export default function Executions() {
                             size="small"
                             danger
                             icon={<StopOutlined />}
-                            onClick={(e) => { e.stopPropagation(); }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                            }}
                           >
                             取消
                           </Button>
@@ -250,10 +312,16 @@ export default function Executions() {
                   }
                 >
                   <List.Item.Meta
-                    avatar={<span className={`status-dot ${t.status === 'running' ? 'running' : t.status}`} />}
+                    avatar={
+                      <span
+                        className={`status-dot ${t.status === 'running' ? 'running' : t.status}`}
+                      />
+                    }
                     title={
                       <Space>
-                        <Typography.Text code style={{ fontSize: 12 }}>{t.id.slice(0, 10)}...</Typography.Text>
+                        <Typography.Text code style={{ fontSize: 12 }}>
+                          {t.id.slice(0, 10)}...
+                        </Typography.Text>
                         <Tag color={STATUS_COLORS[t.status]}>{t.status}</Tag>
                       </Space>
                     }
@@ -284,7 +352,11 @@ export default function Executions() {
                   if (l.includes('[INFO]')) cls = 'log-info';
                   else if (l.includes('[SUCCESS]')) cls = 'log-success';
                   else if (l.includes('[ERROR]')) cls = 'log-error';
-                  return <div key={i} className={cls}>{l}</div>;
+                  return (
+                    <div key={i} className={cls}>
+                      {l}
+                    </div>
+                  );
                 })
               )}
             </div>
@@ -294,34 +366,64 @@ export default function Executions() {
             <Card title="详情" size="small" style={{ marginTop: 16 }}>
               {selectedTask.subtasks?.map((st) => (
                 <div key={st.id} style={{ marginBottom: 12 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                    }}
+                  >
                     <Typography.Text strong style={{ fontSize: 13 }}>
                       {st.description}
                     </Typography.Text>
                     <Tag color={STATUS_COLORS[st.status]}>{st.status}</Tag>
                   </div>
-                  {['waiting', 'running', 'healing', 'verifying', 'completed', 'failed', 'cancelled'].includes(st.status) && (
+                  {[
+                    'waiting',
+                    'running',
+                    'healing',
+                    'verifying',
+                    'completed',
+                    'failed',
+                    'cancelled',
+                  ].includes(st.status) && (
                     <Progress
                       percent={
-                        st.status === 'waiting' ? 10 :
-                        st.status === 'running' ? 40 :
-                        st.status === 'healing' ? 50 :
-                        st.status === 'verifying' ? 80 :
-                        st.status === 'completed' || st.status === 'cancelled' ? 100 : 0
+                        st.status === 'waiting'
+                          ? 10
+                          : st.status === 'running'
+                            ? 40
+                            : st.status === 'healing'
+                              ? 50
+                              : st.status === 'verifying'
+                                ? 80
+                                : st.status === 'completed' || st.status === 'cancelled'
+                                  ? 100
+                                  : 0
                       }
                       status={
-                        st.status === 'failed' ? 'exception' :
-                        st.status === 'healing' ? 'active' :
-                        st.status === 'waiting' || st.status === 'verifying' ? 'active' :
-                        st.status === 'cancelled' ? 'normal' :
-                        st.status === 'completed' ? 'success' : 'active'
+                        st.status === 'failed'
+                          ? 'exception'
+                          : st.status === 'healing'
+                            ? 'active'
+                            : st.status === 'waiting' || st.status === 'verifying'
+                              ? 'active'
+                              : st.status === 'cancelled'
+                                ? 'normal'
+                                : st.status === 'completed'
+                                  ? 'success'
+                                  : 'active'
                       }
                       strokeColor={
-                        st.status === 'healing' ? '#b07a4f' :
-                        st.status === 'cancelled' ? '#b08a45' :
-                        st.status === 'waiting' ? '#a9825f' :
-                        st.status === 'verifying' ? '#8c7a5b' :
-                        undefined
+                        st.status === 'healing'
+                          ? '#b07a4f'
+                          : st.status === 'cancelled'
+                            ? '#b08a45'
+                            : st.status === 'waiting'
+                              ? '#a9825f'
+                              : st.status === 'verifying'
+                                ? '#8c7a5b'
+                                : undefined
                       }
                       size="small"
                     />

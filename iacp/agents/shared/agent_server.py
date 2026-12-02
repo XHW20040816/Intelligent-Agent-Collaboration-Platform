@@ -18,12 +18,12 @@ import uvicorn
 # ─── 智能体 Prompt 库 ───────────────────────────────────────────────
 
 AGENT_PROMPTS = {
-    "code_agent": """你是一个专业全栈代码生成智能体。根据任务描述，生成一个完整的、结构化的工程项目。
+    "code_agent": """你是一个专业全栈代码生成智能体。你要写的是**一个连贯的项目**，不是互不相干的片段。
 
 语言/框架约束：{language_constraint}
 
 要求：
-- 生成完整的项目结构：如果项目需要多个文件，每段代码块前用注释标明文件路径
+- 生成完整的项目结构：每段代码块前用注释标明文件路径
   格式：### file: path/to/filename.ext
 - 每个文件独立成一个 ```{code_fence_tag} ... ``` 代码块
 - 代码完整可用，包含必要的导入、依赖文件（如 package.json / go.mod / requirements.txt）
@@ -31,16 +31,17 @@ AGENT_PROMPTS = {
 - 添加适当的注释
 - 只输出代码和文件标记，不要额外解释
 
+【项目一致性要求（最重要）】
+- 【项目规划】里"本节点必须输出"的文件就是这次要产出的文件，路径必须完全一致；
+- 不在该列表里的文件由其它节点负责：直接 import 使用，不要重复定义其中的类/函数/常量；
+- 引用别的文件里的符号时，只能使用【相关源码】里给出的**真实签名**，不要臆造函数名或参数；
+- 若某文件给了"接口摘要"，说明正文被省略了，照签名调用即可。
+
 任务描述：{description}
 用户意图：{task_context}
 
-示例输出格式（TypeScript 项目）：
-### file: src/index.ts
-```typescript
-// ... 入口文件代码 ...
-```
-
-如果是单文件项目，直接输出一个代码块即可。""",
+【项目上下文】
+{context}""",
 
     "test_agent": """你是一个测试生成智能体。根据代码和描述，生成完整的单元测试。
 
@@ -118,7 +119,10 @@ def _get_or_create_openai_client(api_key: str, base_url: str) -> "AsyncOpenAI":
     """获取或创建 OpenAI 兼容客户端（按 base_url + key 指纹缓存，避免每次请求新建连接池）。"""
     from openai import AsyncOpenAI
 
-    fingerprint = (base_url, f"{api_key[:8]}:{len(api_key)}")
+    # 用完整 key 的哈希做指纹：前 8 位 + 长度会碰撞，导致复用绑定了错误 key 的 client。
+    # 缓存里不存明文 key，只存摘要。
+    import hashlib
+    fingerprint = (base_url, hashlib.sha256(api_key.encode("utf-8")).hexdigest())
     client = _openai_client_cache.get(fingerprint)
     if client is None:
         kwargs = {"api_key": api_key}
@@ -182,11 +186,21 @@ def _get_llm_client():
     return _llm_client
 
 
-async def _call_llm(messages: list[dict], temperature: float = 0.3, override_config: dict | None = None) -> str:
+async def _call_llm(
+    messages: list[dict],
+    temperature: float = 0.3,
+    override_config: dict | None = None,
+    tools: list[dict] | None = None,
+):
     """调用 LLM。
 
     override_config: 兼容旧版编排器传入的模型配置（当前版本不再下发）。
     正常情况下配置来自 Agent 本地 .env（LLM_PROVIDER / *_API_KEY / *_MODEL）。
+
+    tools: OpenAI 风格工具定义（可选）。传入时返回归一化结果 dict：
+        {"content": str, "tool_calls": [{"id","name","arguments"}],
+         "finish_reason": str}
+    不传时保持旧行为，返回纯文本 str。
     """
     if override_config and override_config.get("api_key") and override_config.get("model"):
         cfg = override_config
@@ -197,24 +211,61 @@ async def _call_llm(messages: list[dict], temperature: float = 0.3, override_con
         cfg = _llm_config
 
     if cfg["api_format"] == OPENAI_COMPATIBLE:
-        return await _call_openai_compatible(cfg, messages, temperature)
+        return await _call_openai_compatible(cfg, messages, temperature, tools=tools)
     elif cfg["api_format"] == ANTHROPIC_MESSAGES:
-        return await _call_anthropic(cfg, messages, temperature)
+        return await _call_anthropic(cfg, messages, temperature, tools=tools)
     else:
         raise ValueError(f"不支持的 API 格式: {cfg['api_format']}")
 
 
-async def _call_openai_compatible(cfg: dict, messages: list[dict], temperature: float) -> str:
+def _normalize_openai_tool_calls(message) -> list[dict]:
+    calls = []
+    for tc in getattr(message, "tool_calls", None) or []:
+        args_raw = tc.function.arguments or ""
+        try:
+            args = json.loads(args_raw) if args_raw.strip() else {}
+            if not isinstance(args, dict):
+                args = {}
+        except (json.JSONDecodeError, TypeError):
+            args = {}
+        calls.append({"id": tc.id or "", "name": tc.function.name or "",
+                      "arguments": args})
+    return calls
+
+
+async def _call_openai_compatible(
+    cfg: dict,
+    messages: list[dict],
+    temperature: float,
+    tools: list[dict] | None = None,
+):
     client = _get_or_create_openai_client(cfg["api_key"], cfg["base_url"])
-    response = await client.chat.completions.create(
-        model=cfg["model"],
-        messages=messages,
-        temperature=temperature,
-    )
-    return response.choices[0].message.content
+    max_tokens = int(os.environ.get("LLM_MAX_TOKENS", "8192"))
+    kwargs = {
+        "model": cfg["model"],
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if tools:
+        kwargs["tools"] = tools
+    response = await client.chat.completions.create(**kwargs)
+    message = response.choices[0].message
+    if tools:
+        return {
+            "content": message.content or "",
+            "tool_calls": _normalize_openai_tool_calls(message),
+            "finish_reason": response.choices[0].finish_reason or "",
+        }
+    return message.content
 
 
-async def _call_anthropic(cfg: dict, messages: list[dict], temperature: float) -> str:
+async def _call_anthropic(
+    cfg: dict,
+    messages: list[dict],
+    temperature: float,
+    tools: list[dict] | None = None,
+):
     """Anthropic Messages API 调用。"""
     import httpx
 
@@ -239,14 +290,25 @@ async def _call_anthropic(cfg: dict, messages: list[dict], temperature: float) -
         "content-type": "application/json",
     }
 
+    max_tokens = int(os.environ.get("LLM_MAX_TOKENS", "8192"))
     body: dict = {
         "model": cfg["model"],
-        "max_tokens": 64000,
+        "max_tokens": max_tokens,
         "temperature": temperature,
         "messages": anthropic_messages,
     }
     if system_prompt:
         body["system"] = system_prompt
+    if tools:
+        # OpenAI tools 格式 → Anthropic {name, description, input_schema}
+        body["tools"] = [
+            {
+                "name": t["function"]["name"],
+                "description": t["function"].get("description", ""),
+                "input_schema": t["function"].get("parameters") or {"type": "object"},
+            }
+            for t in tools
+        ]
 
     async with httpx.AsyncClient(timeout=120) as client:
         resp = await client.post(
@@ -256,10 +318,151 @@ async def _call_anthropic(cfg: dict, messages: list[dict], temperature: float) -
         )
         resp.raise_for_status()
         data = resp.json()
-        for block in data.get("content", []):
-            if block.get("type") == "text":
-                return block["text"]
-        return ""
+        text = "".join(
+            block.get("text", "")
+            for block in data.get("content", [])
+            if block.get("type") == "text"
+        )
+        if tools:
+            tool_calls = [
+                {"id": b.get("id", ""), "name": b.get("name", ""),
+                 "arguments": b.get("input") or {}}
+                for b in data.get("content", [])
+                if b.get("type") == "tool_use"
+            ]
+            return {
+                "content": text,
+                "tool_calls": tool_calls,
+                "finish_reason": data.get("stop_reason") or "",
+            }
+        return text
+
+
+# ─── 流式输出（Agent 侧） ──────────────────────────────────────────
+
+async def _call_llm_stream(
+    messages: list[dict],
+    temperature: float = 0.3,
+    override_config: dict | None = None,
+):
+    """流式调用 LLM，逐段产出正文文本增量。
+
+    与 _call_llm 相同的配置解析；只支持纯文本流，工具调用走 _call_llm(tools=...)。
+    """
+    if override_config and override_config.get("api_key") and override_config.get("model"):
+        cfg = override_config
+    else:
+        global _llm_config
+        if _llm_config is None:
+            _llm_config = _load_agent_model_config()
+        cfg = _llm_config
+
+    if cfg["api_format"] == OPENAI_COMPATIBLE:
+        async for delta in _stream_openai_compatible(cfg, messages, temperature):
+            yield delta
+    elif cfg["api_format"] == ANTHROPIC_MESSAGES:
+        async for delta in _stream_anthropic(cfg, messages, temperature):
+            yield delta
+    else:
+        raise ValueError(f"不支持的 API 格式: {cfg['api_format']}")
+
+
+async def _stream_openai_compatible(cfg: dict, messages: list[dict], temperature: float):
+    client = _get_or_create_openai_client(cfg["api_key"], cfg["base_url"])
+    max_tokens = int(os.environ.get("LLM_MAX_TOKENS", "8192"))
+    produced = False
+    stream = await client.chat.completions.create(
+        model=cfg["model"],
+        messages=messages,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        stream=True,
+    )
+    async for chunk in stream:
+        if not chunk.choices:
+            continue
+        text = getattr(chunk.choices[0].delta, "content", None)
+        if text:
+            produced = True
+            yield text
+    if not produced:
+        raise RuntimeError(f"LLM 流式响应为空（model={cfg['model']}）")
+
+
+async def _stream_anthropic(cfg: dict, messages: list[dict], temperature: float):
+    import httpx
+
+    base_url = (cfg.get("base_url") or "").strip()
+    if not base_url:
+        raise ValueError("Anthropic 格式需要配置 base_url（如 https://api.anthropic.com）")
+
+    system_prompt = ""
+    anthropic_messages: list[dict] = []
+    for msg in messages:
+        role = msg.get("role", "user")
+        content = msg.get("content", "")
+        if role == "system":
+            system_prompt = content
+        elif role in ("user", "assistant"):
+            anthropic_messages.append({"role": role, "content": content})
+
+    headers = {
+        "x-api-key": cfg["api_key"],
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    max_tokens = int(os.environ.get("LLM_MAX_TOKENS", "8192"))
+    body: dict = {
+        "model": cfg["model"],
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "messages": anthropic_messages,
+        "stream": True,
+    }
+    if system_prompt:
+        body["system"] = system_prompt
+
+    produced = False
+    async with httpx.AsyncClient(timeout=300) as client:
+        async with client.stream(
+            "POST", f"{cfg['base_url'].rstrip('/')}/v1/messages",
+            headers=headers, json=body,
+        ) as resp:
+            resp.raise_for_status()
+            data_lines: list[str] = []
+            async for line in resp.aiter_lines():
+                line = line.strip()
+                if not line:
+                    if data_lines:
+                        try:
+                            event = json.loads("\n".join(data_lines))
+                        except json.JSONDecodeError:
+                            event = None
+                        data_lines = []
+                        if not event:
+                            continue
+                        if event.get("type") == "content_block_delta":
+                            text = (event.get("delta") or {}).get("text", "")
+                            if text:
+                                produced = True
+                                yield text
+                        elif event.get("type") == "error":
+                            raise RuntimeError(f"Anthropic 流式错误: {event.get('error')}")
+                    continue
+                if line.startswith("data:"):
+                    data_lines.append(line[5:].strip())
+            if data_lines:
+                try:
+                    event = json.loads("\n".join(data_lines))
+                except json.JSONDecodeError:
+                    event = None
+                if event and event.get("type") == "content_block_delta":
+                    text = (event.get("delta") or {}).get("text", "")
+                    if text:
+                        produced = True
+                        yield text
+    if not produced:
+        raise RuntimeError(f"LLM 流式响应为空（model={cfg['model']}）")
 
 
 # ─── 输出解析 ──────────────────────────────────────────────────────
@@ -287,6 +490,61 @@ LANG_EXT = {
 }
 
 
+FILE_MARKER_PREFIXES = ("### file:", "// file:", "-- file:", "# file:")
+
+
+def _file_marker_from_text(text: str) -> str:
+    for line in reversed((text or "").strip().splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        for prefix in FILE_MARKER_PREFIXES:
+            if line.lower().startswith(prefix):
+                return line.split(":", 1)[1].strip()
+        break
+    return ""
+
+
+def _json_output(raw: str) -> dict | None:
+    """从 LLM 响应里提出 `{"files": ...}` / `{"code": ...}` 形式的 JSON 产物。
+
+    模型经常把 JSON 包在 ```json 围栏里、前后再加一句"以下是代码"，只判断
+    「整段是不是 JSON」会把整段 JSON 当成代码写进 .py 文件。这里依次尝试
+    围栏内 json 块 → 原文整体 → 首尾花括号之间的片段；出现 `### file:` 标记时
+    放弃 JSON 解析，交给文件标记解析器。
+    """
+    if "### file:" in raw:
+        return None
+
+    candidates: list[str] = []
+    if "```" in raw:
+        blocks = raw.split("```")
+        for i in range(1, len(blocks), 2):
+            header, sep, body = blocks[i].partition("\n")
+            if not sep:
+                continue
+            if header.strip().lower() not in ("json", ""):
+                continue
+            candidates.append(body)
+    candidates.append(raw.strip())
+    if "{" in raw and "}" in raw:
+        candidates.append(raw[raw.index("{"): raw.rindex("}") + 1])
+
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if not candidate.startswith("{"):
+            continue
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if isinstance(data.get("files"), dict) or isinstance(data.get("code"), str):
+            return data
+    return None
+
+
 def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") -> dict:
     """解析 LLM 输出，支持多文件代码块和多语言。"""
     raw = raw.strip()
@@ -295,16 +553,12 @@ def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") 
     if agent_type == "plan_agent":
         return {"plan": raw}
 
-    # 尝试 JSON 格式
-    if raw.startswith("{") and raw.endswith("}"):
-        try:
-            data = json.loads(raw)
-            if "files" in data:
-                return {"files": data["files"], "language": data.get("language", fallback_language)}
-            if "code" in data:
-                return {"code": data["code"], "language": data.get("language", fallback_language)}
-        except (json.JSONDecodeError, TypeError):
-            pass
+    # 尝试 JSON 格式（兼容 ```json 围栏与前后夹带解释文字）
+    data = _json_output(raw)
+    if data is not None:
+        if isinstance(data.get("files"), dict):
+            return {"files": data["files"], "language": data.get("language", fallback_language)}
+        return {"code": data["code"], "language": data.get("language", fallback_language)}
 
     # 评审/文档类 Agent 不产出可写入文件系统的 files，避免被文档校验器拒绝
     if agent_type not in ("code_agent", "test_agent"):
@@ -331,11 +585,13 @@ def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") 
             if header and header in LANG_EXT:
                 detected_lang = header
 
-            # 检测文件路径标记
+            if not current_file:
+                current_file = _file_marker_from_text(blocks[i - 1])
+
             lines = code.split("\n")
             if lines:
                 first_line = lines[0].strip()
-                if any(first_line.startswith(p) for p in ("### file:", "// file:", "-- file:", "# file:")):
+                if any(first_line.startswith(p) for p in FILE_MARKER_PREFIXES):
                     current_file = first_line.split("file:", 1)[1].strip()
                     code = "\n".join(lines[1:]).strip()
 
@@ -457,12 +713,8 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
         allow_headers=["*"],
     )
 
-    @app.post("/task")
-    async def handle_task(
-        envelope: IoAEnvelope,
-        x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
-    ):
-        """接收 IoA REQUEST 信封，执行任务，返回 INFORM 或 REJECT。"""
+    def _check_task_auth(x_agent_token: str | None) -> None:
+        """与 /task 一致的令牌校验：配置了令牌则比对，否则仅允许回环地址。"""
         accepted_tokens = [
             _self_token,
             (os.environ.get("AGENT_TASK_TOKEN") or "").strip(),
@@ -484,6 +736,8 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
                     detail="agent 未配置 AGENT_TASK_TOKEN，拒绝非回环地址的请求",
                 )
 
+    def _build_task_messages(envelope: IoAEnvelope) -> tuple[list[dict], str]:
+        """从 IoA 信封构建 LLM messages，返回 (messages, fallback_language)。"""
         content = envelope.content or {}
 
         description = content.get("description", "")
@@ -491,9 +745,7 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
         dependency_context = content.get("context", "")
         language = content.get("language", "python")
         framework = content.get("framework", "")
-        lang_str = language
-        if framework:
-            lang_str = f"{language} + {framework}"
+        lang_str = f"{language} + {framework}" if framework else language
         code_fence_tag = LANG_EXT.get(language.lower(), "python")
 
         prompt_template = AGENT_PROMPTS.get(agent_type, AGENT_PROMPTS["code_agent"])
@@ -514,26 +766,99 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
             {"role": "system", "content": prompt},
             {"role": "user", "content": f"请执行: {description}"},
         ]
+        return messages, language
 
+    async def _execute_task_envelope(envelope: IoAEnvelope) -> dict:
+        """执行 IoA REQUEST，返回 INFORM 或 REJECT 响应信封（非流式路径）。"""
+        messages, language = _build_task_messages(envelope)
         try:
             # 模型配置由 Agent 本地 .env 提供；编排器不再下发明文密钥
             raw = await _call_llm(messages)
             output = _parse_output(raw, agent_type, fallback_language=language)
-
-            resp = _build_response_envelope(
+            return _build_response_envelope(
                 envelope,
                 performative="INFORM",
                 content={"result": output},
             )
-            return resp
-
         except Exception as exc:
-            resp = _build_response_envelope(
+            return _build_response_envelope(
                 envelope,
                 performative="REJECT",
                 content={"error": str(exc)},
             )
-            return resp
+
+    @app.post("/task")
+    async def handle_task(
+        envelope: IoAEnvelope,
+        x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
+    ):
+        """接收 IoA REQUEST 信封，执行任务，返回 INFORM 或 REJECT。"""
+        _check_task_auth(x_agent_token)
+        return await _execute_task_envelope(envelope)
+
+    @app.post("/task/stream")
+    async def handle_task_stream(
+        envelope: IoAEnvelope,
+        x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
+    ):
+        """流式版 /task：SSE 边生成边推送增量，最终以 result/error 事件收尾。
+
+        事件序列：
+          event: delta   data: {"text": "<增量文本>"}    （约 80 字符合并一次，减少帧数）
+          event: result  data: <完整 INFORM 信封 JSON>   （与 /task 返回体一致）
+          event: error   data: <完整 REJECT 信封 JSON>
+
+        编排器拿 result 信封后走与 /task 完全相同的解析逻辑，
+        delta 只用于前端实时展示生成进度，不参与结果判定。
+        """
+        from fastapi.responses import StreamingResponse
+
+        _check_task_auth(x_agent_token)
+        messages, language = _build_task_messages(envelope)
+
+        async def sse():
+            buffer: list[str] = []
+            size = 0
+            try:
+                raw_parts: list[str] = []
+                async for delta in _call_llm_stream(messages):
+                    raw_parts.append(delta)
+                    buffer.append(delta)
+                    size += len(delta)
+                    if size >= 80:
+                        yield (
+                            "event: delta\ndata: "
+                            + json.dumps({"text": "".join(buffer)}, ensure_ascii=False)
+                            + "\n\n"
+                        )
+                        buffer, size = [], 0
+                if buffer:
+                    yield (
+                        "event: delta\ndata: "
+                        + json.dumps({"text": "".join(buffer)}, ensure_ascii=False)
+                        + "\n\n"
+                    )
+                raw = "".join(raw_parts)
+                output = _parse_output(raw, agent_type, fallback_language=language)
+                resp = _build_response_envelope(
+                    envelope,
+                    performative="INFORM",
+                    content={"result": output},
+                )
+                yield f"event: result\ndata: {json.dumps(resp, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                resp = _build_response_envelope(
+                    envelope,
+                    performative="REJECT",
+                    content={"error": str(exc)},
+                )
+                yield f"event: error\ndata: {json.dumps(resp, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            sse(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.get("/health")
     async def health():

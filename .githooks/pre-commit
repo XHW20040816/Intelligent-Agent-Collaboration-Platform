@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+cd "$(dirname "$0")/../iacp/frontend"
+npx --no-install lint-staged

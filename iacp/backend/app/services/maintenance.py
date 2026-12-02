@@ -1,0 +1,244 @@
+"""messages 表维护：按时间保留 + 单会话条数上限。
+
+messages 是 IoA 协议审计日志：每个 REQUEST / INFORM / LLM 调用都会落一条，
+一个任务跑下来就是几十上百行。没有清理的话这张表只会单向增长，最终拖慢
+`GET /messages?session_id=...` 与备份。这里做两件互不冲突的事：
+
+1. **按时间清理**：删掉 `timestamp < now - retention_days` 的历史。
+   分批删除（每批 `message_cleanup_batch` 条）避免一次性长事务长时间占表锁。
+2. **按会话封顶**：单个 session（= 单个 task）只保留最新 N 条。
+   长任务 / 大量重试会在一个会话里堆到上千条，靠"按时间"清不掉（都还新）。
+
+两条保护：
+- 正在 pending/running 的任务对应会话**不参与封顶**，避免把正在进行的协议
+  日志删掉（前端执行详情会突然变空）。
+- 多 worker 部署时用 Redis 锁保证同一时刻只有一个进程在清理。
+
+可验证性（本轮新增）：以前清理 0 条和不跑清理在日志上完全一样，看不出
+"保留 365 天"和"忘记配置"的区别。现在每次清理都输出一份扫描报告
+（库内总量 / 最老消息 / 待删条数 / 阈值），并支持 dry-run 只报数不删。
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from loguru import logger
+from sqlalchemy import delete, func, select
+
+from app.config import settings
+from app.core.time_utils import iso_utc
+from app.models.message import Message
+from app.models.task import Task
+
+CLEANUP_LOCK = "maintenance:messages"
+
+
+def _utcnow_naive() -> datetime:
+    """与 Message.timestamp 一致：naive UTC（asyncpg 不接受 aware 绑定）。"""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+async def message_stats(
+    *,
+    session_factory=None,
+    retention_days: Optional[int] = None,
+    max_per_session: Optional[int] = None,
+) -> dict:
+    """只读盘点：库里有多少、最老多老、按当前阈值能删多少。
+
+    这是"清理 0 条"的解释器：0 条可能是对的（数据都还没到期），也可能
+    是阈值没生效。看这几个数就知道是哪种。
+    """
+    if session_factory is None:
+        from app.api.deps import async_session as session_factory
+
+    days = settings.message_retention_days if retention_days is None else retention_days
+    keep = settings.message_max_per_session if max_per_session is None else max_per_session
+
+    async with session_factory() as db:
+        total = (await db.execute(select(func.count()).select_from(Message))).scalar() or 0
+        oldest, newest = (
+            await db.execute(select(func.min(Message.timestamp), func.max(Message.timestamp)))
+        ).one()
+
+        cutoff = _utcnow_naive() - timedelta(days=days) if days and days > 0 else None
+        expired = 0
+        if cutoff is not None:
+            expired = (
+                await db.execute(
+                    select(func.count()).select_from(Message).where(Message.timestamp < cutoff)
+                )
+            ).scalar() or 0
+
+        over_cap = 0
+        max_session = 0
+        if keep and keep > 0:
+            row = (
+                await db.execute(
+                    select(Message.session_id, func.count().label("n"))
+                    .group_by(Message.session_id)
+                    .order_by(func.count().desc())
+                    .limit(1)
+                )
+            ).first()
+            if row:
+                max_session = int(row[1] or 0)
+                over_cap = max(0, max_session - keep)
+
+    return {
+        "total": int(total),
+        "oldest": oldest,
+        "newest": newest,
+        "retention_days": days,
+        "cutoff": cutoff,
+        "eligible_by_age": int(expired),
+        "max_per_session": keep,
+        "largest_session": int(max_session),
+        "eligible_by_cap": int(over_cap),
+    }
+
+
+async def purge_messages(
+    *,
+    session_factory=None,
+    retention_days: Optional[int] = None,
+    max_per_session: Optional[int] = None,
+    batch_size: Optional[int] = None,
+    max_sessions: Optional[int] = None,
+    dry_run: bool = False,
+) -> dict:
+    """执行一次清理，返回删除统计。
+
+    参数留空则取 settings；显式传值便于测试与手工运维调用。
+    dry_run=True 时只统计不删除（用于验证阈值是否真的生效）。
+    """
+    if session_factory is None:
+        from app.api.deps import async_session as session_factory
+
+    days = settings.message_retention_days if retention_days is None else retention_days
+    keep = settings.message_max_per_session if max_per_session is None else max_per_session
+    batch = max(1, int(batch_size or settings.message_cleanup_batch))
+    max_sess = max(
+        0, int(max_sessions if max_sessions is not None
+               else settings.message_cleanup_max_sessions)
+    )
+
+    stats = {
+        "deleted_by_age": 0,
+        "deleted_by_cap": 0,
+        "sessions_trimmed": 0,
+        "scanned": 0,
+        "dry_run": dry_run,
+    }
+
+    async with session_factory() as db:
+        # ── 1. 按时间清理 ──
+        if days and days > 0:
+            cutoff = _utcnow_naive() - timedelta(days=days)
+            stats["cutoff"] = iso_utc(cutoff)
+            stats["scanned"] = (
+                await db.execute(select(func.count()).select_from(Message))
+            ).scalar() or 0
+
+            if dry_run:
+                stats["deleted_by_age"] = (
+                    await db.execute(
+                        select(func.count()).select_from(Message)
+                        .where(Message.timestamp < cutoff)
+                    )
+                ).scalar() or 0
+            else:
+                while True:
+                    ids = (
+                        await db.execute(
+                            select(Message.id)
+                            .where(Message.timestamp < cutoff)
+                            .limit(batch)
+                        )
+                    ).scalars().all()
+                    if not ids:
+                        break
+                    result = await db.execute(delete(Message).where(Message.id.in_(ids)))
+                    await db.commit()
+                    deleted = result.rowcount or 0
+                    stats["deleted_by_age"] += deleted
+                    if deleted == 0:
+                        # 并发删除导致这一批已被清掉，避免死循环
+                        break
+
+        # ── 2. 按会话封顶 ──
+        if keep and keep > 0 and max_sess > 0:
+            active_tasks = select(Task.id).where(Task.status.in_(("pending", "running")))
+            hottest = (
+                await db.execute(
+                    select(Message.session_id, func.count().label("n"))
+                    .where(Message.session_id.notin_(active_tasks))
+                    .group_by(Message.session_id)
+                    .having(func.count() > keep)
+                    .order_by(func.count().desc())
+                    .limit(max_sess)
+                )
+            ).all()
+            for session_id, count in hottest:
+                to_delete = int(count) - keep
+                if dry_run:
+                    stats["deleted_by_cap"] += max(0, to_delete)
+                    stats["sessions_trimmed"] += 1
+                    continue
+                keep_ids = (
+                    select(Message.id)
+                    .where(Message.session_id == session_id)
+                    .order_by(Message.timestamp.desc(), Message.id.desc())
+                    .limit(keep)
+                )
+                result = await db.execute(
+                    delete(Message).where(
+                        Message.session_id == session_id,
+                        Message.id.notin_(keep_ids),
+                    )
+                )
+                await db.commit()
+                deleted = result.rowcount or 0
+                if deleted:
+                    stats["deleted_by_cap"] += deleted
+                    stats["sessions_trimmed"] += 1
+
+    return stats
+
+
+async def run_message_cleanup() -> dict:
+    """周期性清理入口：多 worker 下只让一个进程动手。
+
+    锁 TTL 取清理周期，避免持有者崩溃后锁永远不释放；持有者本来就在一个周期
+    内完成清理，重复执行也不会出问题（删除都是幂等的）。
+    """
+    if not settings.message_cleanup_enabled:
+        logger.debug("[Maintenance] messages 清理已关闭（MESSAGE_CLEANUP_ENABLED=false）")
+        return {}
+
+    from app.core.redis_client import acquire_lock, release_lock
+
+    interval = max(60, settings.message_cleanup_interval)
+    token = await acquire_lock(CLEANUP_LOCK, ttl_seconds=interval, retry_times=0)
+    if token is None:
+        # 别的 worker 正在清理，本次跳过
+        logger.debug("[Maintenance] 另一个 worker 正在清理 messages，本次跳过")
+        return {}
+
+    try:
+        stats = await purge_messages()
+    finally:
+        await release_lock(CLEANUP_LOCK, token)
+
+    # 无论删没删都打一行：删除 0 条到底是"没有到期数据"还是"清理没生效"，
+    # 只能靠扫描量 + 阈值说清楚。这行日志就是证据。
+    logger.info(
+        f"[Maintenance] messages 清理完成：扫描 {stats.get('scanned', 0)} 条，"
+        f"阈值 {settings.message_retention_days} 天"
+        f"（cutoff={stats.get('cutoff', '-')}），"
+        f"过期删除 {stats['deleted_by_age']} 条，"
+        f"超单会话 {settings.message_max_per_session} 条删除 {stats['deleted_by_cap']} 条"
+        f"（{stats['sessions_trimmed']} 个会话）"
+    )
+    return stats

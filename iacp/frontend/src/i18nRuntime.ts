@@ -1,0 +1,155 @@
+/**
+ * 全站界面文案翻译层。
+ *
+ * 项目页面数量多、文案分散在各页 JSX 中，逐条改写 JSX 既容易漏、也会让
+ * 业务代码充斥 i18n 调用。这里在渲染结果上做一层"界面文案翻译"：
+ * - 只翻译包含汉字的文本节点与 placeholder/title/aria-label/alt 属性；
+ * - 词条缺失时保留原文（绝不出现空白或 key）；
+ * - 业务示例数据、接口文档正文等"内容数据"用 data-i18n-ignore 显式排除；
+ * - 切换回中文时按记录恢复原文，不依赖重新加载。
+ *
+ * 该层与 useI18n 的 t() 并存：导航、登录等关键文案仍走显式词条，保证
+ * 组件测试可以断言；页面级文案由本层统一兜底。
+ */
+import { EN_TEXT } from './locales/uiText';
+
+const CJK = /[\u4e00-\u9fff]/;
+const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'] as const;
+const SKIP_SELECTOR = '[data-i18n-ignore], .monaco-editor, pre, code, script, style, textarea';
+
+/** 带数字的动态文案：整句无法做静态词条，用少量模式覆盖计数与汇总句。 */
+const PATTERNS: Array<[RegExp, string]> = [
+  [/^共 (\d+) 条意图$/, 'Total $1 intents'],
+  [/^共 (\d+) 条消息$/, 'Total $1 messages'],
+  [
+    /^共 (\d+) 个接口 · 列表由后端 OpenAPI 实时生成$/,
+    '$1 endpoints · generated live from backend OpenAPI',
+  ],
+  [
+    /^共 (\d+) 个接口 · OpenAPI 加载失败，当前显示静态路由清单$/,
+    '$1 endpoints · OpenAPI failed to load, showing the static route list',
+  ],
+];
+
+function lookup(text: string): string | undefined {
+  const direct = EN_TEXT[text];
+  if (direct) return direct;
+  for (const [pattern, replacement] of PATTERNS) {
+    const match = text.match(pattern);
+    if (match) {
+      return replacement.replace(/\$(\d)/g, (_, index) => match[Number(index)] ?? '');
+    }
+  }
+  return undefined;
+}
+
+let lang: 'zh' | 'en' = 'zh';
+let observer: MutationObserver | null = null;
+let scheduled = false;
+const touchedText: Text[] = [];
+const originals = new WeakMap<Text, string>();
+const touchedAttrs: Element[] = [];
+const attrOriginals = new WeakMap<Element, Map<string, string>>();
+
+function ignored(node: Node | null): boolean {
+  const el = node instanceof Element ? node : node?.parentElement;
+  return !!el?.closest?.(SKIP_SELECTOR);
+}
+
+function translateTextNode(node: Text) {
+  if (ignored(node)) return;
+  const raw = node.nodeValue || '';
+  const key = raw.trim();
+  if (!key || !CJK.test(key)) return;
+  const en = lookup(key);
+  if (!en) return;
+  if (!originals.has(node)) {
+    originals.set(node, raw);
+    touchedText.push(node);
+  }
+  const base = originals.get(node) ?? raw;
+  node.nodeValue = base.replace(key, en);
+}
+
+function translateAttributes(el: Element) {
+  if (ignored(el)) return;
+  for (const attr of ATTRS) {
+    const value = el.getAttribute(attr);
+    if (!value || !CJK.test(value)) continue;
+    const key = value.trim();
+    const en = lookup(key);
+    if (!en) continue;
+    let store = attrOriginals.get(el);
+    if (!store) {
+      store = new Map();
+      attrOriginals.set(el, store);
+      touchedAttrs.push(el);
+    }
+    if (!store.has(attr)) store.set(attr, value);
+    el.setAttribute(attr, value.replace(key, en));
+  }
+}
+
+function walk(root: Node) {
+  if (root.nodeType === Node.TEXT_NODE) {
+    translateTextNode(root as Text);
+    return;
+  }
+  if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_FRAGMENT_NODE) return;
+  const element = root as Element;
+  if (element.nodeType === Node.ELEMENT_NODE && ignored(element)) return;
+
+  if (element.nodeType === Node.ELEMENT_NODE) translateAttributes(element);
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  let current = walker.nextNode();
+  while (current) {
+    if (current.nodeType === Node.TEXT_NODE) translateTextNode(current as Text);
+    else if (!ignored(current)) translateAttributes(current as Element);
+    current = walker.nextNode();
+  }
+}
+
+function scheduleTranslate() {
+  if (lang !== 'en' || scheduled) return;
+  scheduled = true;
+  // 合并同一帧内的多次 DOM 变更，避免每条消息都全量扫描
+  queueMicrotask(() => {
+    scheduled = false;
+    if (lang === 'en') walk(document.body);
+  });
+}
+
+function restore() {
+  for (const node of touchedText) {
+    const original = originals.get(node);
+    if (original !== undefined) node.nodeValue = original;
+  }
+  for (const el of touchedAttrs) {
+    const store = attrOriginals.get(el);
+    store?.forEach((value, attr) => el.setAttribute(attr, value));
+  }
+  touchedText.length = 0;
+  touchedAttrs.length = 0;
+}
+
+export function setDomLanguage(next: 'zh' | 'en') {
+  lang = next;
+  if (next === 'en') {
+    walk(document.body);
+    if (!observer) {
+      observer = new MutationObserver(() => scheduleTranslate());
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [...ATTRS],
+      });
+    }
+  } else {
+    observer?.disconnect();
+    observer = null;
+    restore();
+  }
+}

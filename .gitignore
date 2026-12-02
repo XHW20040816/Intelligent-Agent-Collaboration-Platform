@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 *.egg-info/
 .pytest_cache/
+.pytest_tmp*/
 .venv/
 **/venv/
 
@@ -19,6 +20,7 @@ chroma_db/
 node_modules/
 dist/
 .vite/
+*.tsbuildinfo
 *.local
 
 # ── 环境变量与密钥 ──────────────────────────────────────────────────
@@ -39,3 +41,7 @@ Thumbs.db
 答辩PPT.pptx
 .tmp/
 .screenshots/
+
+iacp/backend/backups/
+iacp/frontend/test-results/
+iacp/frontend/playwright-report/

@@ -78,6 +78,41 @@ class TestCircuitBreaker:
         assert await cb.allow_request("agent-2")
         assert (await cb.get_state("agent-2")).value == "half_open"
 
+    async def test_half_open_probe_timeout_allows_new_probe(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-2-timeout")
+        for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
+            await cb.record_failure("agent-2-timeout")
+        await _force_open_timeout(cb, "agent-2-timeout")
+        allowed, first_token = await cb.acquire_request("agent-2-timeout")
+        assert allowed
+        assert not await cb.allow_request("agent-2-timeout")
+
+        await _force_open_timeout(cb, "agent-2-timeout")
+        allowed, second_token = await cb.acquire_request("agent-2-timeout")
+        assert allowed
+        assert second_token != first_token
+
+    async def test_stale_probe_result_is_ignored(self):
+        cb = CircuitBreaker()
+        await cb.reset("agent-2-stale")
+        for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
+            await cb.record_failure("agent-2-stale")
+        await _force_open_timeout(cb, "agent-2-stale")
+        allowed, stale_token = await cb.acquire_request("agent-2-stale")
+        assert allowed
+
+        await _force_open_timeout(cb, "agent-2-stale")
+        allowed, current_token = await cb.acquire_request("agent-2-stale")
+        assert allowed
+        assert current_token != stale_token
+
+        await cb.record_failure("agent-2-stale", stale_token)
+        assert (await cb.get_state("agent-2-stale")).value == "half_open"
+
+        await cb.record_success("agent-2-stale", current_token)
+        assert (await cb.get_state("agent-2-stale")).value == "half_open"
+
     async def test_half_open_success_to_closed(self):
         cb = CircuitBreaker()
         await cb.reset("agent-3")
@@ -85,11 +120,15 @@ class TestCircuitBreaker:
         for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
             await cb.record_failure("agent-3")
         await _force_open_timeout(cb, "agent-3")
-        await cb.allow_request("agent-3")
+        allowed, probe_token = await cb.acquire_request("agent-3")
+        assert allowed
         assert (await cb.get_state("agent-3")).value == "half_open"
         # HALF_OPEN 下连续成功 success_to_close 次 → CLOSED
-        for _ in range(HEALING_CONFIG["circuit_success_to_close"]):
-            await cb.record_success("agent-3")
+        for index in range(HEALING_CONFIG["circuit_success_to_close"]):
+            if index > 0:
+                allowed, probe_token = await cb.acquire_request("agent-3")
+                assert allowed
+            await cb.record_success("agent-3", probe_token)
         assert (await cb.get_state("agent-3")).value == "closed"
 
     async def test_half_open_failure_back_to_open(self):
@@ -98,9 +137,10 @@ class TestCircuitBreaker:
         for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
             await cb.record_failure("agent-4")
         await _force_open_timeout(cb, "agent-4")
-        await cb.allow_request("agent-4")
+        allowed, probe_token = await cb.acquire_request("agent-4")
+        assert allowed
         assert (await cb.get_state("agent-4")).value == "half_open"
-        await cb.record_failure("agent-4")
+        await cb.record_failure("agent-4", probe_token)
         assert (await cb.get_state("agent-4")).value == "open"
 
     async def test_success_resets_failures(self):
@@ -184,12 +224,16 @@ class TestAdaptiveParams:
         assert result == original
 
     def test_simplify_prompt_attempt_1(self):
-        original = "A" * 600 + "最终代码"
+        original = "A" * 600 + "\n任务描述：实现登录接口"
         result = AdaptiveParams.simplify_prompt(original, 1)
-        assert len(result) < len(original)
+        # 不能截断：任务描述必须完整保留，只追加收敛指令
+        assert original in result
+        assert "实现登录接口" in result
         assert "核心" in result
 
     def test_simplify_prompt_attempt_2(self):
-        original = "A" * 300 + "最终代码"
+        original = "A" * 300 + "\n任务描述：实现登录接口"
         result = AdaptiveParams.simplify_prompt(original, 2)
-        assert "不要解释" in result
+        assert original in result
+        assert "实现登录接口" in result
+        assert "不要解释" in result or "省略解释" in result

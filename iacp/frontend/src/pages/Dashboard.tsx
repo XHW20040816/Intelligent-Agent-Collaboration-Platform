@@ -1,8 +1,12 @@
 ﻿import { useEffect, useState } from 'react';
 import { Row, Col, Card, Statistic, Typography, Tag, List, Spin } from 'antd';
 import {
-  RobotOutlined, EditOutlined, ApartmentOutlined,
-  CheckCircleOutlined, FolderOutlined, CodeOutlined,
+  RobotOutlined,
+  EditOutlined,
+  ApartmentOutlined,
+  CheckCircleOutlined,
+  FolderOutlined,
+  CodeOutlined,
 } from '@ant-design/icons';
 import { agentApi, intentApi, taskApi, projectApi } from '../api';
 import type { Agent, Intent, Task, SubTask, Project } from '../types';
@@ -19,7 +23,10 @@ function getAgentModel(agent: Agent): string {
 }
 
 const AGENT_SORT_ORDER: Record<string, number> = {
-  DocAgent: 1, CodeAgent: 2, TestAgent: 3, ReviewAgent: 4,
+  DocAgent: 1,
+  CodeAgent: 2,
+  TestAgent: 3,
+  ReviewAgent: 4,
 };
 
 function sortAgents(agents: Agent[]): Agent[] {
@@ -43,9 +50,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    Promise.all([
-      agentApi.list(), intentApi.list(), taskApi.list(), projectApi.list(1, 200),
-    ])
+    Promise.all([agentApi.list(), intentApi.list(), taskApi.list(), projectApi.list(1, 200)])
       .then(([a, i, t, p]) => {
         setAgents(sortAgents(a));
         setIntents(i);
@@ -77,8 +82,8 @@ export default function Dashboard() {
           <div className="hero-art-kicker">Intent-driven Agent Collaboration</div>
           <h1 className="hero-art-title">IACP · 智能体协作平台</h1>
           <p className="hero-art-sub">
-            以自然语言意图驱动，编排多智能体协作交付软件；由三层知识库持续沉淀经验——
-            RAG 找依据 · LLMWiki 整理 · Ontology 对齐业务。
+            以自然语言意图驱动，编排多智能体协作交付软件；由三层知识库持续沉淀经验—— RAG 找依据 ·
+            LLMWiki 整理 · Ontology 对齐业务。
           </p>
           <div className="hero-art-chips">
             <span className="hero-art-chip">{onlineAgents} 在线智能体</span>
@@ -92,48 +97,62 @@ export default function Dashboard() {
         <Col xs={24} sm={12} md={8} lg={4}>
           <Card>
             <Statistic
-              title="在线智能体" value={onlineAgents} suffix={`/ ${agents.length}`}
-              prefix={<RobotOutlined />} valueStyle={{ color: '#7d8f69' }}
+              title="在线智能体"
+              value={onlineAgents}
+              suffix={`/ ${agents.length}`}
+              prefix={<RobotOutlined />}
+              valueStyle={{ color: '#7d8f69' }}
             />
           </Card>
         </Col>
         <Col xs={24} sm={12} md={8} lg={4}>
           <Card>
             <Statistic
-              title="已解析意图" value={parsedIntents} suffix={`/ ${intents.length}`}
-              prefix={<EditOutlined />} valueStyle={{ color: '#a9825f' }}
+              title="已解析意图"
+              value={parsedIntents}
+              suffix={`/ ${intents.length}`}
+              prefix={<EditOutlined />}
+              valueStyle={{ color: '#a9825f' }}
             />
           </Card>
         </Col>
         <Col xs={24} sm={12} md={8} lg={4}>
           <Card>
             <Statistic
-              title="运行中任务" value={runningTasks}
-              prefix={<ApartmentOutlined />} valueStyle={{ color: '#b08a45' }}
+              title="运行中任务"
+              value={runningTasks}
+              prefix={<ApartmentOutlined />}
+              valueStyle={{ color: '#b08a45' }}
             />
           </Card>
         </Col>
         <Col xs={24} sm={12} md={8} lg={4}>
           <Card>
             <Statistic
-              title="已完成任务" value={completedTasks}
-              prefix={<CheckCircleOutlined />} valueStyle={{ color: '#7d8f69' }}
+              title="已完成任务"
+              value={completedTasks}
+              prefix={<CheckCircleOutlined />}
+              valueStyle={{ color: '#7d8f69' }}
             />
           </Card>
         </Col>
         <Col xs={24} sm={12} md={8} lg={4}>
           <Card>
             <Statistic
-              title="项目总数" value={projectCount}
-              prefix={<FolderOutlined />} valueStyle={{ color: '#8c7a5b' }}
+              title="项目总数"
+              value={projectCount}
+              prefix={<FolderOutlined />}
+              valueStyle={{ color: '#8c7a5b' }}
             />
           </Card>
         </Col>
         <Col xs={24} sm={12} md={8} lg={4}>
           <Card>
             <Statistic
-              title="项目总大小" value={formatSize(totalProjectSize)}
-              prefix={<CodeOutlined />} valueStyle={{ color: '#a5574a', fontSize: totalProjectSize > 999999 ? 20 : 24 }}
+              title="项目总大小"
+              value={formatSize(totalProjectSize)}
+              prefix={<CodeOutlined />}
+              valueStyle={{ color: '#a5574a', fontSize: totalProjectSize > 999999 ? 20 : 24 }}
             />
           </Card>
         </Col>
@@ -143,9 +162,12 @@ export default function Dashboard() {
         <Col xs={24} lg={8}>
           <Card title="智能体概览" size="small">
             <List
+              data-i18n-ignore
               dataSource={agents}
               renderItem={(a) => (
-                <List.Item extra={<Tag color={a.status === 'online' ? 'success' : 'error'}>{a.status}</Tag>}>
+                <List.Item
+                  extra={<Tag color={a.status === 'online' ? 'success' : 'error'}>{a.status}</Tag>}
+                >
                   <List.Item.Meta
                     avatar={<span className={`status-dot ${a.status}`} />}
                     title={a.name}
@@ -159,12 +181,17 @@ export default function Dashboard() {
         <Col xs={24} lg={8}>
           <Card title="最近意图" size="small">
             <List
+              data-i18n-ignore
               dataSource={recentIntents}
               locale={{ emptyText: '暂无意图' }}
               renderItem={(i) => (
                 <List.Item>
                   <List.Item.Meta
-                    title={<Typography.Text ellipsis style={{ maxWidth: 300 }}>{i.user_input}</Typography.Text>}
+                    title={
+                      <Typography.Text ellipsis style={{ maxWidth: 300 }}>
+                        {i.user_input}
+                      </Typography.Text>
+                    }
                     description={
                       <span>
                         <Tag>{i.status}</Tag>
@@ -185,12 +212,17 @@ export default function Dashboard() {
         <Col xs={24} lg={8}>
           <Card title="最近项目" size="small">
             <List
+              data-i18n-ignore
               dataSource={recentProjects}
               locale={{ emptyText: '暂无项目' }}
               renderItem={(p) => (
                 <List.Item extra={<Tag color="blue">{p.file_count} 文件</Tag>}>
                   <List.Item.Meta
-                    title={<Typography.Text ellipsis style={{ maxWidth: 220 }}>{p.name}</Typography.Text>}
+                    title={
+                      <Typography.Text ellipsis style={{ maxWidth: 220 }}>
+                        {p.name}
+                      </Typography.Text>
+                    }
                     description={
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                         {formatSize(p.total_size)}
@@ -208,19 +240,41 @@ export default function Dashboard() {
         <Col span={24}>
           <Card title="最近任务" size="small">
             <List
+              data-i18n-ignore
               dataSource={recentTasks}
               locale={{ emptyText: '暂无任务' }}
               renderItem={(t) => (
                 <List.Item>
                   <List.Item.Meta
-                    title={<Typography.Text style={{ fontSize: 13 }}>任务 {t.id.slice(0, 8)}...</Typography.Text>}
+                    title={
+                      <Typography.Text style={{ fontSize: 13 }}>
+                        任务 {t.id.slice(0, 8)}...
+                      </Typography.Text>
+                    }
                     description={
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                        <Tag color={t.status === 'completed' ? 'success' : t.status === 'failed' ? 'error' : 'default'}>
+                        <Tag
+                          color={
+                            t.status === 'completed'
+                              ? 'success'
+                              : t.status === 'failed'
+                                ? 'error'
+                                : 'default'
+                          }
+                        >
                           {t.status}
                         </Tag>
                         {t.subtasks?.map((st: SubTask) => (
-                          <Tag key={st.id} color={st.status === 'completed' ? 'success' : st.status === 'failed' ? 'error' : 'default'}>
+                          <Tag
+                            key={st.id}
+                            color={
+                              st.status === 'completed'
+                                ? 'success'
+                                : st.status === 'failed'
+                                  ? 'error'
+                                  : 'default'
+                            }
+                          >
                             {st.description?.slice(0, 20)}...
                           </Tag>
                         ))}

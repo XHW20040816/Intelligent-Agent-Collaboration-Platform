@@ -17,8 +17,14 @@ API 认证中间件 — Bearer Token 鉴权（JWT + 旧 API_TOKEN 双模）。
         /api/v1/agents*（写，注册/心跳除外）
         /api/v1/knowledge/clear
         /api/v1/config*（写）
+
+安全约束:
+    - JWT 必须 type=access，refresh token 不能冒充 access token
+    - 每次请求按 sub 查库校验用户状态与角色，禁用/降级立即生效，
+      不依赖 token 内的角色快照
 """
 import jwt
+from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from fastapi import Request
@@ -27,6 +33,7 @@ from fastapi import Request
 PUBLIC_PATHS = {
     "/health", "/api/v1/health", "/docs", "/openapi.json", "/favicon.ico",
     "/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/refresh",
+    "/api/v1/auth/captcha",
     # 注销仅凭 refresh_token 本身即可完成，access token 过期时也应可用
     "/api/v1/auth/logout",
     "/api/v1/ws",
@@ -84,47 +91,11 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
                 }
                 return await call_next(request)
 
-            # 2b. JWT 解析
+            # 2b. JWT 解析（多密钥环，支持轮换过渡）
             from app.config import settings
+            from app.core import jwt_keys
             try:
-                payload = jwt.decode(
-                    token, settings.jwt_secret_key,
-                    algorithms=[settings.jwt_algorithm],
-                    options={"verify_exp": True},
-                )
-                request.state.user = {
-                    "id": payload["sub"],
-                    "role": payload["role"],
-                    "username": payload.get("username", ""),
-                }
-
-                # 管理员专属路径
-                admin_only_prefixes = ("/api/v1/users", "/api/v1/messages")
-                is_admin_path = any(path.startswith(p) for p in admin_only_prefixes)
-                is_skill_path = path.startswith("/api/v1/skills") and method != "GET"
-                # Bearer 认证的写操作一律要求管理员；
-                # Agent 的匿名自注册/心跳不会进入这个分支（它们在下方第 3 步放行）。
-                is_agent_write = (
-                    path.startswith("/api/v1/agents") and method != "GET"
-                )
-                is_knowledge_write = (
-                    path.startswith("/api/v1/knowledge") and method != "GET"
-                )
-                is_config_path = path.startswith("/api/v1/config") and method != "GET"
-
-                needs_admin = (
-                    is_admin_path or is_skill_path or is_agent_write
-                    or is_knowledge_write or is_config_path
-                )
-
-                if needs_admin and payload.get("role") != "admin":
-                    return JSONResponse(
-                        status_code=403,
-                        content={"detail": "需要管理员权限"},
-                    )
-
-                return await call_next(request)
-
+                payload = jwt_keys.decode(token)
             except jwt.ExpiredSignatureError:
                 return JSONResponse(
                     status_code=401,
@@ -135,6 +106,63 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
                     status_code=401,
                     content={"detail": "无效的 Token"},
                 )
+
+            # refresh token 不能当 access token 用（HTTP 侧缺失的类型校验）
+            if payload.get("type") != "access":
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "无效的 Token 类型", "code": "invalid_token_type"},
+                )
+
+            # 按 sub 查库：账号被禁用/角色被降级后立即生效，
+            # 不再依赖 JWT 里的 role 快照（原实现只解 JWT，15 分钟内权限无法撤销）。
+            from sqlalchemy import select
+            from app.api.deps import async_session
+            from app.models.user import User
+            try:
+                async with async_session() as session:
+                    result = await session.execute(
+                        select(User.id, User.role, User.status, User.username).where(
+                            User.id == payload.get("sub")
+                        )
+                    )
+                    row = result.first()
+            except Exception as exc:
+                logger.error(f"[Auth] 用户状态校验失败: {exc}")
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "认证服务暂不可用"},
+                )
+
+            if row is None or row.status != "active":
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "用户不存在或已被禁用", "code": "user_inactive"},
+                )
+
+            # 角色以数据库为准，避免 JWT 中的旧 role 继续提权
+            current_role = row.role
+            request.state.user = {
+                "id": row.id,
+                "role": current_role,
+                "username": row.username or "",
+            }
+
+            # 角色-权限矩阵（配置化）：按路径/方法映射所需权限点
+            from app.core.permissions import required_permission, has_permission
+
+            needed = required_permission(path, method)
+            if needed and not has_permission(current_role, needed):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": f"缺少权限: {needed}", "code": "forbidden"},
+                )
+
+            response = await call_next(request)
+            from app.core.audit import schedule_from_request
+
+            schedule_from_request(request, response)
+            return response
 
         # 3. 无 Token — 仅允许 Agent 自注册/心跳
         if _is_agent_self_service(path, method):

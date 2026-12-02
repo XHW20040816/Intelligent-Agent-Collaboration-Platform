@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
-import { Layout, Menu, Typography, Tag, App as AntApp, Space, Button } from 'antd';
-import { LogoutOutlined, UserOutlined } from '@ant-design/icons';
+import {
+  Layout,
+  Menu,
+  Typography,
+  Tag,
+  App as AntApp,
+  Space,
+  Button,
+  Tooltip,
+  Modal,
+  Input,
+} from 'antd';
+import { LogoutOutlined, UserOutlined, GlobalOutlined, TeamOutlined } from '@ant-design/icons';
 import {
   Codex,
   Dial,
@@ -18,7 +29,7 @@ import {
   Asclepius,
   Stele,
 } from './components/GreekIcons';
-import { healthApi, authApi, tokenStore } from './api';
+import { healthApi, authApi, tokenStore, userApi } from './api';
 import ArgoMark from './components/ArgoLogo';
 import Dashboard from './pages/Dashboard';
 import Agents from './pages/Agents';
@@ -34,51 +45,84 @@ import Projects from './pages/Projects';
 import IdeEditor from './pages/IdeEditor';
 import Health from './pages/Health';
 import ApiDocs from './pages/ApiDocs';
+import Users from './pages/Users';
 import Login from './pages/Login';
+import SecuritySettings from './components/SecuritySettings';
+import { useI18n } from './i18n';
+import { useTaskNotifications } from './hooks/useTaskNotifications';
 
 const { Sider, Content, Header } = Layout;
-
-const MENU_ITEMS = [
-  { key: '/examples', icon: <Codex />, label: '意图示例' },
-  { key: '/dashboard', icon: <Dial />, label: '仪表盘' },
-  { key: '/agents', icon: <Automaton />, label: '智能体管理' },
-  { key: '/projects', icon: <FolderGeometric />, label: '项目列表' },
-  { key: '/ide', icon: <CodeBrackets />, label: '项目IDE' },
-  { key: '/intents', icon: <EyeOfInsight />, label: '意图提交' },
-  { key: '/intent-manage', icon: <Sundial />, label: '意图管理' },
-  { key: '/tasks', icon: <Hierarchia />, label: '任务编排' },
-  { key: '/executions', icon: <TheaterPlay />, label: '执行监控' },
-  { key: '/knowledge', icon: <Amphora />, label: '知识库' },
-  { key: '/messages', icon: <PapyrusScroll />, label: '消息日志' },
-  { key: '/skills', icon: <Labyrinth />, label: '技能配置' },
-  { key: '/health', icon: <Asclepius />, label: '健康检查' },
-  { key: '/docs', icon: <Stele />, label: 'API 文档' },
-];
 
 function MainLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { message } = AntApp.useApp();
+  const { t, lang, toggle } = useI18n();
+  const user0 = tokenStore.getUser();
   const [backendStatus, setBackendStatus] = useState<'online' | 'offline'>('offline');
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const [notifyEmail, setNotifyEmail] = useState(user0?.email || '');
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const user = tokenStore.getUser();
   const isAdmin = user?.role === 'admin';
-  // 消息日志仅管理员可读（后端 /messages 为管理员专属）
-  const menuItems = MENU_ITEMS.filter((i) => isAdmin || i.key !== '/messages');
+  const [permissions, setPermissions] = useState<string[]>(user?.permissions || []);
+
+  const can = (permission: string) =>
+    isAdmin || permissions.includes('*') || permissions.includes(permission);
+
+  useTaskNotifications(!!user);
+
+  const MENU_ITEMS = [
+    { key: '/examples', icon: <Codex />, label: t('nav.examples') },
+    { key: '/dashboard', icon: <Dial />, label: t('nav.dashboard') },
+    { key: '/agents', icon: <Automaton />, label: t('nav.agents') },
+    { key: '/projects', icon: <FolderGeometric />, label: t('nav.projects') },
+    { key: '/ide', icon: <CodeBrackets />, label: t('nav.ide') },
+    { key: '/intents', icon: <EyeOfInsight />, label: t('nav.intents') },
+    { key: '/intent-manage', icon: <Sundial />, label: t('nav.intentManage') },
+    { key: '/tasks', icon: <Hierarchia />, label: t('nav.tasks') },
+    { key: '/executions', icon: <TheaterPlay />, label: t('nav.executions') },
+    { key: '/knowledge', icon: <Amphora />, label: t('nav.knowledge') },
+    { key: '/messages', icon: <PapyrusScroll />, label: t('nav.messages') },
+    { key: '/skills', icon: <Labyrinth />, label: t('nav.skills') },
+    { key: '/users', icon: <TeamOutlined />, label: t('nav.users') },
+    { key: '/system-health', icon: <Asclepius />, label: t('nav.health') },
+    { key: '/api-docs', icon: <Stele />, label: t('nav.apiDocs') },
+  ];
+  // 菜单可见性由后端下发的权限矩阵驱动，避免前端硬编码角色
+  const menuItems = MENU_ITEMS.filter((i) => {
+    if (i.key === '/messages') return can('message:read');
+    if (i.key === '/users') return can('user:manage');
+    return true;
+  });
 
   useEffect(() => {
-    healthApi.check()
+    userApi
+      .me()
+      .then((me) => {
+        setPermissions(me.permissions || []);
+        const current = tokenStore.getUser();
+        if (current) tokenStore.setUser({ ...current, ...me });
+      })
+      .catch(() => {
+        // 401 由拦截器统一处理，其余错误保持登录响应里的权限快照
+      });
+    healthApi
+      .check()
       .then(() => setBackendStatus('online'))
       .catch(() => {
         setBackendStatus('offline');
         message.warning('后端服务未连接，请先启动后端');
       });
     const timer = setInterval(() => {
-      healthApi.check()
+      healthApi
+        .check()
         .then(() => setBackendStatus('online'))
         .catch(() => setBackendStatus('offline'));
     }, 10000);
     return () => clearInterval(timer);
-  }, []);
+  }, [message]);
 
   const selectedKey = menuItems.find((i) => i.key === location.pathname)?.key || '/dashboard';
 
@@ -94,6 +138,9 @@ function MainLayout() {
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
+      <a className="skip-link" href="#main-content">
+        {t('header.skip')}
+      </a>
       <Sider width={232} className="app-sider">
         <div className="app-logo">
           <div className="app-logo-badge">
@@ -110,8 +157,9 @@ function MainLayout() {
           selectedKeys={[selectedKey]}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
+          aria-label={t('nav.dashboard')}
         />
-        <div className="sider-art" />
+        <div className="sider-art" aria-hidden="true" />
       </Sider>
       <Layout>
         <Header
@@ -122,24 +170,54 @@ function MainLayout() {
             <Typography.Title level={4} className="app-header-title" style={{ margin: 0 }}>
               {menuItems.find((i) => location.pathname.startsWith(i.key))?.label || 'IACP'}
             </Typography.Title>
-            <div className="header-rule" />
+            <div className="header-rule" aria-hidden="true" />
           </div>
           <Space size={16}>
             {user?.username && (
-              <span className="header-user">
-                <UserOutlined /> {user.nickname || user.username}
-              </span>
+              <Button
+                type="text"
+                className="header-user"
+                onClick={() => setNotifyOpen(true)}
+                aria-label={`${user.nickname || user.username} · ${t('users.notificationEmail')}`}
+                data-i18n-ignore
+              >
+                <UserOutlined aria-hidden /> {user.nickname || user.username}
+              </Button>
             )}
-            <Tag color={backendStatus === 'online' ? 'success' : 'error'} style={{ marginInlineEnd: 0 }}>
-              <span className={`status-dot ${backendStatus}`} />
-              后端 {backendStatus === 'online' ? '在线' : '离线'}
+            <Tag
+              color={backendStatus === 'online' ? 'success' : 'error'}
+              style={{ marginInlineEnd: 0 }}
+              role="status"
+              aria-live="polite"
+            >
+              <span className={`status-dot ${backendStatus}`} aria-hidden="true" />
+              {backendStatus === 'online' ? t('header.backendOnline') : t('header.backendOffline')}
             </Tag>
-            <Button size="small" icon={<LogoutOutlined />} onClick={handleLogout}>
-              退出
+            <Tooltip title={t('header.language')}>
+              <Button
+                data-i18n-ignore
+                size="small"
+                icon={<GlobalOutlined />}
+                onClick={toggle}
+                aria-label={lang === 'zh' ? 'EN 切换到英文' : '中 Switch to Chinese'}
+              >
+                {lang === 'zh' ? 'EN' : '中'}
+              </Button>
+            </Tooltip>
+            <Button size="small" onClick={() => setSecurityOpen(true)}>
+              {t('header.security')}
+            </Button>
+            <Button
+              size="small"
+              icon={<LogoutOutlined />}
+              onClick={handleLogout}
+              aria-label={t('header.logout')}
+            >
+              {t('header.logout')}
             </Button>
           </Space>
         </Header>
-        <Content className="app-content">
+        <Content className="app-content" id="main-content" tabIndex={-1}>
           <Routes>
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/agents" element={<Agents />} />
@@ -151,13 +229,55 @@ function MainLayout() {
             <Route path="/tasks" element={<Tasks />} />
             <Route path="/executions" element={<Executions />} />
             <Route path="/knowledge" element={<Knowledge />} />
-            <Route path="/messages" element={isAdmin ? <Messages /> : <Navigate to="/dashboard" replace />} />
+            <Route
+              path="/messages"
+              element={can('message:read') ? <Messages /> : <Navigate to="/dashboard" replace />}
+            />
             <Route path="/skills" element={<Skills />} />
-            <Route path="/health" element={<Health />} />
-            <Route path="/docs" element={<ApiDocs />} />
+            <Route
+              path="/users"
+              element={can('user:manage') ? <Users /> : <Navigate to="/dashboard" replace />}
+            />
+            <Route path="/system-health" element={<Health />} />
+            <Route path="/api-docs" element={<ApiDocs />} />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
         </Content>
+        <Modal
+          title={t('users.notificationEmail')}
+          open={notifyOpen}
+          okText={t('users.notificationSave')}
+          cancelText={t('common.cancel')}
+          confirmLoading={savingEmail}
+          onCancel={() => setNotifyOpen(false)}
+          onOk={async () => {
+            setSavingEmail(true);
+            try {
+              const res = await userApi.setNotificationEmail(notifyEmail);
+              const current = tokenStore.getUser();
+              if (current) tokenStore.setUser({ ...current, email: res.email });
+              message.success(t('users.notificationSaved'));
+              setNotifyOpen(false);
+            } catch (err) {
+              const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data
+                ?.detail;
+              message.error(detail || t('login.failed'));
+            } finally {
+              setSavingEmail(false);
+            }
+          }}
+        >
+          <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
+            {t('users.notificationHint')}
+          </Typography.Paragraph>
+          <Input
+            value={notifyEmail}
+            onChange={(e) => setNotifyEmail(e.target.value)}
+            placeholder="you@example.com"
+            aria-label={t('users.notificationEmail')}
+          />
+        </Modal>
+        <SecuritySettings open={securityOpen} onClose={() => setSecurityOpen(false)} />
       </Layout>
     </Layout>
   );

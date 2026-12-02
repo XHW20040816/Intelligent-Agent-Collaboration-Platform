@@ -8,7 +8,7 @@ class Message(Base):
     __tablename__ = "messages"
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     msg_id = Column(String, nullable=False)
-    session_id = Column(String, nullable=False)
+    session_id = Column(String, nullable=False, index=True)
     sender_id = Column(String, nullable=False)
     receiver_id = Column(String, nullable=False)
     performative = Column(String, nullable=False)

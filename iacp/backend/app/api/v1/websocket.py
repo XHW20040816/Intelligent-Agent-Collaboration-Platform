@@ -19,6 +19,7 @@ from app.core.redis_client import (
     subscribe_channel,
     CHANNEL_TASK_STATUS,
     CHANNEL_SUBTASK_STATUS,
+    CHANNEL_SUBTASK_STREAM,
 )
 
 router = APIRouter(tags=["websocket"])
@@ -39,8 +40,11 @@ def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
     return (websocket.query_params.get("token") or "").strip(), False
 
 
-def _ws_user(token: str) -> dict | None:
-    """校验 WebSocket 连接的 access token。"""
+async def _ws_user(token: str) -> dict | None:
+    """校验 WebSocket 连接的 access token，并查库确认账号仍有效。
+
+    与 HTTP 中间件一致：禁用用户/角色降级应立即反映到 WebSocket 权限上。
+    """
     if not token:
         return None
 
@@ -60,14 +64,38 @@ def _ws_user(token: str) -> dict | None:
 
     if payload.get("type") != "access":
         return None
+
+    # 按 sub 查库校验用户当前状态与角色，不信任 JWT 里的角色快照
+    try:
+        from app.models.user import User
+        async with async_session() as session:
+            result = await session.execute(
+                select(User.id, User.role, User.status, User.username).where(
+                    User.id == payload.get("sub")
+                )
+            )
+            row = result.first()
+    except Exception as e:
+        logger.error(f"[WebSocket] 用户状态校验失败: {e}")
+        return None
+
+    if row is None or row.status != "active":
+        return None
     return {
-        "id": payload.get("sub", ""),
-        "role": payload.get("role", "user"),
-        "username": payload.get("username", ""),
+        "id": row.id,
+        "role": row.role,
+        "username": row.username or "",
     }
 
 
 _AUTH_CACHE_TTL = 30.0
+
+# 连接保活：服务端每 30s 下发一次应用层 ping，客户端回 pong（或任意消息）。
+# 90s 收不到任何客户端数据就关闭连接——半开连接（休眠/网络切换/拔网线）
+# 没有 FIN，服务端不会收到 WebSocketDisconnect，会永久占用 2 个 Redis
+# 订阅连接，积累到连接池上限后新用户就收不到实时事件了。
+_WS_PING_INTERVAL = 30.0
+_WS_IDLE_TIMEOUT = 90.0
 
 
 async def _may_receive(event: dict, user: dict, cache: dict[str, tuple[bool, float]]) -> bool:
@@ -108,11 +136,11 @@ async def websocket_status(
 
     连接需携带 access token：优先通过 `Sec-WebSocket-Protocol: iacp-auth, <token>`，
     兼容旧客户端的 `?token=<access_token>`；未通过校验直接以 1008 关闭。
-    连接后自动订阅 task_status 和 subtask_status 两个 Redis 频道，
-    普通用户只会收到自己任务的事件。
+    连接后自动订阅 task_status、subtask_status 与 subtask_stream（生成增量）
+    三个 Redis 频道，普通用户只会收到自己任务的事件。
     """
     token, via_subprotocol = _ws_token(websocket)
-    user = _ws_user(token)
+    user = await _ws_user(token)
     if user is None:
         await websocket.close(code=1008)
         return
@@ -121,6 +149,12 @@ async def websocket_status(
     logger.info(f"[WebSocket] 客户端已连接: {user.get('username')}")
 
     auth_cache: dict[str, tuple[bool, float]] = {}
+    send_lock = asyncio.Lock()
+
+    async def safe_send(payload: dict) -> None:
+        # 两个频道转发协程与保活协程会并发发送，加锁避免帧交错
+        async with send_lock:
+            await websocket.send_json(payload)
 
     async def forward_channel(channel: str):
         """从 Redis 频道读取并转发到 WebSocket。"""
@@ -129,23 +163,41 @@ async def websocket_status(
                 if not await _may_receive(event, user, auth_cache):
                     continue
                 event["_channel"] = channel
-                await websocket.send_json(event)
+                await safe_send(event)
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.warning(f"[WebSocket] 频道 {channel} 转发异常: {e}")
 
+    async def keepalive():
+        try:
+            while True:
+                await asyncio.sleep(_WS_PING_INTERVAL)
+                await safe_send({"type": "ping"})
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
     tasks = [
         asyncio.create_task(forward_channel(CHANNEL_TASK_STATUS)),
         asyncio.create_task(forward_channel(CHANNEL_SUBTASK_STATUS)),
+        asyncio.create_task(forward_channel(CHANNEL_SUBTASK_STREAM)),
+        asyncio.create_task(keepalive()),
     ]
 
     try:
-        # 保持连接，等待客户端消息（作为心跳）
+        # 保持连接，等待客户端消息（作为心跳/保活应答）
         while True:
-            data = await websocket.receive_text()
+            try:
+                data = await asyncio.wait_for(
+                    websocket.receive_text(), timeout=_WS_IDLE_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                logger.info("[WebSocket] 客户端长时间无响应，关闭连接以回收订阅资源")
+                break
             if data == "ping":
-                await websocket.send_json({"type": "pong"})
+                await safe_send({"type": "pong"})
     except WebSocketDisconnect:
         logger.info("[WebSocket] 客户端已断开")
     except Exception:
@@ -155,3 +207,7 @@ async def websocket_status(
             task.cancel()
         # 等待任务取消完成
         await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            await websocket.close()
+        except Exception:
+            pass
