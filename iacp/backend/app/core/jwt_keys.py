@@ -201,11 +201,41 @@ def _age_days(entry: dict) -> float:
         return 0.0
 
 
+def _acquire_rotate_lock(path: str, timeout: float = 3.0) -> bool:
+    """跨进程轮换锁：O_EXCL 创建锁文件，避免多 worker 同时生成不同新密钥。"""
+    import time
+
+    lock_path = path + ".lock"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            return True
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock_path) > 30:
+                    os.unlink(lock_path)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.15)
+    return False
+
+
+def _release_rotate_lock(path: str) -> None:
+    try:
+        os.unlink(path + ".lock")
+    except OSError:
+        pass
+
+
 def rotate_if_due(max_age_days: int | None = None, keep_days: int | None = None) -> dict | None:
     """文件密钥环的自动轮换：active key 到期后生成新 key 并把旧 key 降级。
 
     仅对文件后端生效；``JWT_KEY_RING`` 是环境变量，进程内无法持久化新 key，
-    因此显式跳过并由调用方记录日志。
+    因此显式跳过并由调用方记录日志。轮换前先拿跨进程文件锁，多 worker
+    同时到点时只有一个进程写入，其余直接返回 None。
     """
     from app.config import settings
 
@@ -220,13 +250,24 @@ def rotate_if_due(max_age_days: int | None = None, keep_days: int | None = None)
     if _age_days(active) < max_age:
         return None
 
-    now = datetime.now(timezone.utc)
-    for item in entries:
-        item["active"] = False
-    new_key = new_key_entry()
-    entries.append(new_key)
-    # 过渡期结束后清理过老密钥，避免环无限增长
-    kept = [k for k in entries if k is new_key or _age_days(k) <= keep]
-    write_key_ring(kept)
-    logger.warning(f"[JWT] 自动轮换完成：{active.get('kid')} -> {new_key['kid']}（{now.isoformat()}）")
+    key_path = _keys_file()
+    if not _acquire_rotate_lock(key_path):
+        return None
+    try:
+        # 拿到锁后重读：另一个 worker 可能已在等待期间完成轮换
+        entries = _load_raw_ring()
+        if not entries:
+            return None
+        active = next((k for k in entries if k.get("active")), entries[-1])
+        if _age_days(active) < max_age:
+            return None
+        for item in entries:
+            item["active"] = False
+        new_key = new_key_entry()
+        entries.append(new_key)
+        kept = [k for k in entries if k is new_key or _age_days(k) <= keep]
+        write_key_ring(kept)
+    finally:
+        _release_rotate_lock(key_path)
+    logger.warning(f"[JWT] 自动轮换完成：{active.get('kid')} -> {new_key['kid']}")
     return {"old_kid": active.get("kid"), "new_kid": new_key["kid"]}

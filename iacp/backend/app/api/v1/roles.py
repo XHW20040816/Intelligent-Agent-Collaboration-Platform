@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_permission
+from app.api.deps import get_db, require_admin
 from app.core import permissions
 from app.models.role import Role
 
@@ -29,7 +29,7 @@ async def load_roles(db: AsyncSession) -> None:
 
 
 @router.get("")
-async def list_roles(_: dict = Depends(require_permission("user:manage"))):
+async def list_roles(_: dict = Depends(require_admin)):
     return {"items": permissions.all_roles(), "assignable": list(permissions.assignable_roles())}
 
 
@@ -37,7 +37,7 @@ async def list_roles(_: dict = Depends(require_permission("user:manage"))):
 async def create_role(
     data: RolePayload,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(require_permission("user:manage")),
+    _: dict = Depends(require_admin),
 ):
     if data.name in permissions.ROLE_PERMISSIONS:
         raise HTTPException(400, "内置角色不可覆盖")
@@ -50,6 +50,9 @@ async def create_role(
     db.add(role)
     await db.commit()
     await load_roles(db)
+    from app.core.role_sync import publish_roles_changed
+
+    await publish_roles_changed()
     return {"name": role.name, "label": role.label, "permissions": role.permissions}
 
 
@@ -58,7 +61,7 @@ async def update_role(
     name: str,
     data: RolePayload,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(require_permission("user:manage")),
+    _: dict = Depends(require_admin),
 ):
     if name in permissions.ROLE_PERMISSIONS:
         raise HTTPException(400, "内置角色请在代码配置中调整")
@@ -72,6 +75,9 @@ async def update_role(
     role.permissions = sorted(set(data.permissions))
     await db.commit()
     await load_roles(db)
+    from app.core.role_sync import publish_roles_changed
+
+    await publish_roles_changed()
     return {"name": role.name, "label": role.label, "permissions": role.permissions}
 
 
@@ -79,7 +85,7 @@ async def update_role(
 async def delete_role(
     name: str,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(require_permission("user:manage")),
+    _: dict = Depends(require_admin),
 ):
     if name in permissions.ROLE_PERMISSIONS:
         raise HTTPException(400, "内置角色不可删除")
@@ -89,4 +95,7 @@ async def delete_role(
     await db.delete(role)
     await db.commit()
     await load_roles(db)
+    from app.core.role_sync import publish_roles_changed
+
+    await publish_roles_changed()
     return {"deleted": name}

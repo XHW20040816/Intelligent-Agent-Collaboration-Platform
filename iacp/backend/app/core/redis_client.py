@@ -79,7 +79,13 @@ async def _get_pubsub_pool() -> aioredis.ConnectionPool:
     global _pubsub_pool
     if _pubsub_pool is None:
         _pubsub_pool = aioredis.ConnectionPool.from_url(
-            settings.redis_url, max_connections=400, **_pool_kwargs()
+            settings.redis_url,
+            max_connections=400,
+            # 订阅是长连接：redis-py 默认 5 秒 socket 读超时会打断空闲订阅，
+            # 导致角色同步循环每 5 秒误重连一次。连接超时仍保留 5 秒。
+            socket_timeout=None,
+            health_check_interval=30,
+            **_pool_kwargs(),
         )
     return _pubsub_pool
 
