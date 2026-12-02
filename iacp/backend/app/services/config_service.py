@@ -35,9 +35,21 @@ async def set_mode(db: AsyncSession, mode: str) -> str:
     )
     row = result.scalar_one_or_none()
     if row is None:
-        row = SystemConfig(key="mode", value=mode)
-        db.add(row)
+        # 并发首次设置时多个请求可能同时插入，用 savepoint 捕获唯一键冲突
+        try:
+            async with db.begin_nested():
+                db.add(SystemConfig(key="mode", value=mode))
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            result = await db.execute(
+                select(SystemConfig).where(SystemConfig.key == "mode")
+            )
+            row = result.scalar_one_or_none()
+            if row:
+                row.value = mode
+                await db.commit()
     else:
         row.value = mode
-    await db.commit()
+        await db.commit()
     return mode

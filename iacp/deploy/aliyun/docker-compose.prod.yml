@@ -1,0 +1,87 @@
+# IACP 阿里云生产编排（ECS 上运行）
+#
+# 与仓库根目录 docker-compose.yml 的差别：
+#   - 不再起 postgres / redis 容器，改用阿里云 RDS for PostgreSQL 与 Tair；
+#   - 产物与向量库挂在 NAS（/mnt/iacp），ECS 重装不丢数据；
+#   - 归档走 OSS（STORAGE_BACKEND=oss + OSS_* 变量）；
+#   - 只暴露 web 的 80/443，backend/agents 仅在 compose 内部网络可达。
+#
+# 用法（在 iacp/ 目录下）：
+#   docker compose -f deploy/aliyun/docker-compose.prod.yml --env-file deploy/aliyun/.env.production up -d --build
+#   docker compose -f deploy/aliyun/docker-compose.prod.yml ps
+#
+# 校验（不启动、不拉镜像）：
+#   docker compose -f deploy/aliyun/docker-compose.prod.yml --env-file deploy/aliyun/.env.production config
+
+services:
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: Dockerfile
+    image: iacp-backend
+    env_file:
+      - ${ENV_FILE:-.env.production}
+    environment:
+      # NAS 挂载点：产物、向量库、日志都在这里
+      PROJECTS_ROOT: /app/uploads/projects
+      IACP_PROJECTS_ROOT: /app/uploads/projects
+      # 生产关闭 API 文档（nginx 已硬屏蔽，这里是应用层双保险）
+      DOCS_ENABLED: "false"
+      # worker 数 × (8+12) 要小于 RDS max_connections
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+    volumes:
+      - /mnt/iacp/projects:/app/uploads/projects
+      - /mnt/iacp/chroma:/app/chroma_db
+      - /mnt/iacp/logs:/app/logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    restart: unless-stopped
+    networks:
+      - iacp
+
+  # Agent 进程：与后端同镜像（依赖已装），代码只读挂载，避免镜像里再塞一份
+  agents:
+    image: iacp-backend
+    working_dir: /workspace
+    command: ["python", "launch_agents.py"]
+    environment:
+      PLATFORM_URL: http://backend:8000/api/v1
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+    volumes:
+      - ../../launch_agents.py:/workspace/launch_agents.py:ro
+      - ../../agents.json:/workspace/agents.json:ro
+      - ../../agents:/workspace/agents:ro
+      - ../../backend/.env:/workspace/backend/.env:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - iacp
+
+  web:
+    build:
+      context: ../../frontend
+      dockerfile: Dockerfile
+    image: iacp-web
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # TLS：证书放到 deploy/nginx/certs/ 后取消注释，并按 default.conf 末尾模板启用 443
+      - ../nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - iacp
+
+networks:
+  iacp:
+    driver: bridge

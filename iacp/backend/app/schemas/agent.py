@@ -2,7 +2,7 @@ import hashlib
 import secrets
 import base64
 import os
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, field_serializer
 from enum import Enum
 from datetime import datetime
 from typing import Optional
@@ -149,6 +149,13 @@ class AgentResponse(BaseModel):
     last_heartbeat: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
+
+    # 库里是 naive UTC，直接序列化会让前端按本地时间解析（差 8 小时）
+    @field_serializer("registered_at", "last_heartbeat")
+    def _serialize_utc(self, value: Optional[datetime]):
+        from app.core.time_utils import iso_utc
+
+        return iso_utc(value)
 
 
 class AgentCreateResponse(AgentResponse):

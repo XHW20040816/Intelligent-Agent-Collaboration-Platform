@@ -1,4 +1,9 @@
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
+
+interface RetryConfig extends AxiosRequestConfig {
+  _retry?: boolean;
+  _networkRetry?: number;
+}
 
 const ACCESS_TOKEN_KEY = 'iacp_access_token';
 const REFRESH_TOKEN_KEY = 'iacp_refresh_token';
@@ -19,11 +24,13 @@ export const tokenStore = {
     if (refresh) localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
     if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
   },
+  setUser: (user: unknown) => localStorage.setItem(USER_KEY, JSON.stringify(user)),
   clear: () => {
     localStorage.removeItem(ACCESS_TOKEN_KEY);
     localStorage.removeItem(REFRESH_TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
   },
+  ensureFreshAccessToken,
 };
 
 const api = axios.create({
@@ -35,7 +42,7 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = tokenStore.getAccess();
   if (token) {
-    (config.headers as any).Authorization = `Bearer ${token}`;
+    (config.headers as Record<string, string>).Authorization = `Bearer ${token}`;
   }
   return config;
 });
@@ -60,13 +67,52 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
+function getAccessTokenExpiry(token: string): number | null {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return null;
+    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
+    const data = JSON.parse(atob(padded)) as { exp?: number };
+    return typeof data.exp === 'number' ? data.exp * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** WebSocket 重连前调用：token 已过期或 30 秒内过期时先同步刷新。 */
+async function ensureFreshAccessToken(): Promise<string | null> {
+  const token = tokenStore.getAccess();
+  if (!token) return null;
+  const expiry = getAccessTokenExpiry(token);
+  if (expiry === null || expiry > Date.now() + 30_000) return token;
+  return refreshAccessToken();
+}
+
 api.interceptors.response.use(
   (res) => res,
   async (err) => {
-    const original: any = err.config;
+    const original = err.config as RetryConfig | undefined;
     const url = typeof original?.url === 'string' ? original.url : '';
     // 登录/刷新/注销接口自身的 401 不触发刷新，避免循环
     const isAuthRequest = url.includes('/auth/');
+
+    // 弱网/网关抖动重试：仅对幂等 GET，网络层失败或 502/503/504，最多 2 次，指数退避
+    const method = String(original?.method || 'get').toLowerCase();
+    const retriableStatus = [502, 503, 504].includes(err.response?.status as number);
+    const networkFailure = !err.response;
+    const retryCount = Number(original?._networkRetry || 0);
+    if (
+      original &&
+      method === 'get' &&
+      !isAuthRequest &&
+      (networkFailure || retriableStatus) &&
+      retryCount < 2
+    ) {
+      original._networkRetry = retryCount + 1;
+      await new Promise((resolve) => setTimeout(resolve, 400 * 2 ** retryCount));
+      return api(original);
+    }
 
     if (err.response?.status === 401 && original && !isAuthRequest) {
       if (!original._retry && tokenStore.getRefresh()) {
@@ -87,27 +133,73 @@ api.interceptors.response.use(
     const msg = err.response?.data?.detail || err.message || '请求失败';
     console.error('[API Error]', msg);
     return Promise.reject(err);
-  }
+  },
 );
 
 // ─── Auth ────────────────────────────────────────────────────────────
 
+const DEVICE_ID_KEY = 'iacp_device_id';
+
+function getDeviceId(): string {
+  const stored = localStorage.getItem(DEVICE_ID_KEY);
+  if (stored) return stored;
+  const c = globalThis.crypto;
+  const generated =
+    c && typeof c.randomUUID === 'function'
+      ? c.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  localStorage.setItem(DEVICE_ID_KEY, generated);
+  return generated;
+}
+
 export const authApi = {
-  login: (username: string, password: string) =>
-    api.post('/auth/login', { username, password }).then((r) => {
-      tokenStore.set(r.data.access_token, r.data.refresh_token, r.data.user);
-      return r.data;
-    }),
+  login: (
+    username: string,
+    password: string,
+    captcha?: { captcha_id: string; captcha_answer: string },
+    mfaCode?: string,
+  ) =>
+    api
+      .post(
+        '/auth/login',
+        {
+          username,
+          password,
+          ...(captcha
+            ? { captcha_id: captcha.captcha_id, captcha_answer: captcha.captcha_answer }
+            : {}),
+          ...(mfaCode ? { mfa_code: mfaCode } : {}),
+        },
+        { headers: { 'X-Device-Id': getDeviceId() } },
+      )
+      .then((r) => {
+        tokenStore.set(r.data.access_token, r.data.refresh_token, r.data.user);
+        return r.data;
+      }),
+  captcha: () =>
+    api
+      .get('/auth/captcha')
+      .then((r) => r.data as { captcha_id: string; image: string; expires_in: number }),
+  mfaStatus: () => api.get('/auth/mfa/status').then((r) => r.data as { enabled: boolean }),
+  mfaSetup: () =>
+    api
+      .post('/auth/mfa/setup')
+      .then(
+        (r) => r.data as { secret: string; otpauth_uri: string; digits: number; period: number },
+      ),
+  mfaEnable: (code: string) => api.post('/auth/mfa/enable', { code }).then((r) => r.data),
+  mfaDisable: (code: string) => api.post('/auth/mfa/disable', { code }).then((r) => r.data),
   register: (
     username: string,
     password: string,
     nickname?: string,
     bootstrapToken?: string,
+    email?: string,
   ) =>
     api
       .post(
         '/auth/register',
-        { username, password, nickname: nickname || username },
+        { username, password, nickname: nickname || username, email: email || '' },
         bootstrapToken ? { headers: { 'X-Bootstrap-Token': bootstrapToken } } : undefined,
       )
       .then((r) => {
@@ -127,22 +219,83 @@ export const authApi = {
 // ─── Agents ────────────────────────────────────────────────────────
 
 export const agentApi = {
-  list: (page = 1, pageSize = 50) => api.get('/agents', { params: { page, page_size: pageSize } }).then((r) => r.data),
+  list: (page = 1, pageSize = 50) =>
+    api.get('/agents', { params: { page, page_size: pageSize } }).then((r) => r.data),
   get: (id: string) => api.get(`/agents/${id}`).then((r) => r.data),
-  create: (data: { name: string; type: string; model: string; api_format: string; api_key: string; description?: string; capabilities?: unknown[]; endpoint?: string }) =>
-    api.post('/agents', data).then((r) => r.data),
-  update: (id: string, data: { name?: string; type?: string; model?: string; api_format?: string; api_key?: string; description?: string; capabilities?: unknown[]; endpoint?: string }) =>
-    api.put(`/agents/${id}`, data).then((r) => r.data),
+  create: (data: {
+    name: string;
+    type: string;
+    model: string;
+    api_format: string;
+    api_key: string;
+    description?: string;
+    capabilities?: unknown[];
+    endpoint?: string;
+  }) => api.post('/agents', data).then((r) => r.data),
+  update: (
+    id: string,
+    data: {
+      name?: string;
+      type?: string;
+      model?: string;
+      api_format?: string;
+      api_key?: string;
+      description?: string;
+      capabilities?: unknown[];
+      endpoint?: string;
+    },
+  ) => api.put(`/agents/${id}`, data).then((r) => r.data),
   heartbeat: (id: string) => api.post(`/agents/${id}/heartbeat`).then((r) => r.data),
   delete: (id: string) => api.delete(`/agents/${id}`).then((r) => r.data),
 };
 
 // ─── Intents ────────────────────────────────────────────────────────
 
+// 意图解析在服务端同步调 LLM（最长 120s × 2 次重试），比本文件的 180s 超时还久。
+// 超时后用户刷新再点，过去会重复建意图并重复扣费。这里把"同一次提交"的 key
+// 暂存在 sessionStorage：请求失败/超时时保留，重试复用；成功后清除。
+const PENDING_INTENT_KEY = 'iacp_pending_intent';
+
+function newIdempotencyKey(): string {
+  const c = globalThis.crypto;
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 export const intentApi = {
-  submit: (userInput: string, projectId?: string, newProjectName?: string) =>
-    api.post('/intents', { user_input: userInput, project_id: projectId || null, new_project_name: newProjectName || null }).then((r) => r.data),
-  list: (page = 1, pageSize = 50) => api.get('/intents', { params: { page, page_size: pageSize } }).then((r) => r.data),
+  submit: (userInput: string, projectId?: string, newProjectName?: string) => {
+    let pending: { key: string; input: string; at: number } | null = null;
+    try {
+      pending = JSON.parse(sessionStorage.getItem(PENDING_INTENT_KEY) || 'null');
+    } catch {
+      pending = null;
+    }
+    const reusable =
+      !!pending && pending.input === userInput && Date.now() - pending.at < 10 * 60 * 1000;
+    const key = reusable ? pending!.key : newIdempotencyKey();
+    if (!reusable) {
+      sessionStorage.setItem(
+        PENDING_INTENT_KEY,
+        JSON.stringify({ key, input: userInput, at: Date.now() }),
+      );
+    }
+    return api
+      .post(
+        '/intents',
+        {
+          user_input: userInput,
+          project_id: projectId || null,
+          new_project_name: newProjectName || null,
+        },
+        { headers: { 'Idempotency-Key': key } },
+      )
+      .then((r) => {
+        sessionStorage.removeItem(PENDING_INTENT_KEY);
+        return r.data;
+      });
+  },
+  list: (page = 1, pageSize = 50) =>
+    api.get('/intents', { params: { page, page_size: pageSize } }).then((r) => r.data),
   get: (id: string) => api.get(`/intents/${id}`).then((r) => r.data),
   delete: (id: string) => api.delete(`/intents/${id}`).then((r) => r.data),
 };
@@ -151,7 +304,9 @@ export const intentApi = {
 
 export const taskApi = {
   create: (intentId: string) => api.post('/tasks', { intent_id: intentId }).then((r) => r.data),
-  list: (page = 1, pageSize = 50) => api.get('/tasks', { params: { page, page_size: pageSize } }).then((r) => r.data),
+  start: (id: string) => api.post(`/executions/${id}/start`).then((r) => r.data),
+  list: (page = 1, pageSize = 50) =>
+    api.get('/tasks', { params: { page, page_size: pageSize } }).then((r) => r.data),
   get: (id: string) => api.get(`/tasks/${id}`).then((r) => r.data),
 };
 
@@ -160,6 +315,8 @@ export const taskApi = {
 export const executionApi = {
   start: (taskId: string) => api.post(`/executions/${taskId}/start`).then((r) => r.data),
   cancel: (taskId: string) => api.post(`/executions/${taskId}/cancel`).then((r) => r.data),
+  // 从失败节点续跑：已完成的节点不重跑，只补没跑完的
+  resume: (taskId: string) => api.post(`/executions/${taskId}/resume`).then((r) => r.data),
 };
 
 // ─── Config ─────────────────────────────────────────────────────────
@@ -174,18 +331,28 @@ export const configApi = {
 
 export const knowledgeApi = {
   stats: () => api.get('/knowledge/stats').then((r) => r.data),
-  documents: (offset = 0, limit = 50) => api.get('/knowledge/documents', { params: { offset, limit } }).then((r) => r.data),
+  documents: (offset = 0, limit = 50) =>
+    api.get('/knowledge/documents', { params: { offset, limit } }).then((r) => r.data),
   search: (q: string, topK = 5, agentType?: string) =>
-    api.get('/knowledge/search', { params: { q, top_k: topK, agent_type: agentType } }).then((r) => r.data),
+    api
+      .get('/knowledge/search', { params: { q, top_k: topK, agent_type: agentType } })
+      .then((r) => r.data),
   clear: () => api.post('/knowledge/clear').then((r) => r.data),
   organize: (topN = 10) => api.post('/knowledge/organize', { top_n: topN }).then((r) => r.data),
-  articles: (offset = 0, limit = 50) => api.get('/knowledge/articles', { params: { offset, limit } }).then((r) => r.data),
+  articles: (offset = 0, limit = 50) =>
+    api.get('/knowledge/articles', { params: { offset, limit } }).then((r) => r.data),
   articleGet: (id: string) => api.get(`/knowledge/articles/${id}`).then((r) => r.data),
   articleDelete: (id: string) => api.delete(`/knowledge/articles/${id}`).then((r) => r.data),
   ontology: () => api.get('/knowledge/ontology').then((r) => r.data),
-  ontologyCreate: (data: { name: string; definition?: string; synonyms?: string[]; domain?: string; parent_id?: string | null }) =>
-    api.post('/knowledge/ontology', data).then((r) => r.data),
-  query: (q: string, topK = 5) => api.get('/knowledge/query', { params: { q, top_k: topK } }).then((r) => r.data),
+  ontologyCreate: (data: {
+    name: string;
+    definition?: string;
+    synonyms?: string[];
+    domain?: string;
+    parent_id?: string | null;
+  }) => api.post('/knowledge/ontology', data).then((r) => r.data),
+  query: (q: string, topK = 5) =>
+    api.get('/knowledge/query', { params: { q, top_k: topK } }).then((r) => r.data),
 };
 
 // ─── Health ─────────────────────────────────────────────────────────
@@ -198,66 +365,147 @@ export const healthApi = {
 
 export const messageApi = {
   list: (sessionId?: string, page = 1, pageSize = 50) =>
-    api.get('/messages', { params: { session_id: sessionId, page, page_size: pageSize } }).then((r) => r.data),
+    api
+      .get('/messages', { params: { session_id: sessionId, page, page_size: pageSize } })
+      .then((r) => r.data),
 };
 
 // ─── Skills ─────────────────────────────────────────────────────────
 
 export const skillApi = {
   list: () => api.get('/skills').then((r) => r.data),
+  // 可用技能的触发词清单（只有名字+简介，不含正文），用于需求输入框快捷插入 @技能名
+  triggers: () => api.get('/skills/triggers').then((r) => r.data),
   get: (id: string) => api.get(`/skills/${id}`).then((r) => r.data),
-  create: (data: { name: string; display_name: string; description?: string; enabled?: boolean; content?: string; config?: Record<string, unknown> }) =>
-    api.post('/skills', data).then((r) => r.data),
-  update: (id: string, data: { display_name?: string; description?: string; enabled?: boolean; content?: string; config?: Record<string, unknown> }) =>
-    api.put(`/skills/${id}`, data).then((r) => r.data),
+  create: (data: {
+    name: string;
+    display_name: string;
+    description?: string;
+    enabled?: boolean;
+    content?: string;
+    config?: Record<string, unknown>;
+  }) => api.post('/skills', data).then((r) => r.data),
+  update: (
+    id: string,
+    data: {
+      display_name?: string;
+      description?: string;
+      enabled?: boolean;
+      content?: string;
+      config?: Record<string, unknown>;
+    },
+  ) => api.put(`/skills/${id}`, data).then((r) => r.data),
   delete: (id: string) => api.delete(`/skills/${id}`).then((r) => r.data),
   toggle: (id: string) => api.post(`/skills/${id}/toggle`).then((r) => r.data),
   upload: (file: File) => {
     const formData = new FormData();
     formData.append('file', file);
-    return api.post('/skills/upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }).then((r) => r.data);
+    return api
+      .post('/skills/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      .then((r) => r.data);
   },
 };
 
 // ─── Projects ────────────────────────────────────────────────────────
 
+/** 保留路径分隔符，逐个编码片段，兼容 #、?、%、空格等字符。 */
+function encodeFilePath(filePath: string): string {
+  return filePath.split('/').map(encodeURIComponent).join('/');
+}
+
 export const projectApi = {
   upload: (fileOrFiles: File | File[], name?: string, description?: string) => {
+    const relativePath = (file: File) =>
+      (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
     const formData = new FormData();
     if (Array.isArray(fileOrFiles)) {
       fileOrFiles.forEach((f) => {
-        const path = (f as any).webkitRelativePath || f.name;
-        formData.append('files', f, path);
+        formData.append('files', f, relativePath(f));
       });
     } else {
-      const path = (fileOrFiles as any).webkitRelativePath || fileOrFiles.name;
-      formData.append('file', fileOrFiles, path);
+      formData.append('file', fileOrFiles, relativePath(fileOrFiles));
     }
     if (name) formData.append('name', name);
     if (description) formData.append('description', description);
     return api.post('/projects/upload', formData).then((r) => r.data);
   },
-  list: (page = 1, pageSize = 50) => api.get('/projects', { params: { page, page_size: pageSize } }).then((r) => r.data),
+  list: (page = 1, pageSize = 50) =>
+    api.get('/projects', { params: { page, page_size: pageSize } }).then((r) => r.data),
   get: (id: string) => api.get(`/projects/${id}`).then((r) => r.data),
-  rename: (id: string, name: string) => api.put(`/projects/${id}/name`, { name }).then((r) => r.data),
+  rename: (id: string, name: string) =>
+    api.put(`/projects/${id}/name`, { name }).then((r) => r.data),
   tree: (id: string) => api.get(`/projects/${id}/tree`).then((r) => r.data),
   readFile: (projectId: string, filePath: string) =>
-    api.get(`/projects/${projectId}/files/${filePath}`).then((r) => r.data),
+    api.get(`/projects/${projectId}/files/${encodeFilePath(filePath)}`).then((r) => r.data),
   downloadFile: (projectId: string, filePath: string) =>
-    api.get(`/projects/${projectId}/download/${filePath}`, { responseType: 'blob' })
+    api
+      .get(`/projects/${projectId}/download/${encodeFilePath(filePath)}`, { responseType: 'blob' })
       .then((r) => r.data as Blob),
   writeFile: (projectId: string, filePath: string, content: string) =>
-    api.put(`/projects/${projectId}/files/${filePath}`, { content }).then((r) => r.data),
+    api
+      .put(`/projects/${projectId}/files/${encodeFilePath(filePath)}`, { content })
+      .then((r) => r.data),
+  // 手动重新验证：改完文件后刷新编译结论，不必重跑整个任务
+  verify: (id: string) => api.post(`/projects/${id}/verify`).then((r) => r.data),
   delete: (id: string) => api.delete(`/projects/${id}`).then((r) => r.data),
+};
+
+// ─── Users（管理员）─────────────────────────────────────────────────
+
+export interface PlatformUser {
+  id: string;
+  username: string;
+  nickname: string;
+  email?: string | null;
+  role: string;
+  status: string;
+  permissions?: string[];
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface UserPage {
+  items: PlatformUser[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export const userApi = {
+  me: () => api.get('/users/me').then((r) => r.data as PlatformUser),
+  list: (page = 1, pageSize = 20) =>
+    api.get('/users', { params: { page, page_size: pageSize } }).then((r) => r.data as UserPage),
+  get: (id: string) => api.get(`/users/${id}`).then((r) => r.data as PlatformUser),
+  updateStatus: (id: string, status: 'active' | 'disabled') =>
+    api.put(`/users/${id}/status`, { status }).then((r) => r.data),
+  updateRole: (id: string, role: string) =>
+    api.put(`/users/${id}/role`, { role }).then((r) => r.data),
+  setNotificationEmail: (email: string) =>
+    api
+      .put('/users/me/notification-email', { email })
+      .then((r) => r.data as { id: string; email: string }),
+  roles: () =>
+    api
+      .get('/roles')
+      .then(
+        (r) =>
+          r.data as {
+            items: { name: string; label: string; permissions: string[]; builtin: boolean }[];
+            assignable: string[];
+          },
+      ),
+  createRole: (name: string, label: string, permissions: string[]) =>
+    api.post('/roles', { name, label, permissions }).then((r) => r.data),
+  deleteRole: (name: string) => api.delete(`/roles/${name}`).then((r) => r.data),
 };
 
 // ─── WebSocket ──────────────────────────────────────────────────────
 
-export function createStatusWebSocket(): WebSocket {
+export function createStatusWebSocket(accessToken = tokenStore.getAccess()): WebSocket {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const token = tokenStore.getAccess();
+  const token = accessToken;
   const wsUrl = `${protocol}//${window.location.host}/api/v1/ws`;
   // 通过子协议传递 token，避免出现在 URL 与访问日志中
   if (token) {

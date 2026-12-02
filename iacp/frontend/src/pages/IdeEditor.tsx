@@ -1,8 +1,6 @@
 ﻿import { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import {
-  Tree, Spin, Typography, Tag, App, Select, Button, Space,
-} from 'antd';
+import { Tree, Spin, Typography, Tag, App, Select, Button, Space } from 'antd';
 import { FolderOutlined, FileOutlined, SaveOutlined } from '@ant-design/icons';
 import type { DataNode } from 'antd/es/tree';
 import Editor from '@monaco-editor/react';
@@ -20,23 +18,26 @@ interface TreeNode {
   children?: TreeNode[];
 }
 
-function toAntTree(nodes: TreeNode[]): DataNode[] {
-  return nodes.map((n) => ({
-    title: n.name,
-    key: n.name,
-    icon: n.type === 'folder' ? <FolderOutlined /> : <FileOutlined />,
-    isLeaf: n.type === 'file',
-    children: n.children ? toAntTree(n.children) : undefined,
-    selectable: n.type === 'file',
-  }));
+function toAntTree(nodes: TreeNode[], prefix = ''): DataNode[] {
+  return nodes.map((n) => {
+    const fullPath = prefix ? `${prefix}/${n.name}` : n.name;
+    return {
+      title: n.name,
+      key: fullPath,
+      icon: n.type === 'folder' ? <FolderOutlined /> : <FileOutlined />,
+      isLeaf: n.type === 'file',
+      children: n.children ? toAntTree(n.children, fullPath) : undefined,
+      selectable: n.type === 'file',
+    };
+  });
 }
 
 function findFullPath(key: string, nodes: TreeNode[], prefix = ''): string {
   for (const n of nodes) {
-    const cur = prefix ? `${prefix}/${n.name}` : n.name;
-    if (n.name === key) return cur;
+    const currentPath = prefix ? `${prefix}/${n.name}` : n.name;
+    if (currentPath === key) return currentPath;
     if (n.children) {
-      const found = findFullPath(key, n.children, cur);
+      const found = findFullPath(key, n.children, currentPath);
       if (found) return found;
     }
   }
@@ -44,20 +45,42 @@ function findFullPath(key: string, nodes: TreeNode[], prefix = ''): string {
 }
 
 const LANG: Record<string, string> = {
-  py: 'python', js: 'javascript', ts: 'typescript', tsx: 'typescript',
-  java: 'java', go: 'go', rs: 'rust', c: 'c', cpp: 'cpp', h: 'c',
-  html: 'html', css: 'css', json: 'json', xml: 'xml', yaml: 'yaml',
-  yml: 'yaml', md: 'markdown', sql: 'sql', sh: 'shell',
-  ps1: 'powershell', toml: 'ini', ini: 'ini', env: 'dotenv',
+  py: 'python',
+  js: 'javascript',
+  ts: 'typescript',
+  tsx: 'typescript',
+  java: 'java',
+  go: 'go',
+  rs: 'rust',
+  c: 'c',
+  cpp: 'cpp',
+  h: 'c',
+  html: 'html',
+  css: 'css',
+  json: 'json',
+  xml: 'xml',
+  yaml: 'yaml',
+  yml: 'yaml',
+  md: 'markdown',
+  sql: 'sql',
+  sh: 'shell',
+  ps1: 'powershell',
+  toml: 'ini',
+  ini: 'ini',
+  env: 'dotenv',
 };
 
-function getLang(fn: string) { return LANG[fn.split('.').pop()?.toLowerCase() || ''] || 'plaintext'; }
+function getLang(fn: string) {
+  return LANG[fn.split('.').pop()?.toLowerCase() || ''] || 'plaintext';
+}
 
 export default function IdeEditor() {
   const [searchParams] = useSearchParams();
   const { message } = App.useApp();
   const [projects, setProjects] = useState<ProjectOption[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(searchParams.get('project') || undefined);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | undefined>(
+    searchParams.get('project') || undefined,
+  );
   const [projectName, setProjectName] = useState('');
   const [treeData, setTreeData] = useState<DataNode[]>([]);
   const [rawTree, setRawTree] = useState<TreeNode[]>([]);
@@ -74,15 +97,25 @@ export default function IdeEditor() {
   const draggingRef = useRef(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const saveRef = useRef<() => void>(() => {});
+  const fileRequestRef = useRef(0);
 
   useEffect(() => {
-    projectApi.list(1, 200).then(setProjects).catch(() => {});
+    projectApi
+      .list(1, 200)
+      .then(setProjects)
+      .catch(() => {});
   }, []);
 
   const loadTree = useCallback(async () => {
     if (!selectedProjectId) return;
     setTreeLoading(true);
+    fileRequestRef.current += 1;
     setSelectedFile(null);
+    setCurrentFilePath('');
+    setFileContent('');
+    setBinaryFile(null);
+    setModified(false);
+    setFileLoading(false);
     try {
       const [projData, treeData] = await Promise.all([
         projectApi.get(selectedProjectId),
@@ -100,19 +133,28 @@ export default function IdeEditor() {
     }
   }, [selectedProjectId, message]);
 
-  useEffect(() => { loadTree(); }, [loadTree]);
+  useEffect(() => {
+    loadTree();
+  }, [loadTree]);
 
   const onSelectFile = async (keys: React.Key[]) => {
     if (keys.length === 0) return;
+    if (modified) {
+      message.warning('当前文件有未保存修改，请先保存后再切换');
+      return;
+    }
     const key = String(keys[0]);
     const path = findFullPath(key, rawTree);
-    if (!path) return;
+    if (!path || !selectedProjectId) return;
+    const requestId = ++fileRequestRef.current;
     setSelectedFile(key);
     setCurrentFilePath(path);
     setModified(false);
+    setBinaryFile(null);
     setFileLoading(true);
     try {
-      const data = await projectApi.readFile(selectedProjectId!, path);
+      const data = await projectApi.readFile(selectedProjectId, path);
+      if (requestId !== fileRequestRef.current) return;
       if (data.binary) {
         setBinaryFile({ url: data.download_url, size: data.size });
         setFileContent('');
@@ -121,15 +163,21 @@ export default function IdeEditor() {
         setFileContent(data.content ?? '');
       }
     } catch {
+      if (requestId !== fileRequestRef.current) return;
       setBinaryFile(null);
+      setFileContent('');
       message.error('读取文件失败');
     } finally {
-      setFileLoading(false);
+      if (requestId === fileRequestRef.current) setFileLoading(false);
     }
   };
 
   const handleSave = useCallback(async () => {
-    if (!selectedProjectId || !currentFilePath) return;
+    if (!selectedProjectId || !currentFilePath || saving) return;
+    if (!modified) {
+      message.info('当前没有未保存内容');
+      return;
+    }
     setSaving(true);
     try {
       await projectApi.writeFile(selectedProjectId, currentFilePath, fileContent);
@@ -140,9 +188,17 @@ export default function IdeEditor() {
     } finally {
       setSaving(false);
     }
-  }, [selectedProjectId, currentFilePath, fileContent, message]);
+  }, [selectedProjectId, currentFilePath, fileContent, modified, saving, message]);
 
   saveRef.current = handleSave;
+
+  const handleProjectChange = (projectId: string) => {
+    if (modified) {
+      message.warning('当前文件有未保存修改，请先保存后再切换项目');
+      return;
+    }
+    setSelectedProjectId(projectId);
+  };
 
   const handleDownload = async () => {
     if (!selectedProjectId || !currentFilePath) return;
@@ -183,24 +239,45 @@ export default function IdeEditor() {
   };
 
   return (
-    <div ref={containerRef} style={{ height: 'calc(100vh - 112px)', display: 'flex', background: '#fff' }}>
-      <div style={{ width: sidebarWidth, minWidth: 200, background: '#f0eadc', overflow: 'auto', flexShrink: 0 }}>
+    <div
+      ref={containerRef}
+      style={{ height: 'calc(100vh - 112px)', display: 'flex', background: '#fff' }}
+    >
+      <div
+        style={{
+          width: sidebarWidth,
+          minWidth: 200,
+          background: '#f0eadc',
+          overflow: 'auto',
+          flexShrink: 0,
+        }}
+      >
         <div style={{ padding: 12 }}>
           <Select
             showSearch
             placeholder="搜索并选择项目"
             style={{ width: '100%' }}
             value={selectedProjectId}
-            onChange={setSelectedProjectId}
+            onChange={handleProjectChange}
             filterOption={(input, option) =>
               (option?.label as string)?.toLowerCase().includes(input.toLowerCase())
             }
-            options={projects.map((p) => ({ label: `${p.name}  (${p.file_count} 文件)`, value: p.id }))}
+            options={projects.map((p) => ({
+              label: `${p.name}  (${p.file_count} 文件)`,
+              value: p.id,
+            }))}
             notFoundContent="暂无项目"
           />
         </div>
         {selectedProjectId && (
-          <div style={{ padding: '0 12px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div
+            style={{
+              padding: '0 12px 8px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
             <Space>
               <Typography.Text strong>{projectName}</Typography.Text>
               <Tag color="blue">IDE</Tag>
@@ -212,7 +289,7 @@ export default function IdeEditor() {
                 icon={<SaveOutlined />}
                 loading={saving}
                 onClick={handleSave}
-                disabled={!modified}
+                disabled={!modified || saving}
               >
                 {modified ? '保存 (Ctrl+S)' : '已保存'}
               </Button>
@@ -246,9 +323,13 @@ export default function IdeEditor() {
       <div
         onMouseDown={handleMouseDown}
         style={{
-          width: 5, cursor: 'col-resize', background: '#e0d8c5',
-          flexShrink: 0, transition: 'background 0.15s',
-          borderLeft: '1px solid #d8d0bc', borderRight: '1px solid #d8d0bc',
+          width: 5,
+          cursor: 'col-resize',
+          background: '#e0d8c5',
+          flexShrink: 0,
+          transition: 'background 0.15s',
+          borderLeft: '1px solid #d8d0bc',
+          borderRight: '1px solid #d8d0bc',
         }}
       />
       <div style={{ flex: 1, overflow: 'hidden', background: '#1e1e1e', minWidth: 0 }}>
@@ -256,13 +337,24 @@ export default function IdeEditor() {
           fileLoading ? (
             <Spin style={{ display: 'block', margin: '40px auto' }} />
           ) : binaryFile ? (
-            <div style={{
-              display: 'flex', flexDirection: 'column', alignItems: 'center',
-              justifyContent: 'center', height: '100%', gap: 12, color: '#aaa',
-            }}>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                height: '100%',
+                gap: 12,
+                color: '#aaa',
+              }}
+            >
               <Typography.Text style={{ color: '#aaa' }}>二进制文件不支持在线预览</Typography.Text>
-              <Typography.Text style={{ color: '#777', fontSize: 12 }}>{binaryFile.size} 字节</Typography.Text>
-              <Button type="primary" onClick={handleDownload}>下载文件</Button>
+              <Typography.Text style={{ color: '#777', fontSize: 12 }}>
+                {binaryFile.size} 字节
+              </Typography.Text>
+              <Button type="primary" onClick={handleDownload}>
+                下载文件
+              </Button>
             </div>
           ) : (
             <Editor
@@ -281,16 +373,26 @@ export default function IdeEditor() {
               }}
               options={{
                 minimap: { enabled: false },
-                fontSize: 14, wordWrap: 'on', scrollBeyondLastLine: false,
+                fontSize: 14,
+                wordWrap: 'on',
+                scrollBeyondLastLine: false,
                 automaticLayout: true,
+                readOnly: saving,
               }}
             />
           )
         ) : (
-          <div style={{
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            height: '100%', color: '#6b655a', fontSize: 16, background: '#1e1e1e',
-          }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              height: '100%',
+              color: '#6b655a',
+              fontSize: 16,
+              background: '#1e1e1e',
+            }}
+          >
             选择项目后，点击文件树中的文件查看内容
           </div>
         )}

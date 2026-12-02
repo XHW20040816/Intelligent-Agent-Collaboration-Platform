@@ -9,9 +9,24 @@ import copy
 from typing import Any
 
 SENSITIVE_KEYS = {
-    "api_key", "apikey", "api-key", "token", "access_token", "refresh_token",
-    "password", "secret", "authorization",
+    "api_key", "apikey", "token", "access_token", "refreshtoken", "refresh_token",
+    "password", "secret", "authorization", "api_secret", "client_secret",
+    "accesstoken", "client_id_secret", "privatekey", "private_key", "credential",
+    "credentials", "cookie", "setcookie", "signature",
 }
+
+
+def _is_sensitive_key(key: str) -> bool:
+    """规范化键名后判断是否为敏感字段。
+
+    去掉 `-`/`_`/空格并转小写，使 api_secret / apiSecret / API-SECRET /
+    access_token / accessToken / X-API-Key 等变体都能命中，避免明文泄露。
+    """
+    normalized = key.lower().replace("-", "").replace("_", "").replace(" ", "")
+    if normalized in SENSITIVE_KEYS:
+        return True
+    # 凡是以 secret / token / key / password / credential 结尾的都视为敏感
+    return normalized.endswith(("secret", "token", "key", "password", "credential"))
 
 
 def redact_sensitive(value: Any) -> Any:
@@ -22,7 +37,7 @@ def redact_sensitive(value: Any) -> Any:
             key_str = str(key)
             if key_str.startswith("_"):
                 continue
-            if key_str.lower() in SENSITIVE_KEYS:
+            if _is_sensitive_key(key_str):
                 result[key_str] = "***"
                 continue
             result[key_str] = redact_sensitive(item)

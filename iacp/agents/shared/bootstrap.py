@@ -45,13 +45,25 @@ async def _register(platform_url: str, payload: dict) -> dict:
 
 async def _heartbeat_loop(platform_url: str, agent_id: str, interval: int) -> None:
     async with httpx.AsyncClient(timeout=30) as client:
+        consecutive_failures = 0
         while True:
             try:
-                await client.post(
+                resp = await client.post(
                     f"{platform_url}/agents/{agent_id}/heartbeat",
                     headers=agent_auth_headers(),
                 )
+                # 旧实现忽略 HTTP 状态：401/404/500 都被当成心跳成功，
+                # 后端会以"超时"误判 Agent 离线，而 Agent 自己毫无察觉。
+                if resp.status_code >= 400:
+                    consecutive_failures += 1
+                    print(
+                        f"[heartbeat] {agent_id}: HTTP {resp.status_code} "
+                        f"(连续失败 {consecutive_failures} 次)"
+                    )
+                else:
+                    consecutive_failures = 0
             except Exception as e:
+                consecutive_failures += 1
                 print(f"[heartbeat] {agent_id}: {e}")
             await asyncio.sleep(interval)
 

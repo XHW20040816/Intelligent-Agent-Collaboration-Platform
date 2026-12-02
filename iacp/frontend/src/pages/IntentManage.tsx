@@ -1,6 +1,15 @@
 ﻿import { useEffect, useState, useCallback } from 'react';
 import {
-  Card, Table, Tag, Button, Space, Modal, Typography, Popconfirm, App, Descriptions,
+  Card,
+  Table,
+  Tag,
+  Button,
+  Space,
+  Modal,
+  Typography,
+  Popconfirm,
+  App,
+  Descriptions,
 } from 'antd';
 import { ReloadOutlined, DeleteOutlined, EyeOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
@@ -25,13 +34,16 @@ export default function IntentManage() {
 
   const fetchIntents = useCallback(() => {
     setLoading(true);
-    intentApi.list(1, 200)
+    intentApi
+      .list(1, 200)
       .then(setIntents)
       .catch(() => message.error('加载意图列表失败'))
       .finally(() => setLoading(false));
   }, [message]);
 
-  useEffect(() => { fetchIntents(); }, [fetchIntents]);
+  useEffect(() => {
+    fetchIntents();
+  }, [fetchIntents]);
 
   const handleDelete = async (id: string) => {
     try {
@@ -60,14 +72,17 @@ export default function IntentManage() {
       title: '关联项目',
       key: 'project_id',
       width: 120,
-      render: (_: unknown, r: Intent) => r.project_id ? <Tag color="green">已关联</Tag> : <Tag>未关联</Tag>,
+      render: (_: unknown, r: Intent) =>
+        r.project_id ? <Tag color="green">已关联</Tag> : <Tag>未关联</Tag>,
     },
     {
       title: '意图类型',
       key: 'intent_type',
       width: 110,
       render: (_: unknown, r: Intent) => (
-        <Tag color="blue">{INTENT_TYPE_LABELS[r.parsed?.intent_type || ''] || r.parsed?.intent_type || '-'}</Tag>
+        <Tag color="blue">
+          {INTENT_TYPE_LABELS[r.parsed?.intent_type || ''] || r.parsed?.intent_type || '-'}
+        </Tag>
       ),
     },
     {
@@ -107,12 +122,7 @@ export default function IntentManage() {
       width: 130,
       render: (_: unknown, r: Intent) => (
         <Space>
-          <Button
-            type="link"
-            size="small"
-            icon={<EyeOutlined />}
-            onClick={() => showDetail(r)}
-          >
+          <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => showDetail(r)}>
             详情
           </Button>
           <Popconfirm
@@ -139,6 +149,7 @@ export default function IntentManage() {
         }
       >
         <Table
+          data-i18n-ignore
           dataSource={intents}
           columns={columns}
           rowKey="id"
@@ -163,7 +174,9 @@ export default function IntentManage() {
               </Descriptions.Item>
               <Descriptions.Item label="意图类型">
                 <Tag color="blue">
-                  {INTENT_TYPE_LABELS[selected.parsed?.intent_type || ''] || selected.parsed?.intent_type || '-'}
+                  {INTENT_TYPE_LABELS[selected.parsed?.intent_type || ''] ||
+                    selected.parsed?.intent_type ||
+                    '-'}
                 </Tag>
               </Descriptions.Item>
               <Descriptions.Item label="置信度">
@@ -190,21 +203,37 @@ export default function IntentManage() {
             </Descriptions>
 
             <Typography.Title level={5}>用户输入</Typography.Title>
-            <pre style={{ background: '#f3eee2', padding: 12, borderRadius: 6, whiteSpace: 'pre-wrap', fontSize: 13 }}>
+            <pre
+              style={{
+                background: '#f3eee2',
+                padding: 12,
+                borderRadius: 6,
+                whiteSpace: 'pre-wrap',
+                fontSize: 13,
+              }}
+            >
               {selected.user_input}
             </pre>
 
             {selected.parsed?.subtasks && selected.parsed.subtasks.length > 0 && (
               <>
-                <Typography.Title level={5} style={{ marginTop: 16 }}>子任务拆分</Typography.Title>
+                <Typography.Title level={5} style={{ marginTop: 16 }}>
+                  子任务拆分
+                </Typography.Title>
                 <Table
+                  data-i18n-ignore
                   dataSource={selected.parsed.subtasks}
                   rowKey="node_id"
                   size="small"
                   pagination={false}
                   columns={[
                     { title: '编号', dataIndex: 'node_id', width: 60 },
-                    { title: 'Agent', dataIndex: 'agent_type', width: 120, render: (t: string) => <Tag color="purple">{t}</Tag> },
+                    {
+                      title: 'Agent',
+                      dataIndex: 'agent_type',
+                      width: 120,
+                      render: (t: string) => <Tag color="purple">{t}</Tag>,
+                    },
                     { title: '描述', dataIndex: 'description' },
                     {
                       title: '依赖',

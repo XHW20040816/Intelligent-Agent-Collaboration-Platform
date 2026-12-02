@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String
+from sqlalchemy import Boolean, Column, String
 from app.models.base import Base, TimestampMixin
 
 
@@ -10,3 +10,5 @@ class User(Base, TimestampMixin):
     email = Column(String(200), default="")
     role = Column(String(20), nullable=False, default="user")
     status = Column(String(20), nullable=False, default="active")
+    mfa_secret = Column(String(255), nullable=True)
+    mfa_enabled = Column(Boolean, nullable=False, default=False, server_default="false")

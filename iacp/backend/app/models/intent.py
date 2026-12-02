@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, JSON, Float
+from sqlalchemy import Column, String, JSON, Float, Index
 from app.models.base import Base, TimestampMixin
 
 
@@ -13,3 +13,12 @@ class Intent(Base, TimestampMixin):
     # 关联项目 ID（迁移以独立列添加，未建立外键约束以兼容 SQLite）
     project_id = Column(String, nullable=True)
     owner_id = Column(String, nullable=True, index=True)  # 创建者用户 ID
+    # 提交幂等键：同一用户对同一份需求重复点击时复用首次结果，不重复调 LLM。
+    # 与 (owner_id, request_key) 上的唯一索引配套；NULL 表示旧数据/未带键的提交。
+    request_key = Column(String, nullable=True, index=True)
+
+    # 与迁移 e5f6a7b8c9d0 中的唯一索引同名同义：create_all（测试/建库）
+    # 和 alembic upgrade（生产）必须得到同一套约束。
+    __table_args__ = (
+        Index("uq_intents_owner_request_key", "owner_id", "request_key", unique=True),
+    )

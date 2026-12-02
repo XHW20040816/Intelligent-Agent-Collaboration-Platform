@@ -3,6 +3,8 @@
 """
 from typing import Any
 
+from app.core.code_index import syntax_error
+
 
 # ─── 各智能体预期输出 Schema ──────────────────────────────────────
 
@@ -99,7 +101,11 @@ async def validate_execution_result(
     if agent_type in ("code_agent", "test_agent"):
         has_content = False
 
-        # 多文件格式
+        # 多文件格式：files 字段一旦出现，必须是 dict，否则不能绕过校验
+        if "files" in output and not isinstance(output["files"], dict):
+            result.fail(
+                f"files 字段类型错误: 期望 dict, 实际 {type(output['files']).__name__}"
+            )
         if "files" in output and isinstance(output["files"], dict):
             files_dict = output["files"]
             # 过滤掉元数据
@@ -113,8 +119,13 @@ async def validate_execution_result(
                         return result.fail(f"文件内容类型错误: {path} 期望 str, 实际 {type(content).__name__}")
                     if len(content.strip()) < 20:
                         result.warn(f"文件内容较短: {path} ({len(content)} 字符)")
-                    else:
-                        has_content = True
+                        continue
+                    # 语法检查：坏文件重试比写进项目更划算（项目级生成的下限保障）
+                    err = syntax_error(path, content)
+                    if err:
+                        result.fail(f"文件语法错误: {path} ({err})")
+                        continue
+                    has_content = True
             if not has_content:
                 result.fail("所有文件内容均过短或无实质内容")
 

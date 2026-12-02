@@ -1,6 +1,24 @@
 ﻿import { useEffect, useState, useCallback } from 'react';
-import { Card, Table, Tag, Button, Space, Modal, Typography, App, Tabs, Popconfirm } from 'antd';
-import { ReloadOutlined, CaretRightOutlined, NodeIndexOutlined, StopOutlined } from '@ant-design/icons';
+import {
+  Card,
+  Table,
+  Tag,
+  Button,
+  Space,
+  Modal,
+  Typography,
+  App,
+  Tabs,
+  Popconfirm,
+  Tooltip,
+} from 'antd';
+import {
+  ReloadOutlined,
+  CaretRightOutlined,
+  NodeIndexOutlined,
+  StopOutlined,
+  RedoOutlined,
+} from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import {
   ReactFlow,
@@ -51,7 +69,6 @@ function renderOutputContent(output: Record<string, unknown> | null | undefined)
 
 function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
   const dag = task.dag;
-  const subtaskMap = new Map(task.subtasks.map((s) => [s.description, s]));
 
   const nodes: Node[] = [];
   const edges: Edge[] = [];
@@ -68,6 +85,16 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
             <div>
               <div style={{ fontSize: 12, color: '#8f8677' }}>{n.agent_type}</div>
               <div style={{ fontWeight: 600 }}>{n.description.slice(0, 30)}</div>
+              {n.files && n.files.length > 0 && (
+                <div style={{ marginTop: 2, fontSize: 11, color: '#6b7f5e' }}>
+                  {n.files.slice(0, 2).map((f) => (
+                    <div key={f} title={f}>
+                      📄 {f.length > 22 ? `…${f.slice(-20)}` : f}
+                    </div>
+                  ))}
+                  {n.files.length > 2 && <div>+{n.files.length - 2} 个文件</div>}
+                </div>
+              )}
               <div style={{ marginTop: 4 }}>
                 <Tag color={STATUS_COLORS[status] || 'default'} style={{ fontSize: 11 }}>
                   {status}
@@ -140,7 +167,7 @@ function DAGViewer({ task }: { task: Task }) {
     const { nodes: n, edges: e } = buildFlowElements(task);
     setNodes(n);
     setEdges(e);
-  }, [task]);
+  }, [task, setNodes, setEdges]);
 
   return (
     <div className="dag-container">
@@ -154,14 +181,17 @@ function DAGViewer({ task }: { task: Task }) {
       >
         <Background />
         <Controls />
-        <MiniMap nodeStrokeColor="#d8d0bc" nodeColor={(n) => {
-          const cls = n.className || '';
-          if (cls.includes('completed')) return '#7d8f69';
-          if (cls.includes('running')) return '#a9825f';
-          if (cls.includes('failed')) return '#a5574a';
-          if (cls.includes('cancelled')) return '#b08a45';
-          return '#d8d0bc';
-        }} />
+        <MiniMap
+          nodeStrokeColor="#d8d0bc"
+          nodeColor={(n) => {
+            const cls = n.className || '';
+            if (cls.includes('completed')) return '#7d8f69';
+            if (cls.includes('running')) return '#a9825f';
+            if (cls.includes('failed')) return '#a5574a';
+            if (cls.includes('cancelled')) return '#b08a45';
+            return '#d8d0bc';
+          }}
+        />
       </ReactFlow>
     </div>
   );
@@ -176,10 +206,16 @@ export default function Tasks() {
 
   const fetchTasks = useCallback(() => {
     setLoading(true);
-    taskApi.list().then(setTasks).catch(console.error).finally(() => setLoading(false));
+    taskApi
+      .list()
+      .then(setTasks)
+      .catch(console.error)
+      .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { fetchTasks(); }, [fetchTasks]);
+  useEffect(() => {
+    fetchTasks();
+  }, [fetchTasks]);
 
   const handleStartExecution = async (taskId: string) => {
     setExecuting(true);
@@ -187,8 +223,11 @@ export default function Tasks() {
       await executionApi.start(taskId);
       message.success('任务已开始执行');
       fetchTasks();
-    } catch {
-      message.error('启动执行失败');
+    } catch (err) {
+      message.error(
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          '启动执行失败',
+      );
     } finally {
       setExecuting(false);
     }
@@ -199,8 +238,28 @@ export default function Tasks() {
       await executionApi.cancel(taskId);
       message.success('取消信号已发送');
       fetchTasks();
-    } catch (e: any) {
-      message.error(e?.response?.status === 400 ? '当前状态无法取消' : '取消失败');
+    } catch (e) {
+      const status = (e as { response?: { status?: number } })?.response?.status;
+      message.error(status === 400 ? '当前状态无法取消' : '取消失败');
+    }
+  };
+
+  // 续跑：保留已完成的节点，只重跑失败/取消的节点
+  const handleResumeExecution = async (taskId: string) => {
+    setExecuting(true);
+    try {
+      const res = await executionApi.resume(taskId);
+      message.success(
+        `已续跑：重跑 ${res.resumed_nodes?.length || 0} 个节点，保留 ${res.kept_nodes?.length || 0} 个已完成节点`,
+      );
+      fetchTasks();
+    } catch (err) {
+      message.error(
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          '续跑失败',
+      );
+    } finally {
+      setExecuting(false);
     }
   };
 
@@ -216,7 +275,18 @@ export default function Tasks() {
       title: '状态',
       dataIndex: 'status',
       key: 'status',
-      render: (s: string) => <Tag color={STATUS_COLORS[s] || 'default'}>{s}</Tag>,
+      render: (s: string) => {
+        const tag = <Tag color={STATUS_COLORS[s] || 'default'}>{s}</Tag>;
+        // 失败/取消不等于白跑：已完成节点的产物已经落盘到项目（半成品）
+        if (s === 'failed' || s === 'cancelled') {
+          return (
+            <Tooltip title="已完成节点的代码已保存到项目（半成品），可在项目页查看或继续修改">
+              <span>{tag}</span>
+            </Tooltip>
+          );
+        }
+        return tag;
+      },
       width: 100,
     },
     {
@@ -225,11 +295,7 @@ export default function Tasks() {
       render: (_, r) => (
         <Space size={4} wrap>
           {r.subtasks?.map((st) => (
-            <Tag
-              key={st.id}
-              color={STATUS_COLORS[st.status] || 'default'}
-              style={{ fontSize: 11 }}
-            >
+            <Tag key={st.id} color={STATUS_COLORS[st.status] || 'default'} style={{ fontSize: 11 }}>
               {st.description?.slice(0, 16)}...
             </Tag>
           ))}
@@ -240,7 +306,7 @@ export default function Tasks() {
       title: '创建时间',
       dataIndex: 'created_at',
       key: 'created_at',
-      render: (v: string) => v ? new Date(v).toLocaleString() : '-',
+      render: (v: string) => (v ? new Date(v).toLocaleString() : '-'),
       width: 170,
     },
     {
@@ -276,6 +342,19 @@ export default function Tasks() {
               </Button>
             </Popconfirm>
           )}
+          {['failed', 'cancelled'].includes(r.status) && (
+            <Popconfirm
+              title="从失败节点续跑？"
+              description="已完成的节点不会重跑，只补没跑完的节点（产物已保存为半成品）。"
+              onConfirm={() => handleResumeExecution(r.id)}
+              okText="开始续跑"
+              cancelText="返回"
+            >
+              <Button size="small" type="primary" ghost icon={<RedoOutlined />} loading={executing}>
+                续跑
+              </Button>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
@@ -292,7 +371,9 @@ export default function Tasks() {
       </div>
 
       <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>刷新</Button>
+        <Button icon={<ReloadOutlined />} onClick={fetchTasks} loading={loading}>
+          刷新
+        </Button>
       </Space>
 
       <Card size="small">

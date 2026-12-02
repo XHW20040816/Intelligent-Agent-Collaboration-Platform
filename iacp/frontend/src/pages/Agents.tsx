@@ -1,11 +1,30 @@
 ﻿import { useEffect, useState, useCallback, useRef } from 'react';
 import {
-  Card, Table, Tag, Button, Space, Modal, Descriptions, App, Typography,
-  Popconfirm, Switch, Form, Input, Select, Divider, Alert,
+  Card,
+  Table,
+  Tag,
+  Button,
+  Space,
+  Modal,
+  Descriptions,
+  App,
+  Typography,
+  Popconfirm,
+  Switch,
+  Form,
+  Input,
+  Select,
+  Divider,
+  Alert,
 } from 'antd';
 import {
-  ReloadOutlined, ThunderboltOutlined, PauseCircleOutlined,
-  DeleteOutlined, PlusOutlined, KeyOutlined, EditOutlined,
+  ReloadOutlined,
+  ThunderboltOutlined,
+  PauseCircleOutlined,
+  DeleteOutlined,
+  PlusOutlined,
+  KeyOutlined,
+  EditOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { agentApi, configApi, tokenStore } from '../api';
@@ -56,7 +75,11 @@ function HeartbeatTag({ elapsed, demoMode }: { elapsed: number; demoMode: boolea
   if (elapsed < OFFLINE_TIMEOUT) {
     const overdue = elapsed - HEARTBEAT_INTERVAL;
     const deadline = OFFLINE_TIMEOUT - elapsed;
-    return <Tag color="warning">{overdue}s 前应心跳，{deadline}s 后离线</Tag>;
+    return (
+      <Tag color="warning">
+        {overdue}s 前应心跳，{deadline}s 后离线
+      </Tag>
+    );
   }
   return <Tag color="error">心跳失联 {elapsed}s</Tag>;
 }
@@ -69,7 +92,7 @@ export default function Agents() {
   const [heartbeatRunning, setHeartbeatRunning] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(-1);
   const heartbeatStartRef = useRef<number | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const agentsRef = useRef<Agent[]>([]);
 
   // 注册弹窗
   const [regOpen, setRegOpen] = useState(false);
@@ -91,31 +114,58 @@ export default function Agents() {
 
   const fetchAgents = useCallback(() => {
     setLoading(true);
-    agentApi.list().then(setAgents).catch(console.error).finally(() => setLoading(false));
+    agentApi
+      .list()
+      .then(setAgents)
+      .catch(console.error)
+      .finally(() => setLoading(false));
   }, []);
 
   const fetchConfig = useCallback(() => {
-    configApi.get().then((c) => setDemoMode(c.mode === 'demo')).catch(() => {});
+    configApi
+      .get()
+      .then((c) => setDemoMode(c.mode === 'demo'))
+      .catch(() => {});
   }, []);
 
-  useEffect(() => { fetchAgents(); fetchConfig(); }, [fetchAgents, fetchConfig]);
-
-  // 心跳模拟定时器
   useEffect(() => {
-    if (heartbeatRunning) {
-      timerRef.current = setInterval(() => {
-        setElapsedSeconds(() => {
-          if (heartbeatStartRef.current !== null) {
-            return Math.floor((Date.now() - heartbeatStartRef.current) / 1000);
-          }
-          return 0;
-        });
-      }, 1000);
-    }
+    fetchAgents();
+    fetchConfig();
+  }, [fetchAgents, fetchConfig]);
+
+  useEffect(() => {
+    agentsRef.current = agents;
+  }, [agents]);
+
+  // 每 30 秒对当前智能体列表发送真实心跳，并单独刷新已用秒数。
+  useEffect(() => {
+    if (!heartbeatRunning) return;
+    let disposed = false;
+
+    const elapsedTimer = setInterval(() => {
+      if (heartbeatStartRef.current !== null) {
+        setElapsedSeconds(Math.floor((Date.now() - heartbeatStartRef.current) / 1000));
+      }
+    }, 1000);
+
+    const heartbeatTimer = setInterval(async () => {
+      const currentAgents = agentsRef.current;
+      if (currentAgents.length === 0) return;
+      const results = await Promise.allSettled(
+        currentAgents.map((agent) => agentApi.heartbeat(agent.id)),
+      );
+      if (disposed) return;
+      const failedCount = results.filter((result) => result.status === 'rejected').length;
+      if (failedCount > 0) message.error(`${failedCount} 个智能体心跳发送失败`);
+      fetchAgents();
+    }, HEARTBEAT_INTERVAL * 1000);
+
     return () => {
-      if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
+      disposed = true;
+      clearInterval(elapsedTimer);
+      clearInterval(heartbeatTimer);
     };
-  }, [heartbeatRunning]);
+  }, [heartbeatRunning, fetchAgents, message]);
 
   const handleOpenRegister = () => {
     regForm.resetFields();
@@ -146,9 +196,11 @@ export default function Agents() {
       fetchAgents();
     } catch (err: unknown) {
       console.error('[注册失败]', err);
-      const detail = (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
-        || (err as { message?: string })?.message
-        || '注册失败，请检查后端服务';
+      const detail =
+        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+          ?.detail ||
+        (err as { message?: string })?.message ||
+        '注册失败，请检查后端服务';
       message.error(detail);
     } finally {
       setRegLoading(false);
@@ -159,7 +211,7 @@ export default function Agents() {
     setEditingAgent(agent);
     const caps = (agent.capabilities || []).map((c) => ({
       ...c,
-      tags: Array.isArray(c.tags) ? c.tags.join(', ') : (c.tags || ''),
+      tags: Array.isArray(c.tags) ? c.tags.join(', ') : c.tags || '',
     }));
     editForm.setFieldsValue({
       name: agent.name,
@@ -181,10 +233,16 @@ export default function Agents() {
       const caps = (Array.isArray(values.capabilities) ? values.capabilities : []).map(
         (c: { name: string; description: string; tags: string | string[] }) => ({
           ...c,
-          tags: typeof c.tags === 'string'
-            ? c.tags.split(',').map((s) => s.trim()).filter(Boolean)
-            : (Array.isArray(c.tags) ? c.tags : []),
-        })
+          tags:
+            typeof c.tags === 'string'
+              ? c.tags
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              : Array.isArray(c.tags)
+                ? c.tags
+                : [],
+        }),
       );
       const payload: Record<string, unknown> = {
         name: values.name,
@@ -203,9 +261,11 @@ export default function Agents() {
       fetchAgents();
     } catch (err: unknown) {
       console.error('[编辑失败]', err);
-      const detail = (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
-        || (err as { message?: string })?.message
-        || '编辑失败，请检查后端服务';
+      const detail =
+        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+          ?.detail ||
+        (err as { message?: string })?.message ||
+        '编辑失败，请检查后端服务';
       message.error(detail);
     } finally {
       setEditLoading(false);
@@ -213,20 +273,29 @@ export default function Agents() {
   };
 
   const handleActivateAll = async () => {
-    await configApi.activateAll();
-    heartbeatStartRef.current = Date.now();
-    setElapsedSeconds(0);
-    setHeartbeatRunning(true);
-    message.success('所有智能体已激活，心跳模拟已启动');
-    fetchAgents();
+    try {
+      await configApi.activateAll();
+      heartbeatStartRef.current = Date.now();
+      setElapsedSeconds(0);
+      setHeartbeatRunning(true);
+      message.success('所有智能体已激活，真实心跳已启动');
+      fetchAgents();
+    } catch (error) {
+      const detail =
+        (error as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+          ?.detail ||
+        (error as { message?: string })?.message ||
+        '激活失败';
+      message.error(detail);
+    }
   };
 
   const handleStopHeartbeat = () => {
-    if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
     setHeartbeatRunning(false);
     heartbeatStartRef.current = null;
     setElapsedSeconds(-1);
-    message.info('心跳模拟已停止');
+    fetchAgents();
+    message.info('真实心跳已停止');
   };
 
   const handleDeleteAgent = async (id: string, name: string) => {
@@ -236,9 +305,11 @@ export default function Agents() {
       fetchAgents();
     } catch (err: unknown) {
       console.error('[删除失败]', err);
-      const detail = (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail
-        || (err as { message?: string })?.message
-        || '删除失败';
+      const detail =
+        (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+          ?.detail ||
+        (err as { message?: string })?.message ||
+        '删除失败';
       message.error(detail);
     }
   };
@@ -295,7 +366,9 @@ export default function Agents() {
       width: 200,
       render: (_, r: Agent) => (
         <Space>
-          <Button size="small" onClick={() => setSelected(r)}>详情</Button>
+          <Button size="small" onClick={() => setSelected(r)}>
+            详情
+          </Button>
           {isAdmin && (
             <>
               <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenEdit(r)} />
@@ -320,17 +393,36 @@ export default function Agents() {
         <div className="page-art-content">
           <div className="page-art-kicker">Agent Registry · 注册与心跳</div>
           <h2 className="page-art-title">智能体管理</h2>
-          <p className="page-art-sub">为每个智能体登记能力画像，让凿刻、测验、审阅与著述各司其职。</p>
+          <p className="page-art-sub">
+            为每个智能体登记能力画像，让凿刻、测验、审阅与著述各司其职。
+          </p>
         </div>
       </div>
 
       <Space style={{ marginBottom: 16 }}>
-        <Button icon={<ReloadOutlined />} onClick={fetchAgents} loading={loading}>刷新</Button>
+        <Button icon={<ReloadOutlined />} onClick={fetchAgents} loading={loading}>
+          刷新
+        </Button>
         {isAdmin && (
           <>
-            <Button icon={<ThunderboltOutlined />} onClick={handleActivateAll} disabled={heartbeatRunning}>一键激活</Button>
-            <Button icon={<PauseCircleOutlined />} onClick={handleStopHeartbeat} disabled={!heartbeatRunning} danger>停止心跳</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenRegister}>注册智能体</Button>
+            <Button
+              icon={<ThunderboltOutlined />}
+              onClick={handleActivateAll}
+              disabled={heartbeatRunning}
+            >
+              一键激活
+            </Button>
+            <Button
+              icon={<PauseCircleOutlined />}
+              onClick={handleStopHeartbeat}
+              disabled={!heartbeatRunning}
+              danger
+            >
+              停止心跳
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenRegister}>
+              注册智能体
+            </Button>
             <Space>
               <Typography.Text type="secondary">演示模式</Typography.Text>
               <Switch checked={demoMode} onChange={handleToggleMode} size="small" />
@@ -351,7 +443,13 @@ export default function Agents() {
       </Card>
 
       {/* 详情弹窗 */}
-      <Modal title="智能体详情" open={!!selected} onCancel={() => setSelected(null)} footer={null} width={640}>
+      <Modal
+        title="智能体详情"
+        open={!!selected}
+        onCancel={() => setSelected(null)}
+        footer={null}
+        width={640}
+      >
         {selected && (
           <Descriptions column={1} bordered size="small">
             <Descriptions.Item label="ID">{selected.id}</Descriptions.Item>
@@ -376,7 +474,11 @@ export default function Agents() {
                   <Typography.Text type="secondary">{c.description}</Typography.Text>
                   <br />
                   <Space size={4} style={{ marginTop: 4 }}>
-                    {c.tags?.map((t: string) => <Tag key={t} color="blue">{t}</Tag>)}
+                    {c.tags?.map((t: string) => (
+                      <Tag key={t} color="blue">
+                        {t}
+                      </Tag>
+                    ))}
                   </Space>
                 </Card>
               ))}
@@ -387,7 +489,12 @@ export default function Agents() {
 
       {/* 注册智能体弹窗 */}
       <Modal
-        title={<Space><PlusOutlined />注册智能体</Space>}
+        title={
+          <Space>
+            <PlusOutlined />
+            注册智能体
+          </Space>
+        }
         open={regOpen}
         onOk={handleRegister}
         onCancel={() => setRegOpen(false)}
@@ -461,7 +568,9 @@ export default function Agents() {
             <Input placeholder="http://localhost:8001" />
           </Form.Item>
 
-          <Divider plain style={{ fontSize: 13 }}>能力配置（可选）</Divider>
+          <Divider plain style={{ fontSize: 13 }}>
+            能力配置（可选）
+          </Divider>
 
           <Form.List name="capabilities">
             {(fields, { add, remove }) => (
@@ -471,13 +580,29 @@ export default function Agents() {
                     key={key}
                     size="small"
                     style={{ marginBottom: 8 }}
-                    extra={<Button size="small" danger onClick={() => remove(name)}>删除</Button>}
-                    title={<Form.Item {...rest} name={[name, 'name']} noStyle rules={[{ required: true }]}>
-                      <Input placeholder="能力名称" style={{ width: 200 }} />
-                    </Form.Item>}
+                    extra={
+                      <Button size="small" danger onClick={() => remove(name)}>
+                        删除
+                      </Button>
+                    }
+                    title={
+                      <Form.Item
+                        {...rest}
+                        name={[name, 'name']}
+                        noStyle
+                        rules={[{ required: true }]}
+                      >
+                        <Input placeholder="能力名称" style={{ width: 200 }} />
+                      </Form.Item>
+                    }
                   >
                     <Space direction="vertical" style={{ width: '100%' }}>
-                      <Form.Item {...rest} name={[name, 'description']} noStyle rules={[{ required: true }]}>
+                      <Form.Item
+                        {...rest}
+                        name={[name, 'description']}
+                        noStyle
+                        rules={[{ required: true }]}
+                      >
                         <Input placeholder="能力描述" />
                       </Form.Item>
                       <Form.Item
@@ -486,7 +611,10 @@ export default function Agents() {
                         noStyle
                         initialValue={[]}
                         getValueFromEvent={(e: React.ChangeEvent<HTMLInputElement>) =>
-                          e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean)
+                          e.target.value
+                            .split(',')
+                            .map((s: string) => s.trim())
+                            .filter(Boolean)
                         }
                       >
                         <Input placeholder="输入标签，逗号分隔" style={{ width: '100%' }} />
@@ -494,7 +622,11 @@ export default function Agents() {
                     </Space>
                   </Card>
                 ))}
-                <Button type="dashed" onClick={() => add({ name: '', description: '', tags: [] })} block>
+                <Button
+                  type="dashed"
+                  onClick={() => add({ name: '', description: '', tags: [] })}
+                  block
+                >
                   添加能力
                 </Button>
               </>
@@ -505,14 +637,25 @@ export default function Agents() {
 
       {/* 注册成功 — 显示明文密钥（仅此一次） */}
       <Modal
-        title={<Space><KeyOutlined />API 密钥 — 请立即保存</Space>}
+        title={
+          <Space>
+            <KeyOutlined />
+            API 密钥 — 请立即保存
+          </Space>
+        }
         open={!!createdApiKey}
         onCancel={() => setCreatedApiKey('')}
         footer={
-          <Button onClick={() => {
-            navigator.clipboard.writeText(createdApiKey);
-            message.success('已复制到剪贴板');
-          }} type="primary" icon={<KeyOutlined />}>复制密钥</Button>
+          <Button
+            onClick={() => {
+              navigator.clipboard.writeText(createdApiKey);
+              message.success('已复制到剪贴板');
+            }}
+            type="primary"
+            icon={<KeyOutlined />}
+          >
+            复制密钥
+          </Button>
         }
         width={540}
       >
@@ -544,7 +687,12 @@ export default function Agents() {
 
       {/* 编辑智能体弹窗 */}
       <Modal
-        title={<Space><EditOutlined />编辑智能体</Space>}
+        title={
+          <Space>
+            <EditOutlined />
+            编辑智能体
+          </Space>
+        }
         open={editOpen}
         onOk={handleEdit}
         onCancel={() => setEditOpen(false)}
@@ -577,11 +725,7 @@ export default function Agents() {
             <Input placeholder="deepseek-chat / gpt-5.4 ..." />
           </Form.Item>
 
-          <Form.Item
-            name="api_format"
-            label="API 格式"
-            rules={[{ required: true }]}
-          >
+          <Form.Item name="api_format" label="API 格式" rules={[{ required: true }]}>
             <Select
               options={[
                 { value: 'openai_chat', label: 'OpenAI Chat Completions' },
@@ -590,11 +734,7 @@ export default function Agents() {
             />
           </Form.Item>
 
-          <Form.Item
-            name="api_key"
-            label="API 密钥"
-            tooltip="留空则不修改,填写新密钥将覆盖旧密钥"
-          >
+          <Form.Item name="api_key" label="API 密钥" tooltip="留空则不修改,填写新密钥将覆盖旧密钥">
             <Input.Password
               prefix={<KeyOutlined />}
               placeholder="留空则不修改..."
@@ -606,7 +746,9 @@ export default function Agents() {
             <Input.TextArea rows={2} placeholder="智能体功能描述" />
           </Form.Item>
 
-          <Divider plain style={{ fontSize: 13 }}>能力配置</Divider>
+          <Divider plain style={{ fontSize: 13 }}>
+            能力配置
+          </Divider>
 
           <Form.List name="capabilities">
             {(fields, { add, remove }) => (
@@ -616,13 +758,29 @@ export default function Agents() {
                     key={key}
                     size="small"
                     style={{ marginBottom: 8 }}
-                    extra={<Button size="small" danger onClick={() => remove(name)}>删除</Button>}
-                    title={<Form.Item {...rest} name={[name, 'name']} noStyle rules={[{ required: true }]}>
-                      <Input placeholder="能力名称" style={{ width: 200 }} />
-                    </Form.Item>}
+                    extra={
+                      <Button size="small" danger onClick={() => remove(name)}>
+                        删除
+                      </Button>
+                    }
+                    title={
+                      <Form.Item
+                        {...rest}
+                        name={[name, 'name']}
+                        noStyle
+                        rules={[{ required: true }]}
+                      >
+                        <Input placeholder="能力名称" style={{ width: 200 }} />
+                      </Form.Item>
+                    }
                   >
                     <Space direction="vertical" style={{ width: '100%' }}>
-                      <Form.Item {...rest} name={[name, 'description']} noStyle rules={[{ required: true }]}>
+                      <Form.Item
+                        {...rest}
+                        name={[name, 'description']}
+                        noStyle
+                        rules={[{ required: true }]}
+                      >
                         <Input placeholder="能力描述" />
                       </Form.Item>
                       <Form.Item
@@ -630,7 +788,10 @@ export default function Agents() {
                         name={[name, 'tags']}
                         noStyle
                         getValueFromEvent={(e: React.ChangeEvent<HTMLInputElement>) =>
-                          e.target.value.split(',').map((s: string) => s.trim()).filter(Boolean)
+                          e.target.value
+                            .split(',')
+                            .map((s: string) => s.trim())
+                            .filter(Boolean)
                         }
                       >
                         <Input placeholder="输入标签，逗号分隔" style={{ width: '100%' }} />
@@ -638,7 +799,11 @@ export default function Agents() {
                     </Space>
                   </Card>
                 ))}
-                <Button type="dashed" onClick={() => add({ name: '', description: '', tags: [] })} block>
+                <Button
+                  type="dashed"
+                  onClick={() => add({ name: '', description: '', tags: [] })}
+                  block
+                >
                   添加能力
                 </Button>
               </>

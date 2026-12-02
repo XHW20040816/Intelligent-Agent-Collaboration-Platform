@@ -1,8 +1,15 @@
 import json
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
 from app.core.knowledge_base import get_context_for_intent
-from app.core.skill_loader import get_skills_system_prompt
+from app.core.skill_loader import get_skills_system_prompt, strip_skill_triggers
+from app.core.project_manifest import (
+    conflict_files,
+    normalize_node_files,
+    normalize_project_spec,
+    undecided_files,
+)
 from app.schemas.intent import IntentType
 
 # 有效的 intent_type 值集合，用于校验和回退
@@ -24,15 +31,30 @@ INTENT_SYSTEM_PROMPT = """你是一个意图解析引擎。用户会用自然语
 - constraints: 非功能性约束列表 (如 ["响应时间 < 200ms", "需要单元测试覆盖率 > 80%", "支持 1000 并发"])
 - confidence: 上下文提取的置信度 (0-1)
 
+**必须做文件级规划**（project_spec），让多个子任务写出来的代码能拼成一个真正可运行的项目：
+- file_tree: 项目将生成的全部文件相对路径（含入口文件、依赖清单、源码、测试）
+- entry_points: 可运行入口文件，必须出现在 file_tree 中
+- 每个子任务必须用 "files" 声明它负责创建的文件，路径必须取自 file_tree
+- 同一个文件只能由一个子任务负责；共享的模型/常量/schema 交由一个子任务定义，
+  其它子任务 import 使用，不要各自重复定义
+- 依赖清单（requirements.txt / package.json 等）只交给一个子任务，避免互相覆盖
+
 返回格式 (严格JSON，不要包含markdown标记):
 {
   "intent_type": "code_generation|code_review|test_generation|doc_generation|full_cycle",
   "target_description": "...",
   "requirements": ["...", "..."],
   "constraints": {"language": "...", "framework": "..."},
+  "project_spec": {
+    "language": "python",
+    "framework": "fastapi",
+    "entry_points": ["app/main.py"],
+    "file_tree": ["app/main.py", "app/models/user.py", "app/api/users.py", "requirements.txt", "tests/test_users.py"]
+  },
   "subtasks": [
-    {"node_id": "1", "agent_type": "code_agent", "description": "...", "dependencies": []},
-    {"node_id": "2", "agent_type": "test_agent", "description": "...", "dependencies": ["1"]}
+    {"node_id": "1", "agent_type": "code_agent", "description": "...", "dependencies": [], "files": ["app/models/user.py", "requirements.txt"]},
+    {"node_id": "2", "agent_type": "code_agent", "description": "...", "dependencies": ["1"], "files": ["app/api/users.py", "app/main.py"]},
+    {"node_id": "3", "agent_type": "test_agent", "description": "...", "dependencies": ["2"], "files": ["tests/test_users.py"]}
   ],
   "confidence": 0.92,
   "semantic_context": {
@@ -94,6 +116,8 @@ def _normalize_subtasks(subtasks) -> list[dict]:
         st["agent_type"] = atype if isinstance(atype, str) and atype else "code_agent"
         desc = st.get("description")
         st["description"] = desc if isinstance(desc, str) else ""
+        # 文件归属是项目级生成的前提：规范化路径、去重，非法路径直接丢弃
+        st["files"] = normalize_node_files(st.get("files"))
         normalized.append(st)
 
     for st, raw in zip(normalized, [r for r in subtasks if isinstance(r, dict)]):
@@ -106,16 +130,33 @@ def _normalize_subtasks(subtasks) -> list[dict]:
     return normalized
 
 
-async def parse_intent(user_input: str, db: AsyncSession) -> dict:
-    # 从知识库检索三层上下文（Ontology 对齐 → LLMWiki 取知识 → RAG 找依据），增强意图解析
-    rag_context = await get_context_for_intent(user_input, db)
+async def parse_intent(user_input: str, db: AsyncSession, owner_id: str | None = None) -> dict:
+    # 触发词（@技能名）是给调度层的指令，不属于任务内容：剔除后再送进 LLM，
+    # 否则模型会把 "@ui-ux-pro-max" 当成任务描述抄进子任务里。
+    task_text = strip_skill_triggers(user_input) or user_input
 
-    user_content = user_input
+    # 从知识库检索三层上下文（Ontology 对齐 → LLMWiki 取知识 → RAG 找依据），增强意图解析。
+    # owner_id 用于把检索范围限定在发起者自己的证据，避免把其他用户任务的代码/凭据
+    # 拼进本次 LLM 提示词。
+    #
+    # 这里再包一层 try：知识库是增强项，它出问题（模型下载失败、向量库锁住）
+    # 不该让用户连需求都提交不了。knowledge_base.query 内部已按层降级，
+    # 这一层兜的是意料之外的异常。
+    try:
+        rag_context = await get_context_for_intent(task_text, db, owner_id=owner_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[IntentParser] 知识库上下文检索失败（按无上下文解析）: {exc}")
+        rag_context = ""
+
+    user_content = task_text
     if rag_context:
-        user_content = f"{rag_context}\n\n---\n当前用户输入: {user_input}"
+        user_content = f"{rag_context}\n\n---\n当前用户输入: {task_text}"
 
-    # 加载已启用的技能作为 system prompt 前缀
-    skills_prompt = await get_skills_system_prompt(db, agent_type="plan_agent")
+    # 加载已启用的技能作为 system prompt 前缀。
+    # query 必须传原始 user_input：触发词在里面，技能靠它来点名。
+    skills_prompt = await get_skills_system_prompt(
+        db, agent_type="plan_agent", query=user_input
+    )
 
     full_system_prompt = skills_prompt + "\n" + INTENT_SYSTEM_PROMPT if skills_prompt else INTENT_SYSTEM_PROMPT
 
@@ -125,9 +166,34 @@ async def parse_intent(user_input: str, db: AsyncSession) -> dict:
     ]
     # 意图解析：从已注册的 Agent 中获取模型配置
     model_config = await resolve_first_agent_config(db)
+
+    # 只读检索到此结束。此处显式结束事务，把连接还给连接池：
+    # 后面是一次几十秒的 LLM 调用，若让读事务一直挂着，这个同步接口在
+    # 并发提交时会占满 DB 池（8+12/worker），连健康检查和执行会话都拿不到连接。
+    if db is not None:
+        try:
+            await db.commit()
+        except Exception as exc:  # pragma: no cover - 仅影响连接复用，不该中断解析
+            logger.debug(f"[IntentParser] 结束只读事务失败（不影响解析）: {exc}")
+
     raw = await chat_completion_with_config(model_config, messages, temperature=0.3)
     result = _extract_json(raw)
     result["subtasks"] = _normalize_subtasks(result.get("subtasks", []))
+    # 文件级规划：project_spec 缺字段时从子任务反推，保证下游拿到稳定结构
+    result["project_spec"] = normalize_project_spec(result)
+
+    conflicts = conflict_files(result["subtasks"])
+    if conflicts:
+        # 两个节点声明写同一文件，后写的会覆盖先写的 —— 规划阶段就暴露出来
+        logger.warning(
+            f"[IntentParser] 文件归属冲突: "
+            f"{'; '.join(f'{p} <- {nodes}' for p, nodes in list(conflicts.items())[:5])}"
+        )
+        result["project_spec"]["conflicts"] = conflicts
+    undecided = undecided_files(result["project_spec"], result["subtasks"])
+    if undecided:
+        logger.warning(f"[IntentParser] 清单中无人负责的文件: {undecided[:5]}")
+        result["project_spec"]["undecided"] = undecided
 
     # 校验 intent_type，LLM 返回非法值时回退到默认
     raw_type = result.get("intent_type", "")
@@ -136,11 +202,16 @@ async def parse_intent(user_input: str, db: AsyncSession) -> dict:
         result["intent_type"] = raw_type
 
     # 规范化 semantic_context，LLM 未返回时提供合理默认值
-    result["semantic_context"] = _normalize_semantic_context(
+    semantic_context = _normalize_semantic_context(
         result.get("semantic_context"),
         user_input,
         result.get("intent_type", "code_generation"),
     )
+    result["semantic_context"] = semantic_context
+
+    # 顶层 confidence 兜底：LLM 漏返时前端不显示置信度，
+    # 从已规范化的 semantic_context 回填（保证 0-1 浮点）。
+    result["confidence"] = semantic_context["confidence"]
 
     return result
 

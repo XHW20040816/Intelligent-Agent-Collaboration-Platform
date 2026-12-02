@@ -5,6 +5,7 @@ from fastapi import HTTPException
 
 from app.models.user import User
 from app.models.refresh_token import RefreshToken
+from app.core.time_utils import iso_utc
 
 
 async def list_users(db: AsyncSession, page: int = 1, page_size: int = 20) -> dict:
@@ -27,7 +28,7 @@ async def list_users(db: AsyncSession, page: int = 1, page_size: int = 20) -> di
                 "email": u.email,
                 "role": u.role,
                 "status": u.status,
-                "created_at": u.created_at.isoformat() if u.created_at else None,
+                "created_at": iso_utc(u.created_at),
             }
             for u in users
         ],
@@ -50,9 +51,26 @@ async def get_user(db: AsyncSession, user_id: str) -> dict:
         "email": user.email,
         "role": user.role,
         "status": user.status,
-        "created_at": user.created_at.isoformat() if user.created_at else None,
-        "updated_at": user.updated_at.isoformat() if user.updated_at else None,
+        "created_at": iso_utc(user.created_at),
+        "updated_at": iso_utc(user.updated_at),
     }
+
+
+async def update_notification_email(db: AsyncSession, user_id: str, email: str) -> dict:
+    """设置当前用户的任务通知邮箱（空字符串 = 关闭）。"""
+    from app.services.email_notifier import is_valid_email
+
+    email = (email or "").strip()
+    if email and not is_valid_email(email):
+        raise HTTPException(status_code=400, detail="邮箱格式不正确")
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.email = email
+    await db.commit()
+    await db.refresh(user)
+    return {"id": user.id, "email": user.email}
 
 
 async def update_user_status(db: AsyncSession, user_id: str, status: str) -> dict:
@@ -78,3 +96,27 @@ async def update_user_status(db: AsyncSession, user_id: str, status: str) -> dic
         "nickname": user.nickname,
         "status": user.status,
     }
+
+
+async def update_user_role(db: AsyncSession, user_id: str, role: str) -> dict:
+    """调整角色（user / biz_admin / ops_admin）；系统管理员角色不可经此修改。"""
+    from app.core.permissions import assignable_roles
+
+    if role not in assignable_roles():
+        raise HTTPException(status_code=400, detail="不支持的角色")
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if user.role == "admin":
+        raise HTTPException(status_code=400, detail="不能修改系统管理员角色")
+    user.role = role
+    # 角色变化后旧 refresh token 仍带旧角色快照，必须失效，强制重新登录
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    await db.commit()
+    await db.refresh(user)
+    return {"id": user.id, "role": user.role, "status": user.status}

@@ -4,11 +4,11 @@
    ═══════════════════════════════════════════════════════════════ */
 
 :root {
-  --ivory: #fbf8f1;        /* 米白 */
-  --ivory-deep: #f5f0e4;   /* 暖象牙 */
-  --charcoal: #33302b;    /* 哑光炭灰 */
+  --ivory: #fbf8f1; /* 米白 */
+  --ivory-deep: #f5f0e4; /* 暖象牙 */
+  --charcoal: #33302b; /* 哑光炭灰 */
   --charcoal-deep: #26231e;
-  --terracotta: #a9825f;   /* 低饱和陶土金 */
+  --terracotta: #a9825f; /* 低饱和陶土金 */
   --bronze: #8c7a5b;
   --olive: #7d8f69;
   --brick: #a5574a;
@@ -16,8 +16,11 @@
   --line: #e0d8c5;
   --text-main: #33302b;
   --text-muted: #8f8677;
-  --font-serif: 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', 'Songti SC', SimSun, serif;
-  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-serif:
+    'Palatino Linotype', Palatino, Georgia, 'Times New Roman', 'Songti SC', SimSun, serif;
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
 }
 
 * {
@@ -143,7 +146,7 @@ h5.ant-typography,
 }
 
 .logo-text {
-  font-family: "Cinzel", "Trajan Pro", "Times New Roman", "Songti SC", serif;
+  font-family: 'Cinzel', 'Trajan Pro', 'Times New Roman', 'Songti SC', serif;
   font-size: 16px;
   font-weight: 500;
   letter-spacing: 3.5px;
@@ -177,11 +180,7 @@ h5.ant-typography,
   bottom: 0;
   height: 5px;
   pointer-events: none;
-  background: repeating-linear-gradient(
-    90deg,
-    rgba(140, 122, 91, 0.16) 0 1px,
-    transparent 1px 6px
-  );
+  background: repeating-linear-gradient(90deg, rgba(140, 122, 91, 0.16) 0 1px, transparent 1px 6px);
 }
 
 .app-header-title-group {
@@ -233,7 +232,9 @@ h5.ant-typography,
   border-radius: 10px;
   min-height: 280px;
   overflow: auto;
-  box-shadow: 0 1px 2px rgba(51, 48, 43, 0.04), 0 10px 32px rgba(51, 48, 43, 0.06);
+  box-shadow:
+    0 1px 2px rgba(51, 48, 43, 0.04),
+    0 10px 32px rgba(51, 48, 43, 0.06);
   border: 1px solid rgba(224, 216, 197, 0.9);
 }
 
@@ -273,7 +274,9 @@ h5.ant-typography,
 /* ═══════════ 卡片 · 顶部/底部回纹装饰 + 缓慢抬升 ═══════════ */
 .ant-card {
   position: relative;
-  transition: box-shadow 0.45s ease, transform 0.45s ease;
+  transition:
+    box-shadow 0.45s ease,
+    transform 0.45s ease;
 }
 
 /* 简化回纹条（纤细、低透明度，仅作边框点缀） */
@@ -316,22 +319,45 @@ h5.ant-typography,
   margin-right: 6px;
 }
 
-.status-dot.online { background: var(--olive); }
-.status-dot.offline { background: var(--brick); }
-.status-dot.running { background: var(--terracotta); animation: pulse 1.8s infinite; }
-.status-dot.busy { background: var(--sand); }
-.status-dot.completed { background: var(--olive); }
-.status-dot.failed { background: var(--brick); }
-.status-dot.pending { background: #d8d0bc; }
-.status-dot.waiting { background: var(--sand); }
+.status-dot.online {
+  background: var(--olive);
+}
+.status-dot.offline {
+  background: var(--brick);
+}
+.status-dot.running {
+  background: var(--terracotta);
+  animation: pulse 1.8s infinite;
+}
+.status-dot.busy {
+  background: var(--sand);
+}
+.status-dot.completed {
+  background: var(--olive);
+}
+.status-dot.failed {
+  background: var(--brick);
+}
+.status-dot.pending {
+  background: #d8d0bc;
+}
+.status-dot.waiting {
+  background: var(--sand);
+}
 
 @keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
 }
 
 /* ═══════════ 预设标签降噪（陶土/橄榄/青铜系） ═══════════ */
-.ant-tag-blue, .ant-tag-geekblue {
+.ant-tag-blue,
+.ant-tag-geekblue {
   background: #efe7d6 !important;
   color: #8a6e4b !important;
   border-color: #e0d5bc !important;
@@ -356,7 +382,9 @@ h5.ant-typography,
   color: #96813f !important;
   border-color: #e4d7b4 !important;
 }
-.ant-tag-red, .ant-tag-volcano, .ant-tag-error {
+.ant-tag-red,
+.ant-tag-volcano,
+.ant-tag-error {
   background: #f2e1da !important;
   color: #a5574a !important;
   border-color: #e4cfc5 !important;
@@ -366,7 +394,8 @@ h5.ant-typography,
   color: #a9743f !important;
   border-color: #e4d5b8 !important;
 }
-.ant-tag-magenta, .ant-tag-pink {
+.ant-tag-magenta,
+.ant-tag-pink {
   background: #efe0dc !important;
   color: #a56a62 !important;
   border-color: #e0ccc5 !important;
@@ -453,10 +482,18 @@ h5.ant-typography,
   line-height: 1.8;
 }
 
-.execution-log .log-info { color: #c8b485; }
-.execution-log .log-success { color: #9db08a; }
-.execution-log .log-error { color: #d19287; }
-.execution-log .log-warn { color: #c8a96e; }
+.execution-log .log-info {
+  color: #c8b485;
+}
+.execution-log .log-success {
+  color: #9db08a;
+}
+.execution-log .log-error {
+  color: #d19287;
+}
+.execution-log .log-warn {
+  color: #c8a96e;
+}
 
 /* ═══════════ 艺术英雄横幅 · 帕特农神庙 ═══════════ */
 .hero-art {
@@ -737,5 +774,48 @@ h5.ant-typography,
   }
   .login-panel {
     width: 100%;
+  }
+}
+
+/* ─── 无障碍：键盘跳转与焦点可见 ─── */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 1000;
+  padding: 10px 16px;
+  background: #a9825f;
+  color: #fff;
+  border-radius: 0 0 6px 0;
+  text-decoration: none;
+}
+.skip-link:focus {
+  left: 0;
+  outline: 2px solid #33302b;
+  outline-offset: 2px;
+}
+
+#main-content:focus {
+  outline: none;
+}
+
+*:focus-visible {
+  outline: 2px solid #a9825f;
+  outline-offset: 2px;
+}
+
+/* ─── 登录页语言切换 ─── */
+.login-lang {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }

@@ -13,6 +13,7 @@ from app.schemas.agent import (
     ApiFormat, hash_api_key, encrypt_api_key, decrypt_api_key,
     mask_encrypted_key, mask_api_key,
 )
+from app.core.time_utils import iso_utc
 from app.services.agent_service import (
     refresh_all_agent_status,
     check_heartbeat_and_update,
@@ -91,8 +92,8 @@ def _to_response(
         "description": agent.description or "",
         "status": status_val.value if isinstance(status_val, AgentStatus) else status_val,
         "endpoint": (agent.endpoint or "") if include_internal else "",
-        "registered_at": agent.created_at.isoformat() if agent.created_at else None,
-        "last_heartbeat": agent.last_heartbeat.isoformat() if agent.last_heartbeat else None,
+        "registered_at": iso_utc(agent.created_at),
+        "last_heartbeat": iso_utc(agent.last_heartbeat),
     }
 
 
@@ -225,7 +226,7 @@ async def get_agent(agent_id: str, request: Request, db: AsyncSession = Depends(
 
 
 @router.put("/{agent_id}")
-async def update_agent(agent_id: str, data: AgentUpdate, db: AsyncSession = Depends(get_db)):
+async def update_agent(agent_id: str, data: AgentUpdate, request: Request, db: AsyncSession = Depends(get_db)):
     """更新智能体配置。若提供 api_key 则重新哈希。"""
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
@@ -281,8 +282,8 @@ async def update_agent(agent_id: str, data: AgentUpdate, db: AsyncSession = Depe
             "description": str(agent.description) if agent.description else "",
             "status": str(agent.status) if agent.status else "online",
             "endpoint": str(agent.endpoint) if agent.endpoint else "",
-            "registered_at": agent.created_at.isoformat() if agent.created_at else "",
-            "last_heartbeat": agent.last_heartbeat.isoformat() if agent.last_heartbeat else None,
+            "registered_at": iso_utc(agent.created_at),
+            "last_heartbeat": iso_utc(agent.last_heartbeat),
         })
         return resp
     except Exception as e:
@@ -335,3 +336,4 @@ async def delete_agent(agent_id: str, db: AsyncSession = Depends(get_db)):
     await db.commit()
     schedule_discovery_index_rebuild()
     return {"deleted": agent_id, "name": name}
+

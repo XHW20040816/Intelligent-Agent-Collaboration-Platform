@@ -5,8 +5,15 @@ import sys
 
 
 class Settings(BaseSettings):
-    database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/iacp"
+    database_url: str = "postgresql+asyncpg://iacp:iacp_dev@localhost:5432/iacp"
     redis_url: str = "redis://localhost:6379/0"
+
+    # ── 后端意图解析模型（数据库 Agent 配置不可用时回退） ───
+    llm_provider: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+    llm_base_url: str = ""
+    llm_api_format: str = "openai_chat"
 
     # ── 安全 ────────────────────────────────────────────────────────
     encryption_key: str = ""
@@ -14,6 +21,70 @@ class Settings(BaseSettings):
 
     # ── CORS ────────────────────────────────────────────────────────
     cors_origins: str = "http://localhost:5173"
+
+    # ── API 文档开关 ────────────────────────────────────────────────
+    # 公网部署时 /docs 与 /openapi.json 会暴露完整 API 面（含参数结构、
+    # 错误语义），生产环境应关闭：nginx 层屏蔽 + 这里双保险。
+    docs_enabled: bool = True
+
+    # ── 并发闸门 ────────────────────────────────────────────────────
+    # 单进程同时推进的任务数 / 子任务数。上限之和要明显小于
+    # DB_POOL_SIZE + DB_MAX_OVERFLOW，否则队列只是从"闸门前"挪到"连接池里"。
+    concurrency_max_tasks: int = 4
+    concurrency_max_subtasks: int = 8
+    concurrency_max_evidence: int = 2
+    # 排队上限；超过则任务/子任务以"系统繁忙"明确失败，而不是无限期挂着
+    concurrency_wait_timeout: int = 900
+    # >0 启用跨进程全局子任务上限（Redis 租约信号量）；0 = 只做单进程闸门
+    concurrency_global_subtasks: int = 0
+
+    # ── 提交限流（成本保护）─────────────────────────────────────────
+    # 并发闸门只限制"同时跑几个"，排队中的任务最终仍会跑完并消耗 LLM token。
+    # 按用户限制每小时的意图解析 / 任务执行提交次数，0 = 关闭。
+    submit_limit_window_seconds: int = 3600
+    submit_intent_limit: int = 30
+    submit_task_limit: int = 30
+    # 手动「重新验证」会跑 compileall / tsc，开启启动验证后还会执行项目代码。
+    # 这是可被登录用户反复点击的 CPU 入口，单独限流，避免和任务额度互相挤占。
+    submit_verify_limit: int = 20
+
+    # ── 沙箱编译验证 ────────────────────────────────────────────────
+    # 生成的项目必须真的编译得过，否则"能跑"只是口头承诺。
+    sandbox_enabled: bool = True
+    # 真启动入口进程几秒，验证"能起来"。执行 LLM 生成的代码有风险，默认关闭
+    sandbox_run_enabled: bool = False
+    # 真导入入口模块（会执行模块顶层代码）。跨文件 import 的静态检查已能覆盖
+    # 绝大多数问题，所以真实执行默认关闭；开启后子进程只拿到最小环境变量。
+    sandbox_import_exec: bool = False
+    sandbox_timeout: int = 120
+    sandbox_run_timeout: int = 8
+    # 验证不通过时，自动把错误回灌给产出该文件的节点重试一次
+    sandbox_repair_enabled: bool = True
+    # OS 级资源限制（Windows Job Object / Unix setrlimit）：
+    # 只限制 CPU、内存和进程数，不隔离网络与文件系统。
+    sandbox_memory_mb: int = 512
+    sandbox_cpu_limit_seconds: int = 90
+    sandbox_max_processes: int = 16
+    # 拿不到 Job Object（例如父进程已在 Windows Job 中）时：
+    # False = 降级执行并在结论里记 degraded；True = 拒绝执行生成代码
+    sandbox_require_limits: bool = False
+    # ── 容器隔离（网络 + 文件系统）─────────────────────────────────
+    # off = 不用容器；auto = Docker 可用就在容器内执行生成代码，否则回退
+    # 主机进程限制并如实记 degraded；on = 必须容器，拿不到就拒绝执行。
+    sandbox_docker_isolation: str = "auto"
+    sandbox_docker_build_timeout: int = 240
+    sandbox_docker_python_image: str = "python:3.12-slim"
+    sandbox_docker_node_image: str = "node:20-bookworm-slim"
+    sandbox_docker_cpus: float = 1.0
+
+    # ── messages 表维护 ─────────────────────────────────────────────
+    # 协议审计日志会随时间无限增长（每个 REQUEST/INFORM/LLM 调用都落库）
+    message_cleanup_enabled: bool = True
+    message_retention_days: int = 30      # <=0 关闭按时间清理
+    message_max_per_session: int = 500    # <=0 关闭按会话条数清理
+    message_cleanup_interval: int = 3600
+    message_cleanup_batch: int = 500
+    message_cleanup_max_sessions: int = 50
 
     # ── Agent 配置 ──────────────────────────────────────────────────
     agent_heartbeat_interval: int = 30
@@ -25,16 +96,69 @@ class Settings(BaseSettings):
     agent_token: str = ""
     # 编排器调用 Agent /task 的任务令牌（为空则回退 agent_token）
     agent_task_token: str = ""
+    # 流式调用：Agent 支持 /task/stream（SSE）时，编排器边生成边把文本增量
+    # 推到 WS（iacp:subtask:stream 频道）；Agent 未提供该端点时自动回退 /task。
+    # 新版 agent_server.py 已内置 /task/stream，旧版 Agent 自动回退。
+    agent_stream_enabled: bool = False
 
     # ── 首次管理员引导 ──────────────────────────────────────────────
     # 非空时，首个管理员注册必须携带 X-Bootstrap-Token，防止公网部署被抢占
     bootstrap_admin_token: str = ""
+
+    # ── 产物目录与云上存储 ──────────────────────────────────────────
+    # 项目产物根目录：本地默认 backend/../uploads/projects；
+    # 云上把 NAS 挂到 /mnt/iacp/projects 后，用 PROJECTS_ROOT 指过去即可。
+    projects_root: str = ""
+    uploads_root: str = ""
+    # 归档存储：local（默认，写本地/挂载盘）或 oss（阿里云 OSS）
+    storage_backend: str = "local"
+    storage_local_root: str = ""
+    oss_endpoint: str = ""
+    oss_bucket: str = ""
+    oss_access_key_id: str = ""
+    oss_access_key_secret: str = ""
+    oss_prefix: str = "iacp/"
+
+    # ── 邮件通知（任务终态旁路）─────────────────────────────────────
+    # 站内信与浏览器通知都要求页面在线；SMTP 通道负责用户离开后的完成通知。
+    # 默认关闭：未配置主机/发件人时不会发出任何连接。
+    notify_email_enabled: bool = True
+    smtp_enabled: bool = False
+    smtp_host: str = ""
+    smtp_port: int = 465
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_use_ssl: bool = True
+    smtp_start_tls: bool = False
+    smtp_timeout: int = 10
+    frontend_base_url: str = "http://localhost:5173"
 
     # ── JWT 认证 ──────────────────────────────────────────────────────
     jwt_secret_key: str = "change-me-to-a-random-secret"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
+    # 多密钥环（JSON 数组），为空则读 JWT_KEYS_FILE；都没有时退回单密钥
+    jwt_key_ring: str = ""
+    jwt_keys_file: str = ""
+    # 文件密钥环的自动轮换周期（天）；0 表示关闭
+    jwt_key_rotate_days: int = 30
+
+    # ── 登录风控 ──────────────────────────────────────────────────────
+    # 单用户名 5 次失败锁定 300s；同一 IP 20 次、同一设备 10 次失败限流；
+    # 用户名失败达 3 次后，登录必须携带算术验证码。
+    login_captcha_after: int = 3
+    login_ip_max_failures: int = 20
+    login_device_max_failures: int = 10
+    login_risk_window_seconds: int = 300
+
+    # ── 多智能体竞速 ──────────────────────────────────────────────────
+    # 同一子任务可并发分发给多个同类型 Agent，校验后按多数投票/得分择优。
+    # 默认关闭：开启后 LLM 成本与耗时随候选数线性上升。
+    agent_race_enabled: bool = False
+    agent_race_candidates: int = 2
+    agent_race_min_agree: int = 1
 
     model_config = {"env_file": ".env"}
 
@@ -79,6 +203,22 @@ def _ensure_jwt_secret() -> None:
 
     # 理论上不可达；兜底避免继续使用默认值
     settings.jwt_secret_key = _secrets.token_urlsafe(48)
+
+
+def get_worker_count() -> int:
+    """推断当前部署的 worker 数；无法判断时按单进程处理。
+
+    多 worker 部署时必须由启动器注入 WEB_CONCURRENCY / UVICORN_WORKERS /
+    GUNICORN_WORKERS 之一，否则进程内降级状态会被误用（锁、限流、取消信号）。
+    """
+    for key in ("WEB_CONCURRENCY", "UVICORN_WORKERS", "GUNICORN_WORKERS"):
+        raw = os.environ.get(key)
+        if raw:
+            try:
+                return max(1, int(raw))
+            except ValueError:
+                continue
+    return 1
 
 
 # ─── 日志轮转配置 ────────────────────────────────────────────────────

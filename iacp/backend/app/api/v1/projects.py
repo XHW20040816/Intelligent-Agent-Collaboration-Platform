@@ -4,20 +4,28 @@ import mimetypes
 import zipfile
 import uuid
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Body, Request
 from fastapi.responses import FileResponse
+from loguru import logger
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.api.deps import get_db, require_user, can_access_owned, owner_query_filter
 from app.models.project import Project
+from app.core.virus_scan import scan_bytes, ScannerUnavailable, VirusFound
+from app.models.intent import Intent
 from app.schemas.project import ProjectResponse, ProjectRename
+from app.core.time_utils import iso_utc
+from app.core.submit_limits import check_submit_quota
+from app.core.redis_client import acquire_lock, release_lock
+from app.core.paths import projects_root
 
-PROJECTS_DIR = Path(__file__).resolve().parent.parent.parent.parent / "uploads" / "projects"
-PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+# 产物目录可被 PROJECTS_ROOT 覆盖（云上指向 NAS 挂载点）
+PROJECTS_DIR = projects_root()
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -30,6 +38,17 @@ _EXTRACT_CHUNK = 1024 * 1024
 # 在线预览的最大文本大小，避免把超大文件读进内存
 MAX_TEXT_PREVIEW_BYTES = 1024 * 1024
 
+# 压缩包内允许的扩展名（白名单）；可执行文件、脚本宿主与未知二进制一律拒绝
+ALLOWED_EXTENSIONS = {
+    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".vue", ".java", ".kt", ".go", ".rs",
+    ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".rb", ".swift", ".scala", ".sh", ".ps1", ".bat",
+    ".html", ".htm", ".css", ".scss", ".less", ".xml", ".json", ".json5", ".yaml", ".yml",
+    ".toml", ".ini", ".cfg", ".conf", ".properties", ".md", ".rst", ".txt", ".csv", ".sql",
+    ".gradle", ".pom", ".lock", ".env", ".gitignore", ".dockerignore", ".editorconfig",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".pdf",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot",
+}
+
 # 明确按二进制处理的扩展名，避免把图片/jar 等当作文本读取
 BINARY_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svgz",
@@ -38,6 +57,18 @@ BINARY_EXTENSIONS = {
     ".mp3", ".mp4", ".avi", ".mov", ".wav", ".ogg", ".webm",
     ".woff", ".woff2", ".ttf", ".otf", ".eot", ".xls", ".xlsx", ".doc", ".docx", ".ppt", ".pptx",
 }
+
+
+def _check_archive_member(member: str) -> None:
+    """压缩包条目白名单校验；目录条目与无扩展名的点文件放行。"""
+    name = member.replace("\\", "/").rsplit("/", 1)[-1]
+    if not name:
+        return
+    suffix = Path(name).suffix.lower()
+    if not suffix and name.startswith("."):
+        return
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"压缩包包含不允许的文件类型: {member}")
 
 
 def _is_binary_path(path: Path) -> bool:
@@ -62,6 +93,7 @@ def _extract_zip_to_dir(zip_path: Path, project_dir: Path) -> list[dict]:
             )
         for info in infos:
             member = info.filename
+            _check_archive_member(member)
             try:
                 extracted_path = _safe_project_path(project_dir, member)
             except HTTPException:
@@ -98,6 +130,29 @@ def _reject_if_too_large(size: int | None) -> None:
         )
 
 
+async def _read_upload_capped(file: UploadFile, budget: int) -> bytes:
+    """分块读取上传内容，累计超过 budget 立即中止。
+
+    不能直接 `await file.read()`：部分客户端不提供 Content-Length（UploadFile.size
+    为 None），一次性读入会把任意大的请求体全部装进内存，几个并发上传就能打爆
+    worker。这里按 1MB 分块累计，超限立刻 413。
+    """
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_EXTRACT_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > budget:
+            raise HTTPException(
+                status_code=413,
+                detail=f"文件过大，单次上传上限 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def _safe_project_path(root: Path, rel_path: str) -> Path:
     """安全拼接项目内路径，使用 commonpath 防止同前缀目录绕过。"""
     rel = str(rel_path).replace("\\", "/").lstrip("/")
@@ -120,7 +175,11 @@ def _to_response(p: Project) -> dict:
         "files": p.files or [],
         "file_count": p.file_count or 0,
         "total_size": p.total_size or 0,
-        "created_at": p.created_at.isoformat(),
+        "created_at": iso_utc(p.created_at),
+        # 旧数据的 status 为 NULL：当时是"整任务成功才提交"，等价于 ready
+        "status": getattr(p, "status", None) or "ready",
+        "status_detail": getattr(p, "status_detail", None) or {},
+        "verify": getattr(p, "verify", None) or {},
     }
 
 
@@ -134,6 +193,16 @@ async def _get_owned_project(db: AsyncSession, project_id: str, user: dict) -> P
 
 
 @router.post("/upload", response_model=ProjectResponse, status_code=201)
+async def _scan_or_reject(filename: str, content: bytes) -> None:
+    try:
+        await scan_bytes(filename, content)
+    except VirusFound:
+        raise HTTPException(status_code=400, detail=f"文件 {filename} 检出恶意内容，已拒绝上传")
+    except ScannerUnavailable as exc:
+        # 配置了扫描器却不可用：拒绝上传，避免带毒文件静默落盘
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
 async def upload_project(
     request: Request,
     file: UploadFile = File(None),
@@ -153,8 +222,8 @@ async def upload_project(
         if file and file.filename:
             # 单文件上传（支持 zip 或普通文件）
             _reject_if_too_large(getattr(file, "size", None))
-            content = await file.read()
-            _reject_if_too_large(len(content))
+            content = await _read_upload_capped(file, MAX_UPLOAD_BYTES)
+            await _scan_or_reject(file.filename, content)
             if file.filename.lower().endswith(".zip"):
                 zip_path = _safe_project_path(project_dir, file.filename)
                 await asyncio.to_thread(zip_path.write_bytes, content)
@@ -166,6 +235,7 @@ async def upload_project(
                     await asyncio.to_thread(lambda: zip_path.unlink(missing_ok=True))
                 project_name = name or file.filename[:-4]
             else:
+                _check_archive_member(file.filename)
                 dest = _safe_project_path(project_dir, file.filename)
                 await asyncio.to_thread(dest.write_bytes, content)
                 size = (await asyncio.to_thread(dest.stat)).st_size
@@ -177,9 +247,10 @@ async def upload_project(
                 if not f.filename:
                     continue
                 _reject_if_too_large(getattr(f, "size", None))
-                content = await f.read()
+                # 剩余预算按已上传量扣减，保证总量不超过 MAX_UPLOAD_BYTES
+                content = await _read_upload_capped(f, MAX_UPLOAD_BYTES - uploaded_total)
+                await _scan_or_reject(f.filename, content)
                 uploaded_total += len(content)
-                _reject_if_too_large(uploaded_total)
                 dest = _safe_project_path(project_dir, f.filename)
                 await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(dest.write_bytes, content)
@@ -273,6 +344,114 @@ async def get_project_tree(project_id: str, request: Request, db: AsyncSession =
     return {"tree": build(root)}
 
 
+@router.post("/{project_id}/verify", response_model=ProjectResponse)
+async def verify_project_endpoint(
+    project_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """手动重新跑一次编译验证。
+
+    为什么需要这个入口：项目状态里的 verify 是"任务结束那一刻"的结论。用户在
+    编辑器里把编译错误改好之后，状态还停在 broken、错误还是旧的，唯一的刷新
+    办法是重跑整个任务——那等于让用户为一次手改付一次全量生成的钱。
+    """
+    from app.core.sandbox import verify_project
+    from app.models.task import Task
+
+    user = require_user(request)
+    project = await _get_owned_project(db, project_id, user)
+
+    # 手动验证会跑 compileall / tsc，开启启动验证后还会执行项目代码。
+    # 同一项目被反复点（或多个 worker 同时点）时，两次验证会交错写同一个
+    # status/verify，后写的结论可能对应先前的代码。先按用户限流，再按项目串行。
+    await check_submit_quota(user["id"], "verify")
+    lock_key = f"project:verify:{project.id}"
+    lock_token = await acquire_lock(lock_key, ttl_seconds=180, retry_times=0)
+    if lock_token is None:
+        raise HTTPException(status_code=409, detail="该项目正在验证中，请稍后再试")
+
+    try:
+        project_dir = PROJECTS_DIR / project.id
+        if not project_dir.is_dir():
+            raise HTTPException(status_code=404, detail="项目目录不存在，无法验证")
+
+        # 语言与入口取该项目最近一次任务的规划结果：只有规划知道"入口是 app/main.py"
+        spec: dict = {}
+        row = (
+            await db.execute(
+                select(Task.dag_definition)
+                .join(Intent, Intent.id == Task.intent_id)
+                .where(Intent.project_id == project.id)
+                .order_by(Task.created_at.desc())
+                .limit(1)
+            )
+        ).first()
+        if row and isinstance(row[0], dict):
+            spec = row[0].get("project") or {}
+
+        result = await verify_project(
+            project_dir,
+            language=spec.get("language") or "",
+            entry_points=spec.get("entry_points") or [],
+        )
+
+        detail = dict(project.status_detail or {})
+        completed = int(detail.get("completed_nodes") or 0)
+        total = int(detail.get("total_nodes") or 0)
+        all_done = total > 0 and completed >= total
+
+        detail.pop("message", None)
+        # 刚跑完验证，"结论过期"标记必须清掉，否则永远显示"已过期"
+        detail.pop("verify_stale", None)
+        # "验证全做了"是独立概念：没有降级原因、且 verified=True 才算全验。
+        fully_verified = not result.degraded and bool(result.verified)
+        if not result.ok:
+            status = "broken"
+            first_error = next(
+                (e for s in result.stages for e in s.errors), "编译验证未通过"
+            )
+            detail["message"] = f"手动重新验证未通过：{first_error[:200]}"
+        elif not fully_verified:
+            # 第五种状态：没编译错误，但有验证缺口（没装 tsc/没做启动验证/
+            # 语言不支持）。不能写成 ready，让用户以为"全都验过了"。
+            status = "unverified"
+            detail["verify_degraded"] = (
+                result.degraded[:5] or ["未完成完整验证（部分检查被跳过）"]
+            )
+            if total == 0:
+                detail["message"] = f"人工导入的项目：{result.summary()}"
+            else:
+                prefix = (
+                    "" if all_done
+                    else f"半成品：{completed}/{total} 个节点完成，"
+                )
+                detail["message"] = f"手动重新验证：{prefix}{result.summary()}"
+        elif total == 0:
+            # 人工上传/导入的项目没有"节点"概念，套用 N/M 会变成"半成品 0/0"
+            status = "ready"
+            detail["message"] = f"人工导入的项目：{result.summary()}"
+        else:
+            status = "ready" if all_done else "partial"
+            prefix = "" if all_done else f"半成品：{completed}/{total} 个节点完成，"
+            # 结论统一取自沙箱：它会区分"编译通过""验了但没验全""压根没验"
+            detail["message"] = f"手动重新验证：{prefix}{result.summary()}"
+        if not result.ok or fully_verified:
+            # 验证未通过或全验通过时清掉旧缺口；unverified 保留缺口原因
+            detail.pop("verify_degraded", None)
+        detail["verified_at"] = iso_utc(datetime.now(timezone.utc))
+
+        project.verify = result.to_dict()
+        project.status = status
+        project.status_detail = detail
+        await db.commit()
+        await db.refresh(project)
+        logger.info(
+            f"[ProjectVerify] 项目 {project.id[:8]} 手动验证 → {status}（ok={result.ok}）"
+        )
+        return _to_response(project)
+    finally:
+        await release_lock(lock_key, lock_token)
+
+
 @router.get("/{project_id}/download/{file_path:path}")
 async def download_project_file(
     project_id: str,
@@ -356,12 +535,22 @@ async def write_project_file(
     user = require_user(request)
     project = await _get_owned_project(db, project_id, user)
 
+    # 与上传路径一致的大小上限：写入接口此前无限制，
+    # 已认证用户可提交超大 body 打爆内存与磁盘。按字节计数，防止
+    # 多字节字符绕过字符数判断。
+    content_bytes = len(body.content.encode("utf-8"))
+    if content_bytes > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件内容过大，单次写入上限 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB",
+        )
+
     full_path = _safe_project_path(PROJECTS_DIR / project_id, file_path)
 
     full_path.parent.mkdir(parents=True, exist_ok=True)
-    full_path.write_text(body.content, encoding="utf-8")
+    await asyncio.to_thread(full_path.write_text, body.content, encoding="utf-8")
 
-    new_size = full_path.stat().st_size
+    new_size = await asyncio.to_thread(lambda: full_path.stat().st_size)
     files = list(project.files or [])
     for f in files:
         if f.get("path") == file_path:
@@ -372,6 +561,16 @@ async def write_project_file(
         project.file_count = len(files)
     project.files = files
     project.total_size = sum(f.get("size", 0) for f in files)
+    # 手动改过文件，"编译验证通过"就不再成立——那是上一版内容的结论。
+    # 这里只把结论标记为过期并如实写进提示，不擅自改 status（用户可能只是
+    # 改了个注释，立刻把项目打成 broken 会更误导）。
+    if project.verify:
+        detail = dict(project.status_detail or {})
+        detail["verify_stale"] = True
+        detail["message"] = (
+            "文件已被手动修改，上次验证结论已过期；点「重新验证」刷新结论"
+        )
+        project.status_detail = detail
     await db.commit()
 
     return {"path": file_path, "written": True}
@@ -381,11 +580,26 @@ async def write_project_file(
 async def delete_project(project_id: str, request: Request, db: AsyncSession = Depends(get_db)):
     user = require_user(request)
     project = await _get_owned_project(db, project_id, user)
+    project_dir = _safe_project_path(PROJECTS_DIR, project_id)  # 越界校验放在删库前
 
-    project_dir = PROJECTS_DIR / project_id
-    if project_dir.exists():
-        shutil.rmtree(project_dir)
+    # intents.project_id → projects.id 有外键，直接删项目会触发 ForeignKeyViolation。
+    # 先把关联意图解绑（project_id=NULL，保留意图历史），再删项目。
+    await db.execute(
+        update(Intent).where(Intent.project_id == project_id).values(project_id=None)
+    )
 
+    # 先删数据库并提交：DB 是权威数据源。若先删磁盘再删库，DB 删除失败时
+    # 文件已被不可逆删除，造成数据丢失与状态不一致。
     await db.delete(project)
     await db.commit()
+
+    # 磁盘清理放在 DB 提交之后，且用 to_thread 避免同步 rmtree 阻塞事件循环。
+    # 清理失败只记日志：DB 记录已删除，残留目录只是垃圾，不影响一致性。
+    try:
+        if project_dir.exists():
+            await asyncio.to_thread(shutil.rmtree, project_dir)
+    except Exception as e:
+        logger.warning(f"[ProjectDelete] 清理项目 {project_id} 磁盘目录失败（DB 已删除）: {e}")
+
     return {"deleted": project_id}
+
