@@ -192,7 +192,6 @@ async def _get_owned_project(db: AsyncSession, project_id: str, user: dict) -> P
     return project
 
 
-@router.post("/upload", response_model=ProjectResponse, status_code=201)
 async def _scan_or_reject(filename: str, content: bytes) -> None:
     try:
         await scan_bytes(filename, content)
@@ -203,6 +202,7 @@ async def _scan_or_reject(filename: str, content: bytes) -> None:
         raise HTTPException(status_code=503, detail=str(exc))
 
 
+@router.post("/upload", response_model=ProjectResponse, status_code=201)
 async def upload_project(
     request: Request,
     file: UploadFile = File(None),

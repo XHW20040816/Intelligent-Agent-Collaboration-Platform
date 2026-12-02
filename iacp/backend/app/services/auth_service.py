@@ -243,6 +243,26 @@ async def register(
     return await _issue_tokens(db, user)
 
 
+async def _consume_totp_code(user_id: str, code: str) -> None:
+    """登录用 TOTP 一次性消费：同一用户同一动态码 120 秒内只能用一次。"""
+    import hashlib
+
+    from app.core.redis_client import get_redis
+
+    key = f"totp:used:{user_id}:{hashlib.sha256(code.encode()).hexdigest()}"
+    try:
+        redis = await get_redis()
+        ok = await redis.set(key, "1", nx=True, ex=120)
+    except Exception as exc:
+        logger.error(f"[Auth] TOTP 防重放存储不可用: {exc}")
+        raise HTTPException(status_code=503, detail="认证服务暂不可用，请稍后重试")
+    if not ok:
+        raise HTTPException(
+            status_code=401,
+            detail={"code": "mfa_reused", "message": "动态验证码已使用，请等待下一次刷新"},
+        )
+
+
 async def login(
     db: AsyncSession,
     username: str,
@@ -306,6 +326,7 @@ async def login(
                 status_code=401,
                 detail={"code": "mfa_invalid", "message": "动态验证码错误"},
             )
+        await _consume_totp_code(user.id, mfa_code)
 
     await _clear_login_failures(username)
     return await _issue_tokens(db, user)
@@ -361,6 +382,45 @@ async def logout(db: AsyncSession, refresh_token_str: str) -> None:
     if rt:
         rt.revoked = True
         await db.commit()
+
+
+async def change_password(
+    db: AsyncSession, user_id: str, current_password: str, new_password: str
+) -> dict:
+    """修改本人密码，并撤销该账号全部 refresh token。"""
+    user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if not await asyncio.to_thread(_verify_password, current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="当前密码错误")
+    if current_password == new_password:
+        raise HTTPException(status_code=400, detail="新密码不能与当前密码相同")
+    user.password_hash = await asyncio.to_thread(_hash_password, new_password)
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    await db.commit()
+    return {"detail": "密码已修改，请重新登录"}
+
+
+async def reset_password(db: AsyncSession, user_id: str) -> dict:
+    """管理员重置密码：生成一次性临时密码，并撤销全部 refresh token。"""
+    import secrets
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    temporary = "Tmp" + secrets.token_hex(6)
+    user.password_hash = await asyncio.to_thread(_hash_password, temporary)
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    await db.commit()
+    return {"temporary_password": temporary, "detail": "临时密码只显示一次，请立即交付用户"}
 
 async def mfa_status(db: AsyncSession, user_id: str) -> dict:
     user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()

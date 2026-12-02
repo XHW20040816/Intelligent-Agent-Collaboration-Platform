@@ -12,8 +12,8 @@ from loguru import logger
 from sqlalchemy import select
 import jwt
 
-from app.config import settings
 from app.api.deps import async_session
+from app.core import jwt_keys
 from app.models.task import Task
 from app.core.redis_client import (
     subscribe_channel,
@@ -48,17 +48,8 @@ async def _ws_user(token: str) -> dict | None:
     if not token:
         return None
 
-    old_token = (settings.api_token or "").strip()
-    if old_token and token == old_token:
-        return {"id": "api-token", "role": "admin", "username": "api_token"}
-
     try:
-        payload = jwt.decode(
-            token,
-            settings.jwt_secret_key,
-            algorithms=[settings.jwt_algorithm],
-            options={"verify_exp": True},
-        )
+        payload = jwt_keys.decode(token)
     except jwt.InvalidTokenError:
         return None
 

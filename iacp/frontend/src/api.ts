@@ -189,6 +189,13 @@ export const authApi = {
       ),
   mfaEnable: (code: string) => api.post('/auth/mfa/enable', { code }).then((r) => r.data),
   mfaDisable: (code: string) => api.post('/auth/mfa/disable', { code }).then((r) => r.data),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    api
+      .post('/auth/change-password', {
+        current_password: currentPassword,
+        new_password: newPassword,
+      })
+      .then((r) => r.data),
   register: (
     username: string,
     password: string,
@@ -482,20 +489,22 @@ export const userApi = {
     api.put(`/users/${id}/status`, { status }).then((r) => r.data),
   updateRole: (id: string, role: string) =>
     api.put(`/users/${id}/role`, { role }).then((r) => r.data),
+  resetPassword: (id: string) =>
+    api
+      .post(`/users/${id}/reset-password`)
+      .then((r) => r.data as { temporary_password: string; detail: string }),
   setNotificationEmail: (email: string) =>
     api
       .put('/users/me/notification-email', { email })
       .then((r) => r.data as { id: string; email: string }),
   roles: () =>
-    api
-      .get('/roles')
-      .then(
-        (r) =>
-          r.data as {
-            items: { name: string; label: string; permissions: string[]; builtin: boolean }[];
-            assignable: string[];
-          },
-      ),
+    api.get('/roles').then(
+      (r) =>
+        r.data as {
+          items: { name: string; label: string; permissions: string[]; builtin: boolean }[];
+          assignable: string[];
+        },
+    ),
   createRole: (name: string, label: string, permissions: string[]) =>
     api.post('/roles', { name, label, permissions }).then((r) => r.data),
   deleteRole: (name: string) => api.delete(`/roles/${name}`).then((r) => r.data),
