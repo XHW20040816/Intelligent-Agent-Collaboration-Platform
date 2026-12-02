@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n';
 import { useEffect, useState } from 'react';
 import {
   Card,
@@ -48,6 +49,7 @@ interface SearchResult {
 }
 
 export default function Knowledge() {
+  const { t } = useI18n();
   const [stats, setStats] = useState({
     total_documents: 0,
     collection_name: 'iacp_knowledge',
@@ -310,7 +312,7 @@ export default function Knowledge() {
         {docsLoading ? (
           <Spin style={{ display: 'block', margin: '40px auto' }} />
         ) : docs.length === 0 ? (
-          <Empty description="证据库暂无文档，执行任务后产物会自动写入" />
+          <Empty description={t('knowledge.emptyEvidence')} />
         ) : (
           <List
             data-i18n-ignore
