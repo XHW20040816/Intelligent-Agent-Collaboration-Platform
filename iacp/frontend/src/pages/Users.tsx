@@ -94,12 +94,13 @@ export default function Users() {
   };
 
   const roleLabel = (role: string) => {
+    if (role === 'admin') return t('users.admin');
+    if (role === 'user') return t('users.user');
+    if (role === 'ops_admin') return t('users.opsAdmin');
+    if (role === 'biz_admin') return t('users.bizAdmin');
     const found = roles.find((item) => item.name === role);
     if (found) return found.label || found.name;
-    if (role === 'admin') return t('users.admin');
-    if (role === 'ops_admin') return '运维管理员';
-    if (role === 'biz_admin') return '业务管理员';
-    return t('users.user');
+    return role;
   };
 
   const changeRole = async (user: PlatformUser, role: string) => {
