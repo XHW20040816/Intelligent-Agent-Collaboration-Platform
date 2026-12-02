@@ -107,7 +107,7 @@ class LocalStorage(BaseStorage):
             probe.unlink(missing_ok=True)
         except Exception as exc:  # 只读挂载、NAS 掉线都会落到这里
             ok, detail = False, f"{type(exc).__name__}: {exc}"
-        return {"backend": self.backend, "root": str(self.root), "writable": ok, "detail": detail}
+        return {"backend": self.backend, "writable": ok, "detail": detail}
 
 
 class OssStorage(BaseStorage):

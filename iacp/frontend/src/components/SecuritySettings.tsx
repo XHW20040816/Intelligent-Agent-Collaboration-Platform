@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Input, Modal, Space, Tag, Typography, App } from 'antd';
-import { authApi } from '../api';
+import { Alert, Button, Divider, Input, Modal, Space, Tag, Typography, App } from 'antd';
+import { authApi, tokenStore } from '../api';
 
 interface Props {
   open: boolean;
@@ -13,6 +13,9 @@ export default function SecuritySettings({ open, onClose }: Props) {
   const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
 
   const refresh = async () => {
     try {
@@ -42,6 +45,32 @@ export default function SecuritySettings({ open, onClose }: Props) {
       message.error(
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
           '生成密钥失败',
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const changePassword = async () => {
+    if (newPwd !== confirmPwd) {
+      message.error('两次输入的新密码不一致');
+      return;
+    }
+    if (newPwd.length < 8 || !/[A-Za-z]/.test(newPwd) || !/\d/.test(newPwd)) {
+      message.error('新密码至少 8 位，且需包含字母和数字');
+      return;
+    }
+    setLoading(true);
+    try {
+      await authApi.changePassword(currentPwd, newPwd);
+      message.success('密码已修改，请重新登录');
+      tokenStore.clear();
+      onClose();
+      window.location.href = '/login';
+    } catch (err) {
+      message.error(
+        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+          '修改密码失败',
       );
     } finally {
       setLoading(false);
@@ -146,6 +175,36 @@ export default function SecuritySettings({ open, onClose }: Props) {
             </Button>
           </>
         )}
+        <Divider orientation="left">修改登录密码</Divider>
+        <Input.Password
+          value={currentPwd}
+          onChange={(e) => setCurrentPwd(e.target.value)}
+          placeholder="当前密码"
+          aria-label="当前密码"
+          autoComplete="current-password"
+        />
+        <Input.Password
+          value={newPwd}
+          onChange={(e) => setNewPwd(e.target.value)}
+          placeholder="新密码（至少 8 位，含字母和数字）"
+          aria-label="新密码"
+          autoComplete="new-password"
+        />
+        <Input.Password
+          value={confirmPwd}
+          onChange={(e) => setConfirmPwd(e.target.value)}
+          placeholder="再次输入新密码"
+          aria-label="确认新密码"
+          autoComplete="new-password"
+        />
+        <Button
+          type="primary"
+          loading={loading}
+          disabled={!currentPwd || !newPwd || !confirmPwd}
+          onClick={changePassword}
+        >
+          修改密码
+        </Button>
       </Space>
     </Modal>
   );

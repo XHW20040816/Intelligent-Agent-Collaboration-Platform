@@ -13,3 +13,20 @@ from app.config import settings
 @pytest.fixture(autouse=True)
 def _no_docker_in_tests(monkeypatch):
     monkeypatch.setattr(settings, "sandbox_docker_isolation", "off")
+
+
+@pytest.fixture(autouse=True)
+def _reset_submit_quota():
+    """清空真实 Redis 中的提交配额，避免重复跑全量时累计到 20 次上限。"""
+    try:
+        import redis
+
+        client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+        keys = list(client.scan_iter("ratelimit:sw:submit:*")) + list(client.scan_iter("submit:*"))
+        if keys:
+            client.delete(*keys)
+        client.close()
+    except Exception:
+        # Redis 不可用时业务侧已有内存兜底，测试不因清理失败中断。
+        pass
+    yield

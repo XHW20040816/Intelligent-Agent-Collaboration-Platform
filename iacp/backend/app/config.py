@@ -17,7 +17,6 @@ class Settings(BaseSettings):
 
     # ── 安全 ────────────────────────────────────────────────────────
     encryption_key: str = ""
-    api_token: str = ""
 
     # ── CORS ────────────────────────────────────────────────────────
     cors_origins: str = "http://localhost:5173"
@@ -25,7 +24,9 @@ class Settings(BaseSettings):
     # ── API 文档开关 ────────────────────────────────────────────────
     # 公网部署时 /docs 与 /openapi.json 会暴露完整 API 面（含参数结构、
     # 错误语义），生产环境应关闭：nginx 层屏蔽 + 这里双保险。
-    docs_enabled: bool = True
+    # 默认关闭，避免忘记配置时把完整 API 面暴露到公网；
+    # 本地开发在 .env 中显式设 DOCS_ENABLED=true。
+    docs_enabled: bool = False
 
     # ── 并发闸门 ────────────────────────────────────────────────────
     # 单进程同时推进的任务数 / 子任务数。上限之和要明显小于

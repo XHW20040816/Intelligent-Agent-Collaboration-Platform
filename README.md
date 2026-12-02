@@ -50,7 +50,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 44 个测试文件、394 项用例）；Vitest + Testing Library（前端 7 个测试文件、21 项用例）；Playwright 端到端 24 条（功能/国际化/axe/键盘） |
+| 测试 | pytest + pytest-asyncio（后端 45 个测试文件、401 项用例）；Vitest + Testing Library（前端 7 个测试文件、21 项用例）；Playwright 端到端 24 条（功能/国际化/axe/键盘） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -89,8 +89,8 @@
 │   │   │   ├── services/            # 业务服务层（含 storage.py：local/OSS 双后端）
 │   │   │   └── config.py main.py
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
-│   │   ├── scripts/                 # 运维脚本（archive_to_oss.py：产物打 tar.gz 上 OSS）
-│   │   ├── tests/                   # 单元测试（44 个 test_*.py、394 项用例）
+│   │   ├── scripts/                 # 运维脚本（archive_to_oss.py、pg_backup.py、rotate_jwt_key.py）
+│   │   ├── tests/                   # 单元测试（45 个 test_*.py、401 项用例）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -239,11 +239,11 @@ ANTHROPIC_MAX_TOKENS=8192
 ```bash
 cd iacp/backend
 alembic upgrade head
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --port 8010
 ```
 
-- 健康检查：`GET http://localhost:8000/health`
-- API 文档（Swagger）：`http://localhost:8000/docs`
+- 健康检查：`GET http://localhost:8010/health`
+- API 文档（Swagger）：默认关闭；本地调试在 `.env` 设 `DOCS_ENABLED=true` 后访问 `http://localhost:8010/docs`
 - 所有业务接口前缀：`/api/v1`
 - 首次启动后访问前端 `/login` 注册：**系统首个注册用户自动成为管理员**，后续注册用户为普通用户。
 - 数据隔离：项目、意图、任务按创建者隔离；普通用户只能看到/操作自己的数据，管理员可查看全部。历史数据（`owner_id` 为空）仅管理员可见。
@@ -307,7 +307,7 @@ python launch_agents.py
 | 路由 | 功能 |
 | --- | --- |
 | `health` | 健康检查（`GET /health` 与 `GET /api/v1/health`） |
-| `auth` / `users` | JWT 登录、刷新令牌、用户管理 |
+| `auth` / `users` | JWT 登录、刷新令牌、改密/管理员重置密码、MFA、用户与角色管理 |
 | `agents` | 智能体注册、发现、心跳、状态查询 |
 | `intents` | 自然语言意图解析 |
 | `tasks` | 任务（DAG）创建、查询、取消 |
@@ -330,8 +330,8 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-当前实测口径：**44 个测试文件、394 项用例，394 通过、0 失败、0 跳过，约 44 秒**（Redis 已预热）。
-其中自愈 17 项、结果校验 15 项、存储后端 9 项、邮件通知 11 项；安全与权限 6 项、审计与角色变更 2 项、负载调度与并行竞速 8 项。
+当前实测口径：**45 个测试文件、401 项用例，401 通过、0 失败、0 跳过，约 45～63 秒**（Redis 已预热，耗时随 Chroma/Redis 预热波动）。
+其中自愈 17 项、结果校验 15 项、存储后端 9 项、邮件通知 11 项；安全与权限 6 项、审计与角色变更 2 项、负载调度与并行竞速 8 项；第 37 轮新增上传路由、角色越权、密码生命周期、TOTP 防重放、JWT 轮换锁、健康脱敏与静态 API_TOKEN 移除 7 项。
 `tests/test_round35_model_routing.py::test_env_config_beats_first_agent` 曾因模型名 `env-model` 未给
 `base_url` 失败，现已在该用例中显式配置 `llm_base_url`，复跑通过。
 
@@ -405,13 +405,15 @@ cd iacp/frontend && npm run e2e
 ### 安全与权限（第 36 轮）
 
 - **登录风控**：按 `username` 连续失败 3 次后要求一次性图形验证码（`GET /api/v1/auth/captcha` 返回 Pillow 生成的 4 位 PNG，答案仅存 Redis 300 秒，单 worker 内存兜底）；按 `username`（5 次 / 300 秒）、来源 IP 与 `X-Device-Id` 设备指纹（各 10 次 / 300 秒）分别锁定，超限返回 429。
-- **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；页头“安全设置”提供绑定与关闭界面。
+- **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；动态码经 Redis `SET NX EX 120` 单次消费，重复提交返回 401，存储不可用则 fail-closed 返回 503。页头“安全设置”提供绑定、关闭与登录密码修改界面。
 - **JWT 密钥环与自动轮换**：用 `JWT_KEY_RING`（JSON）或 `backend/.jwt_keys.json` 维护带 `kid` 与 `created_at` 的多把密钥；文件密钥环由每日任务在超过轮换周期时自动生成新钥并保留旧钥校验，环境变量环仍需人工替换；`python scripts/rotate_jwt_key.py` 可手工切换。
+- **认证边界**：业务接口只接受 Bearer JWT，旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
 - **结构化审计**：`audit_logs` 表记录操作人、动作、目标、详情、结果状态、IP 与 request_id；用户状态/角色、Agent 配置与运行模式变更额外保存字段级 before/after（敏感字段脱敏），`GET /api/v1/audit-logs` 需 `audit:read` 权限。
-- **角色权限矩阵**：内置 `admin` / `ops_admin` / `biz_admin` / `user` 四类角色；`/api/v1/roles` 支持运行期新增自定义角色并分配权限点，启动时从 `roles` 表加载到进程内缓存；`GET /api/v1/users/me` 返回 `permissions`，前端据此控制菜单，用户管理页可在全部可分配角色间调整并撤销 refresh token。
+- **角色权限矩阵**：内置 `admin` / `ops_admin` / `biz_admin` / `user` 四类角色；`/api/v1/roles` 的角色增删改与用户角色分配仅 `admin` 可操作，管理员不能修改自己的角色，避免业务管理员自助提权；自定义角色写操作通过 Redis 频道 `iacp:roles:changed` 广播，各 worker 收到后重载进程缓存；`GET /api/v1/users/me` 返回 `permissions`，前端据此控制菜单，用户管理页可在全部可分配角色间调整并撤销 refresh token。
+- **密码生命周期**：注册与改密要求至少 8 位、同时含字母和数字、UTF-8 不超过 72 字节；`POST /api/v1/auth/change-password` 校验旧密码并撤销全部 refresh token；管理员可通过 `POST /api/v1/users/{user_id}/reset-password` 生成 `Tmp` 前缀临时密码，同样强制下线。
 - **上传安全**：项目上传与 ZIP 解压统一做扩展名白名单（拒绝 exe 等可执行类型）；配置 `CLAMAV_HOST` 后经 INSTREAM 协议调用 ClamAV，检出恶意内容返回 400，扫描器不可用返回 503（fail-closed）。
 - **调度与竞速**：`rank_candidates` 在 FAISS 语义分上叠加负载、容量、心跳陈旧惩罚与 7 天在线成功率（Redis 计数）；`AGENT_RACE_ENABLED=true` 时同一子任务由多个 Agent 并行执行，按通过票数与警告数择优，并对互不冲突的 `files` 做结构化合并；无共识回退串行自愈。
-- **备份**：`python scripts/chroma_backup.py backup --out backups/chroma.json` 导出向量与文档，`restore` 校验 SHA-256 后分批 upsert（默认拒绝覆盖已有集合，`--force` 才覆盖同 id）。
+- **备份**：`python scripts/chroma_backup.py backup --out backups/chroma.json` 导出向量与文档，`restore` 校验 SHA-256 后分批 upsert（默认拒绝覆盖已有集合，`--force` 才覆盖同 id）；`python scripts/pg_backup.py backup` 调用 `pg_dump` 生成 gzip 逻辑备份，`list` 查看、`restore <文件> --yes` 恢复，默认保留 7 天。Windows 下自动回退到 `C:\Program Files\PostgreSQL\17\bin\pg_dump.exe`。
 
 ### 持续集成（GitHub Actions）
 
@@ -485,7 +487,7 @@ OSS_PREFIX=iacp/
 ```
 
 `app/services/storage.py` 提供写入 / 读取 / 预签名 / 越界拒绝 / 只读降级 / 目录归档；`/health` 的 `storage`
-字段会报告当前后端、根路径与 `writable`。产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析，
+字段只报告当前后端与 `writable`，不暴露绝对路径。产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析，
 本地默认 `backend/uploads/projects`，生产指向 NAS。归档命令：`python scripts/archive_to_oss.py --project <id>`。
 
 ---
@@ -497,10 +499,6 @@ OSS_PREFIX=iacp/
 - 知识库三层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表。
 - 主前端默认运行于 `http://localhost:5173`，独立 IDE 默认运行于 `http://localhost:5174`（均以各自 Vite 配置为准），后端 CORS 已包含这两个开发地址。
 - 项目上传文件保存在 `iacp/backend/uploads/`，与 `logs/`、`chroma_db/` 一样属于运行产物；项目产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析（`IACP_PROJECTS_ROOT` > `PROJECTS_ROOT` > 默认 `uploads/projects`），生产环境指向 NAS 挂载。
-- 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、根路径、`writable`）；二者不一致时状态为 `degraded`。
+- 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、`writable`，不含路径）；二者不一致时状态为 `degraded`。
 - 项目 IDE（`iacp/ide-frontend`）与主前端使用相同的 `iacp_access_token` 登录态约定，但不同端口属于不同源，需在各前端端口分别登录；未登录访问会跳转 `/login`。
 - 已提交到 Git 的历史构建产物（`venv/`、`node_modules/`、`dist/`、`*.db`、`.env`）已移出版本控制，配置文件模板见 `iacp/backend/.env.example`。
-
-
-
-
