@@ -1,14 +1,25 @@
 import asyncio
-from fastapi import APIRouter, Query, Depends, HTTPException
+from fastapi import APIRouter, Query, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.api.deps import get_db, require_user
 from app.core import knowledge_base
 from app.core import llm_wiki, ontology
 from app.core.rag import get_knowledge_stats, search_knowledge, clear_knowledge_base, list_documents
 from app.schemas.knowledge import OrganizeRequest, ConceptCreate
+from app.core.time_utils import iso_utc
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
+
+
+def _owner_scope(request: Request) -> str | None:
+    """知识库归属范围：普通用户只能访问自己的数据，管理员返回 None 表示全量。
+
+    证据层存的是任务产物（生成代码、配置、可能含凭据），必须按归属隔离，
+    否则任意登录用户都能读到其他人的项目内容。
+    """
+    user = require_user(request)
+    return None if user.get("role") == "admin" else user.get("id")
 
 
 def _article_to_dict(a) -> dict:
@@ -22,8 +33,8 @@ def _article_to_dict(a) -> dict:
         "evidence_ids": a.evidence_ids or [],
         "concept_ids": a.concept_ids or [],
         "source_count": a.source_count,
-        "created_at": a.created_at.isoformat() if a.created_at else None,
-        "updated_at": a.updated_at.isoformat() if a.updated_at else None,
+        "created_at": iso_utc(a.created_at),
+        "updated_at": iso_utc(a.updated_at),
     }
 
 
@@ -36,35 +47,41 @@ def _concept_to_dict(c) -> dict:
         "domain": c.domain,
         "parent_id": c.parent_id,
         "relations": c.relations or {},
-        "created_at": c.created_at.isoformat() if c.created_at else None,
+        "created_at": iso_utc(c.created_at),
     }
 
 
 # ─── RAG 证据层（找依据）────────────────────────────────────────────
 
 @router.get("/stats")
-async def knowledge_stats():
-    """获取知识库统计信息。"""
-    return await asyncio.to_thread(get_knowledge_stats)
+async def knowledge_stats(request: Request):
+    """获取知识库统计信息（普通用户只统计自己的证据）。"""
+    return await asyncio.to_thread(get_knowledge_stats, _owner_scope(request))
 
 
 @router.get("/documents")
 async def knowledge_documents(
+    request: Request,
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
 ):
-    """分页列出证据层的所有文档。"""
-    return await asyncio.to_thread(list_documents, offset, limit)
+    """分页列出证据层的文档（按归属过滤）。"""
+    return await asyncio.to_thread(
+        list_documents, offset, limit, _owner_scope(request)
+    )
 
 
 @router.get("/search")
 async def knowledge_search(
+    request: Request,
     q: str = Query(..., description="查询文本"),
     top_k: int = Query(5, ge=1, le=20),
     agent_type: str | None = Query(None, description="按智能体类型过滤"),
 ):
-    """语义检索证据层（找依据）。"""
-    items = await search_knowledge(q, top_k=top_k, agent_type_filter=agent_type)
+    """语义检索证据层（找依据），只检索自己的证据。"""
+    items = await search_knowledge(
+        q, top_k=top_k, agent_type_filter=agent_type, owner_id=_owner_scope(request)
+    )
     return {"query": q, "results": items, "total": len(items)}
 
 
@@ -80,11 +97,17 @@ async def knowledge_clear():
 @router.post("/organize")
 async def knowledge_organize(
     body: OrganizeRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """触发 LLMWiki 整理证据 + Ontology 对齐，生成结构化知识条目。"""
+    """触发 LLMWiki 整理证据 + Ontology 对齐，生成结构化知识条目。
+
+    普通用户只整理自己的证据（条目归属自己）；管理员整理全量（条目为全局）。
+    """
     try:
-        articles = await knowledge_base.organize_pending(db, top_n=body.top_n or 10)
+        articles = await knowledge_base.organize_pending(
+            db, top_n=body.top_n or 10, owner_id=_owner_scope(request)
+        )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"知识整理失败：{e}")
     return {
@@ -95,28 +118,35 @@ async def knowledge_organize(
 
 @router.get("/articles")
 async def knowledge_articles(
+    request: Request,
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """列出知识条目。"""
-    data = await llm_wiki.list_articles(db, offset=offset, limit=limit)
+    """列出知识条目（按归属过滤）。"""
+    data = await llm_wiki.list_articles(
+        db, offset=offset, limit=limit, owner_id=_owner_scope(request)
+    )
     return {"total": data["total"], "items": [_article_to_dict(a) for a in data["items"]]}
 
 
 @router.get("/articles/{article_id}")
-async def knowledge_article_get(article_id: str, db: AsyncSession = Depends(get_db)):
-    """获取知识条目详情。"""
-    article = await llm_wiki.get_article(db, article_id)
+async def knowledge_article_get(
+    article_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """获取知识条目详情（越权访问返回 404）。"""
+    article = await llm_wiki.get_article(db, article_id, owner_id=_owner_scope(request))
     if not article:
         raise HTTPException(status_code=404, detail="知识条目不存在")
     return _article_to_dict(article)
 
 
 @router.delete("/articles/{article_id}")
-async def knowledge_article_delete(article_id: str, db: AsyncSession = Depends(get_db)):
-    """删除知识条目。"""
-    ok = await llm_wiki.delete_article(db, article_id)
+async def knowledge_article_delete(
+    article_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """删除知识条目（仅限自己的条目）。"""
+    ok = await llm_wiki.delete_article(db, article_id, owner_id=_owner_scope(request))
     if not ok:
         raise HTTPException(status_code=404, detail="知识条目不存在")
     return {"deleted": article_id}
@@ -148,12 +178,13 @@ async def knowledge_ontology_create(body: ConceptCreate, db: AsyncSession = Depe
 
 @router.get("/query")
 async def knowledge_query(
+    request: Request,
     q: str = Query(..., description="查询文本"),
     top_k: int = Query(5, ge=1, le=20),
     db: AsyncSession = Depends(get_db),
 ):
-    """三层统一查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据。"""
-    result = await knowledge_base.query(q, db, top_k=top_k)
+    """三层统一查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据（按归属过滤）。"""
+    result = await knowledge_base.query(q, db, top_k=top_k, owner_id=_owner_scope(request))
     return {
         "query": q,
         "concepts": result["concepts"],

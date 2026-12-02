@@ -1,11 +1,28 @@
 import { useEffect, useState, useCallback } from 'react';
 import {
-  Card, Table, Tag, Button, Space, Modal, Form, Input, Switch, Popconfirm, App,
-  Typography, Descriptions, Tooltip, Upload,
+  Card,
+  Table,
+  Tag,
+  Button,
+  Space,
+  Modal,
+  Form,
+  Input,
+  Switch,
+  Popconfirm,
+  App,
+  Typography,
+  Descriptions,
+  Tooltip,
+  Upload,
 } from 'antd';
 import {
-  PlusOutlined, ReloadOutlined, EditOutlined, DeleteOutlined,
-  SettingOutlined, UploadOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  EditOutlined,
+  DeleteOutlined,
+  SettingOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -26,10 +43,16 @@ export default function Skills() {
 
   const fetchSkills = useCallback(() => {
     setLoading(true);
-    skillApi.list().then(setSkills).catch(console.error).finally(() => setLoading(false));
+    skillApi
+      .list()
+      .then(setSkills)
+      .catch(console.error)
+      .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { fetchSkills(); }, [fetchSkills]);
+  useEffect(() => {
+    fetchSkills();
+  }, [fetchSkills]);
 
   const handleCreate = () => {
     setEditingSkill(null);
@@ -66,7 +89,8 @@ export default function Skills() {
   const handleSubmit = async () => {
     const values = await form.validateFields();
     if (editingSkill) {
-      const { name, ...rest } = values;
+      const rest = { ...values };
+      delete (rest as Record<string, unknown>).name;
       await skillApi.update(editingSkill.id, rest);
       message.success('已更新技能配置');
     } else {
@@ -104,17 +128,37 @@ export default function Skills() {
       width: 190,
       render: (text: string, r) => (
         <Space>
-          <span style={{ width: 10, height: 10, borderRadius: '50%', background: r.enabled ? '#7d8f69' : '#d8d0bc', display: 'inline-block', flexShrink: 0 }} />
+          <span
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: '50%',
+              background: r.enabled ? '#7d8f69' : '#d8d0bc',
+              display: 'inline-block',
+              flexShrink: 0,
+            }}
+          />
           <Typography.Link onClick={() => showDetail(r)}>{text}</Typography.Link>
         </Space>
       ),
     },
     {
-      title: '标识符',
+      title: '标识符 / 触发词',
       dataIndex: 'name',
       key: 'name',
-      width: 190,
-      render: (t: string) => <Tag style={{ marginInlineEnd: 0 }}>{t}</Tag>,
+      width: 210,
+      render: (t: string) => (
+        <Space size={4} direction="vertical">
+          <Tag style={{ marginInlineEnd: 0 }}>{t}</Tag>
+          {/* 触发词是调用技能的唯一入口：需求里写 @技能名 才会注入该技能 */}
+          <Typography.Text
+            copyable={{ text: `@${t}`, tooltips: ['复制触发词', '已复制'] }}
+            style={{ fontSize: 12 }}
+          >
+            @{t}
+          </Typography.Text>
+        </Space>
+      ),
     },
     {
       title: '描述',
@@ -127,16 +171,25 @@ export default function Skills() {
       title: '内容',
       key: 'content',
       width: 105,
-      render: (_: unknown, r: SkillConfig) => (
-        r.content ? <Tag color="blue" style={{ marginInlineEnd: 0 }}>{r.content.length} 字符</Tag> : <Tag color="default" style={{ marginInlineEnd: 0 }}>无</Tag>
-      ),
+      render: (_: unknown, r: SkillConfig) =>
+        r.content ? (
+          <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+            {r.content.length} 字符
+          </Tag>
+        ) : (
+          <Tag color="default" style={{ marginInlineEnd: 0 }}>
+            无
+          </Tag>
+        ),
     },
     {
       title: '状态',
       key: 'enabled',
       width: 90,
       render: (_: unknown, r: SkillConfig) => (
-        <Tag color={r.enabled ? 'success' : 'default'} style={{ marginInlineEnd: 0 }}>{r.enabled ? '启用' : '禁用'}</Tag>
+        <Tag color={r.enabled ? 'success' : 'default'} style={{ marginInlineEnd: 0 }}>
+          {r.enabled ? '启用' : '禁用'}
+        </Tag>
       ),
     },
     {
@@ -150,11 +203,16 @@ export default function Skills() {
       title: '操作',
       key: 'actions',
       width: 170,
-      render: (_: unknown, r: SkillConfig) => (
+      render: (_: unknown, r: SkillConfig) =>
         isAdmin ? (
           <Space size={6}>
             <Tooltip title={r.enabled ? '禁用' : '启用'}>
-              <Switch size="small" checked={r.enabled} onChange={() => handleToggle(r)} />
+              <Switch
+                size="small"
+                aria-label={`启用 ${r.name}`}
+                checked={r.enabled}
+                onChange={() => handleToggle(r)}
+              />
             </Tooltip>
             <Button size="small" icon={<EditOutlined />} onClick={() => handleEdit(r)} />
             <Popconfirm title="确定删除?" onConfirm={() => handleDelete(r.id)}>
@@ -162,9 +220,10 @@ export default function Skills() {
             </Popconfirm>
           </Space>
         ) : (
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>只读</Typography.Text>
-        )
-      ),
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            只读
+          </Typography.Text>
+        ),
     },
   ];
 
@@ -179,26 +238,34 @@ export default function Skills() {
       </div>
 
       <Card
-        title={<Space><SettingOutlined />技能配置管理</Space>}
+        title={
+          <Space>
+            <SettingOutlined />
+            技能配置管理
+          </Space>
+        }
         extra={
           <Space>
             {isAdmin && (
-              <Upload
-                accept=".md"
-                showUploadList={false}
-                beforeUpload={handleFileUpload}
-              >
-                <Button icon={<UploadOutlined />} loading={uploading}>上传 SKILL.md</Button>
+              <Upload accept=".md" showUploadList={false} beforeUpload={handleFileUpload}>
+                <Button icon={<UploadOutlined />} loading={uploading}>
+                  上传 SKILL.md
+                </Button>
               </Upload>
             )}
-            <Button icon={<ReloadOutlined />} onClick={fetchSkills}>刷新</Button>
+            <Button icon={<ReloadOutlined />} onClick={fetchSkills}>
+              刷新
+            </Button>
             {isAdmin && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>新建技能</Button>
+              <Button type="primary" icon={<PlusOutlined />} onClick={handleCreate}>
+                新建技能
+              </Button>
             )}
           </Space>
         }
       >
         <Table
+          data-i18n-ignore
           dataSource={skills}
           columns={columns}
           rowKey="id"
@@ -228,12 +295,29 @@ export default function Skills() {
             </Descriptions.Item>
             <Descriptions.Item label="Prompt 内容">
               {selectedSkill.content ? (
-                <pre style={{ maxHeight: 300, overflow: 'auto', margin: 0, fontSize: 12, whiteSpace: 'pre-wrap', background: '#f3eee2', padding: 8, borderRadius: 4 }}>
+                <pre
+                  style={{
+                    maxHeight: 300,
+                    overflow: 'auto',
+                    margin: 0,
+                    fontSize: 12,
+                    whiteSpace: 'pre-wrap',
+                    background: '#f3eee2',
+                    padding: 8,
+                    borderRadius: 4,
+                  }}
+                >
                   {selectedSkill.content.slice(0, 2000)}
-                  {selectedSkill.content.length > 2000 && <div style={{ color: '#8f8677', marginTop: 4 }}>... 内容已截断 (共 {selectedSkill.content.length} 字符)</div>}
+                  {selectedSkill.content.length > 2000 && (
+                    <div style={{ color: '#8f8677', marginTop: 4 }}>
+                      ... 内容已截断 (共 {selectedSkill.content.length} 字符)
+                    </div>
+                  )}
                 </pre>
               ) : (
-                <span style={{ color: '#8f8677' }}>暂无 prompt 内容，请上传 SKILL.md 文件或手动填写</span>
+                <span style={{ color: '#8f8677' }}>
+                  暂无 prompt 内容，请上传 SKILL.md 文件或手动填写
+                </span>
               )}
             </Descriptions.Item>
             <Descriptions.Item label="配置参数">
@@ -260,17 +344,25 @@ export default function Skills() {
         width={700}
       >
         <Form form={form} layout="vertical">
-          <Form.Item name="name" label="技能标识符" rules={[{ required: true, message: '请输入技能标识符' }]}>
+          <Form.Item
+            name="name"
+            label="技能标识符"
+            rules={[{ required: true, message: '请输入技能标识符' }]}
+          >
             <Input placeholder="例如：code_review" disabled={!!editingSkill} />
           </Form.Item>
-          <Form.Item name="display_name" label="显示名称" rules={[{ required: true, message: '请输入显示名称' }]}>
+          <Form.Item
+            name="display_name"
+            label="显示名称"
+            rules={[{ required: true, message: '请输入显示名称' }]}
+          >
             <Input placeholder="例如：代码审查" />
           </Form.Item>
           <Form.Item name="description" label="描述">
             <Input.TextArea rows={2} placeholder="技能功能描述" />
           </Form.Item>
           <Form.Item name="enabled" label="启用状态" valuePropName="checked">
-            <Switch />
+            <Switch aria-label="启用状态" />
           </Form.Item>
           <Form.Item name="content" label="Prompt 内容（Markdown）">
             <Input.TextArea
@@ -282,14 +374,14 @@ export default function Skills() {
             name="config"
             label="配置参数（JSON）"
             getValueFromEvent={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-              try { return JSON.parse(e.target.value); }
-              catch { return e.target.value; }
+              try {
+                return JSON.parse(e.target.value);
+              } catch {
+                return e.target.value;
+              }
             }}
           >
-            <Input.TextArea
-              rows={3}
-              placeholder='{"key": "value"}'
-            />
+            <Input.TextArea rows={3} placeholder='{"key": "value"}' />
           </Form.Item>
         </Form>
       </Modal>

@@ -1,15 +1,38 @@
 ﻿import { useEffect, useState, useCallback, useRef } from 'react';
 import {
-  Card, Table, Button, Space, Upload, Modal, Typography, Tag, Popconfirm, App, Input, Row, Col,
+  Card,
+  Table,
+  Button,
+  Space,
+  Upload,
+  Modal,
+  Typography,
+  Tag,
+  Popconfirm,
+  App,
+  Input,
+  Row,
+  Col,
+  Alert,
 } from 'antd';
 import {
-  ReloadOutlined, DeleteOutlined, EyeOutlined, FolderAddOutlined, FileZipOutlined, CloudUploadOutlined, CloseOutlined, EditOutlined, CodeOutlined,
+  ReloadOutlined,
+  DeleteOutlined,
+  EyeOutlined,
+  FolderAddOutlined,
+  FileZipOutlined,
+  CloudUploadOutlined,
+  CloseOutlined,
+  EditOutlined,
+  CodeOutlined,
+  ExperimentOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadProps } from 'antd';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
-import { projectApi } from '../api';
+import { projectApi, executionApi } from '../api';
 import type { Project, FileInfo } from '../types';
 
 function formatSize(bytes: number): string {
@@ -18,6 +41,52 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// 产物状态：执行中 / 半成品 / 就绪 / 未全验 / 编译未通过
+const STATUS_META: Record<string, { color: string; label: string; tip: string }> = {
+  building: {
+    color: 'processing',
+    label: '生成中',
+    tip: '任务正在执行，已完成的节点产物会实时落盘',
+  },
+  partial: {
+    color: 'warning',
+    label: '半成品',
+    tip: '任务失败或取消，已完成节点的代码已保留，可继续修改或续跑',
+  },
+  ready: { color: 'success', label: '就绪', tip: '全部节点完成，编译验证全部通过' },
+  unverified: {
+    color: 'gold',
+    label: '未全验',
+    tip: '节点全部完成且没有编译错误，但验证有缺口（如未做类型/启动检查），结论不完整，详见验证结论',
+  },
+  broken: {
+    color: 'error',
+    label: '编译未通过',
+    tip: '代码都生成了，但沙箱编译验证失败，见下方错误',
+  },
+};
+
+function StatusTag({ status, degraded }: { status?: string; degraded?: boolean }) {
+  const meta = STATUS_META[status || 'ready'] || STATUS_META.ready;
+  // 没做完整验证（缺 tsc / 缺依赖 / 语言暂不支持）时不能显示成"就绪"，
+  // 否则又是一次假阳性：项目页说"验证通过"，实际一个字都没编译过。
+  if (degraded && (status === 'ready' || status === 'partial')) {
+    return (
+      <Tag
+        color="warning"
+        title="未完成完整验证：可能缺少 TypeScript/依赖，或该语言暂不支持编译验证"
+        style={{ cursor: 'help' }}
+      >
+        {meta.label}·未全验
+      </Tag>
+    );
+  }
+  return (
+    <Tag color={meta.color} title={meta.tip} style={{ cursor: 'help' }}>
+      {meta.label}
+    </Tag>
+  );
+}
 
 export default function Projects() {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -32,16 +101,66 @@ export default function Projects() {
   const { message } = App.useApp();
 
   const [editingName, setEditingName] = useState<{ id: string; name: string } | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+
+  // 修复编译未通过：只重跑产出坏文件的节点，不重跑已跑对的
+  const handleRepairBroken = async (taskId?: string) => {
+    if (!taskId) {
+      message.warning('找不到对应的任务（可能是历史数据），请到任务页手动重跑');
+      return;
+    }
+    setRepairing(true);
+    try {
+      const res = await executionApi.resume(taskId);
+      const n = (res?.resumed_nodes || []).length;
+      message.success(`已提交修复：重跑 ${n} 个节点，进度见任务页`);
+      setDetailOpen(false);
+      fetchProjects();
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      message.error(detail || '提交修复失败');
+    } finally {
+      setRepairing(false);
+    }
+  };
+
+  // 手动重新验证：用户在编辑器里改完文件后，不必重跑整个任务就能刷新编译结论
+  const handleVerify = async (id: string) => {
+    setVerifying(true);
+    try {
+      const updated: Project = await projectApi.verify(id);
+      setSelected(updated);
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      if (updated.status === 'ready') {
+        message.success('重新验证通过：编译无错误');
+      } else if (updated.status === 'unverified') {
+        message.warning('当前文件编译无错误，但验证有缺口（未做类型/启动检查），结论不完整');
+      } else if (updated.status === 'partial') {
+        message.warning('当前文件编译通过，但项目仍不完整（有节点没跑完）');
+      } else {
+        message.error('重新验证未通过，请看下方错误详情');
+      }
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      message.error(detail || '重新验证失败');
+    } finally {
+      setVerifying(false);
+    }
+  };
 
   const fetchProjects = useCallback(() => {
     setLoading(true);
-    projectApi.list(1, 200)
+    projectApi
+      .list(1, 200)
       .then(setProjects)
       .catch(() => message.error('加载项目列表失败'))
       .finally(() => setLoading(false));
   }, [message]);
 
-  useEffect(() => { fetchProjects(); }, [fetchProjects]);
+  useEffect(() => {
+    fetchProjects();
+  }, [fetchProjects]);
 
   const resetUpload = () => {
     setPendingFiles([]);
@@ -133,16 +252,31 @@ export default function Projects() {
           </Space.Compact>
         ) : (
           <Space size={4}>
-            <Typography.Text ellipsis style={{ maxWidth: 200 }}>{name}</Typography.Text>
+            <Typography.Text ellipsis style={{ maxWidth: 200 }}>
+              {name}
+            </Typography.Text>
             <Button
               type="link"
               size="small"
               icon={<EditOutlined />}
-              onClick={(e) => { e.stopPropagation(); setEditingName({ id: r.id, name }); }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditingName({ id: r.id, name });
+              }}
               style={{ padding: 0 }}
             />
           </Space>
         ),
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      key: 'status',
+      width: 110,
+      align: 'center',
+      render: (s: string, r: Project) => (
+        <StatusTag status={s} degraded={(r.verify?.degraded?.length || 0) > 0} />
+      ),
     },
     {
       title: '文件数',
@@ -172,10 +306,24 @@ export default function Projects() {
       fixed: 'right',
       render: (_: unknown, r: Project) => (
         <Space size={0}>
-          <Button type="link" size="small" icon={<CodeOutlined />} onClick={() => navigate(`/ide?project=${r.id}`)}>IDE</Button>
-          <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => showDetail(r)}>详情</Button>
-          <Popconfirm title="确定删除此项目？文件也将一并删除。" onConfirm={() => handleDelete(r.id)}>
-            <Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button>
+          <Button
+            type="link"
+            size="small"
+            icon={<CodeOutlined />}
+            onClick={() => navigate(`/ide?project=${r.id}`)}
+          >
+            IDE
+          </Button>
+          <Button type="link" size="small" icon={<EyeOutlined />} onClick={() => showDetail(r)}>
+            详情
+          </Button>
+          <Popconfirm
+            title="确定删除此项目？文件也将一并删除。"
+            onConfirm={() => handleDelete(r.id)}
+          >
+            <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+              删除
+            </Button>
           </Popconfirm>
         </Space>
       ),
@@ -184,7 +332,40 @@ export default function Projects() {
 
   const fileColumns: ColumnsType<FileInfo> = [
     { title: '文件路径', dataIndex: 'path', key: 'path', ellipsis: true },
-    { title: '大小', key: 'size', width: 100, render: (_: unknown, r: FileInfo) => formatSize(r.size) },
+    {
+      title: '来源节点',
+      dataIndex: 'node',
+      key: 'node',
+      width: 90,
+      render: (node?: string, r?: FileInfo) => (
+        <Space size={4}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {node || r?.owners?.[0] || '-'}
+          </Typography.Text>
+          {r?.conflict && <Tag color="orange">多节点冲突</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: '语法',
+      dataIndex: 'valid',
+      key: 'valid',
+      width: 90,
+      render: (valid?: boolean, r?: FileInfo) =>
+        valid === false ? (
+          <Tag color="red" title={r?.syntax_error}>
+            语法错误
+          </Tag>
+        ) : (
+          <Tag color="green">OK</Tag>
+        ),
+    },
+    {
+      title: '大小',
+      key: 'size',
+      width: 100,
+      render: (_: unknown, r: FileInfo) => formatSize(r.size),
+    },
   ];
 
   return (
@@ -206,7 +387,13 @@ export default function Projects() {
             onChange={(e) => setProjectName(e.target.value)}
             disabled={uploading}
             allowClear
-            prefix={projectName ? <Tag color="blue" style={{ marginRight: 4 }}>名称</Tag> : undefined}
+            prefix={
+              projectName ? (
+                <Tag color="blue" style={{ marginRight: 4 }}>
+                  名称
+                </Tag>
+              ) : undefined
+            }
           />
 
           <Row gutter={16}>
@@ -222,7 +409,10 @@ export default function Projects() {
                     选择文件夹
                   </Button>
                 </Upload>
-                <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
+                <Typography.Text
+                  type="secondary"
+                  style={{ display: 'block', marginTop: 8, fontSize: 12 }}
+                >
                   选择整个项目文件夹，递归包含所有子目录
                 </Typography.Text>
               </Card>
@@ -239,7 +429,10 @@ export default function Projects() {
                     上传压缩包
                   </Button>
                 </Upload>
-                <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 12 }}>
+                <Typography.Text
+                  type="secondary"
+                  style={{ display: 'block', marginTop: 8, fontSize: 12 }}
+                >
                   选择 .zip 压缩包，自动解压并保留目录结构
                 </Typography.Text>
               </Card>
@@ -249,11 +442,18 @@ export default function Projects() {
 
         {/* 已选择文件摘要 */}
         {pendingFiles.length > 0 && (
-          <div style={{
-            marginTop: 16, padding: '12px 16px', background: '#eaeedf',
-            border: '1px solid #c4cda6', borderRadius: 8,
-            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          }}>
+          <div
+            style={{
+              marginTop: 16,
+              padding: '12px 16px',
+              background: '#eaeedf',
+              border: '1px solid #c4cda6',
+              borderRadius: 8,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
             <Space size="middle">
               <Typography.Text strong>
                 已选择 <Tag color="green">{pendingFiles.length}</Tag> 个文件
@@ -263,7 +463,12 @@ export default function Projects() {
               </Typography.Text>
               {pendingFiles.length <= 5 && (
                 <Typography.Text type="secondary" ellipsis style={{ maxWidth: 300 }}>
-                  {pendingFiles.map((f) => (f as any).webkitRelativePath || f.name).join(', ')}
+                  {pendingFiles
+                    .map(
+                      (f) =>
+                        (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name,
+                    )
+                    .join(', ')}
                 </Typography.Text>
               )}
             </Space>
@@ -323,6 +528,122 @@ export default function Projects() {
               <Typography.Text strong>文件总数：</Typography.Text>
               {selected.file_count} 个，总计 {formatSize(selected.total_size)}
             </Typography.Paragraph>
+
+            <Typography.Paragraph>
+              <Typography.Text strong>产物状态：</Typography.Text>
+              <StatusTag
+                status={selected.status}
+                degraded={(selected.verify?.degraded?.length || 0) > 0}
+              />
+              {selected.status_detail?.verify_stale && (
+                <Tag color="warning" style={{ marginLeft: 4 }} title="文件改动后未重新验证">
+                  结论已过期
+                </Tag>
+              )}
+              {selected.status_detail?.message && (
+                <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                  {selected.status_detail.message}
+                </Typography.Text>
+              )}
+              <Button
+                size="small"
+                icon={<ExperimentOutlined />}
+                loading={verifying}
+                style={{ marginLeft: 12 }}
+                onClick={() => handleVerify(selected.id)}
+              >
+                重新验证
+              </Button>
+            </Typography.Paragraph>
+
+            {/* 半成品：说清楚哪些节点没完成、为什么 */}
+            {selected.status === 'partial' &&
+              (selected.status_detail?.failed_nodes?.length || 0) > 0 && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 12 }}
+                  message="这是半成品项目：任务中断，已完成节点的代码已保留"
+                  description={
+                    <div style={{ fontSize: 12 }}>
+                      {selected.status_detail?.failed_nodes?.map((f) => (
+                        <div key={f.node}>
+                          节点 {f.node}（{f.description}）失败：{f.error || '未知原因'}
+                        </div>
+                      ))}
+                    </div>
+                  }
+                />
+              )}
+
+            {/* 编译未通过：把沙箱结论和具体错误摆出来，而不是含糊的"已完成" */}
+            {selected.status === 'broken' && (
+              <Alert
+                type="error"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="编译验证未通过：文件都在，但项目还起不来"
+                description={
+                  <div style={{ fontSize: 12, maxHeight: 180, overflow: 'auto' }}>
+                    {(selected.status_detail?.legacy_broken_files?.length || 0) > 0 && (
+                      <div style={{ marginBottom: 6, color: '#d46b08' }}>
+                        其中 {selected.status_detail!.legacy_broken_files!.length}{' '}
+                        个是历史文件（不是本次任务的产物， 自动修复不会处理）：
+                        {selected.status_detail!.legacy_broken_files!.join('、')}
+                      </div>
+                    )}
+                    {(selected.verify?.stages || [])
+                      .filter((s) => !s.ok)
+                      .flatMap((s) =>
+                        (s.errors || []).map((e) => (
+                          <div key={`${s.name}-${e}`} style={{ whiteSpace: 'pre-wrap' }}>
+                            [{s.name}] {e}
+                          </div>
+                        )),
+                      )}
+                    {(!selected.verify?.stages || selected.verify.stages.every((s) => s.ok)) &&
+                      (selected.verify?.errors || []).map((e) => (
+                        <div key={e} style={{ whiteSpace: 'pre-wrap' }}>
+                          {e}
+                        </div>
+                      ))}
+                  </div>
+                }
+              />
+            )}
+
+            {/* 编译未通过且坏文件是本任务产出的：给一条"只重跑这些节点"的路 */}
+            {selected.status === 'broken' &&
+              (selected.status_detail?.broken_nodes?.length || 0) > 0 && (
+                <Space style={{ marginBottom: 12 }}>
+                  <Button
+                    type="primary"
+                    danger
+                    size="small"
+                    icon={<ToolOutlined />}
+                    loading={repairing}
+                    onClick={() => handleRepairBroken(selected.status_detail?.task_id)}
+                  >
+                    自动修复（只重跑 {selected.status_detail?.broken_nodes?.length} 个节点）
+                  </Button>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    会带着编译错误重新生成：
+                    {selected.status_detail?.broken_files?.slice(0, 3).join('、') || '相关文件'}
+                  </Typography.Text>
+                </Space>
+              )}
+
+            {/* 验证强度不足：编译过了，但没做类型检查之类，不能算"验证通过" */}
+            {(selected.verify?.degraded?.length || 0) > 0 && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 12 }}
+                message="编译通过，但未完成完整验证"
+                description={(selected.verify?.degraded || []).join('；')}
+              />
+            )}
+
             <Typography.Text strong>文件列表：</Typography.Text>
             <Table
               dataSource={selected.files}

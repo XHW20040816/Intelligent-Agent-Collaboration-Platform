@@ -1,6 +1,8 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, field_serializer
 from typing import Optional
 from datetime import datetime
+
+from app.core.time_utils import iso_utc
 
 
 class SkillConfigBase(BaseModel):
@@ -30,3 +32,8 @@ class SkillConfigResponse(SkillConfigBase):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    # 库里是 naive UTC，直接序列化会让前端按本地时间解析（差 8 小时）
+    @field_serializer("created_at", "updated_at")
+    def _serialize_utc(self, value: datetime):
+        return iso_utc(value)

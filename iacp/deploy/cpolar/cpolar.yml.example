@@ -1,0 +1,54 @@
+# IACP 公网演示隧道配置（cpolar）
+#
+# 使用方式：复制到 cpolar 默认配置路径，或直接跑 deploy/cpolar/start_tunnels.ps1
+#   Windows: C:\Users\<用户名>\.cpolar\cpolar.yml
+#   Linux  : /usr/local/etc/cpolar/cpolar.yml
+#
+# 【免费套餐只有 2 条隧道额度】，因此对外只暴露 2 个入口：
+#   iacp-backend  -> 8000  后端 FastAPI（/docs、/api/v1/*、/ws）
+#   iacp-frontend -> 5173  前端 Vite 开发服务器（生产可换 nginx 的 80）
+#
+# 四类 Agent（8001-8004）与 plan_agent（8005）是平台内部服务，由后端在局域网内调用，
+# 不对外暴露：既省隧道额度，也避免 Agent 接口直接暴露到公网。若账号升级到 VIP 套餐
+# （隧道额度更多），把下面注释掉的四段取消注释即可。
+#
+# authtoken 不入库，由脚本从环境变量注入；__AUTHTOKEN__ 为占位符。
+# 后端端口默认 8000；若本机 8000 被其他程序占用，用 start_tunnels.ps1 -BackendPort 8010
+# 或在 cpolar.yml 里把 iacp-backend 的 addr 改成 8010（前端代理同步改 VITE_BACKEND_ORIGIN）。
+# region 可选 cn / cn_vip / hk / us；固定域名需在后台“预留 - 保留二级子域名”后
+# 在对应隧道下加 subdomain: <名称>。
+
+authtoken: __AUTHTOKEN__
+region: cn
+
+tunnels:
+  iacp-backend:
+    proto: http
+    addr: 8000
+    region: cn
+
+  iacp-frontend:
+    proto: http
+    addr: 5173
+    region: cn
+
+  # ── 以下仅在 VIP 套餐（隧道额度 > 2）时启用 ──
+  # iacp-code-agent:
+  #   proto: http
+  #   addr: 8001
+  #   region: cn
+  #
+  # iacp-test-agent:
+  #   proto: http
+  #   addr: 8002
+  #   region: cn
+  #
+  # iacp-review-agent:
+  #   proto: http
+  #   addr: 8003
+  #   region: cn
+  #
+  # iacp-doc-agent:
+  #   proto: http
+  #   addr: 8004
+  #   region: cn

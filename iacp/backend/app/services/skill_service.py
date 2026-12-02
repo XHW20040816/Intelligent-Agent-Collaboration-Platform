@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 from app.models.skill import SkillConfig
 from app.schemas.skill import SkillConfigCreate, SkillConfigUpdate
 
@@ -58,7 +58,12 @@ async def toggle_skill(db: AsyncSession, skill_id: str) -> SkillConfig | None:
     skill = await get_skill(db, skill_id)
     if skill is None:
         return None
-    skill.enabled = not skill.enabled
+    # 原子翻转：多 worker 并发 toggle 时用 SQL 的 NOT 运算，避免读改写丢失翻转
+    await db.execute(
+        update(SkillConfig)
+        .where(SkillConfig.id == skill_id)
+        .values(enabled=~SkillConfig.enabled)
+    )
     await db.commit()
     await db.refresh(skill)
     return skill

@@ -41,17 +41,16 @@ class TestValidateExecutionResult:
             "language": "python",
         })
         # 结构通过但应该触发关键字警告
-        may_pass = result.passed
-        warning_texts = " ".join(result.warnings)
-        assert may_pass or any("关键字" in warning_texts for _ in [1])
+        assert result.passed
+        assert any("关键字" in warning for warning in result.warnings)
 
     async def test_code_agent_error_like_response(self):
         result = await validate_execution_result("code_agent", {
             "code": "error: something went wrong during generation",
             "language": "python",
         })
-        warning_texts = " ".join(result.warnings)
-        assert "LLM 错误响应" in warning_texts or result.passed
+        assert result.passed
+        assert any("LLM 错误响应" in warning for warning in result.warnings)
 
     async def test_test_agent_valid(self):
         result = await validate_execution_result("test_agent", {
@@ -115,5 +114,5 @@ class TestValidateSimple:
             "code": "x = 1\nprint(x)\n",
             "language": "python",
         })
-        if ok:
-            assert "warnings" in msg.lower() or msg == "OK"
+        assert ok
+        assert "warnings" in msg.lower()

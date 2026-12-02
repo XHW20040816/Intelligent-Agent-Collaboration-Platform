@@ -21,6 +21,9 @@ class DAGNode(BaseModel):
     description: str
     input_hint: str = ""
     dependencies: list[str] = []
+    # 该节点负责创建/修改的项目文件（相对路径）。空列表表示规划未做文件级归属，
+    # 执行引擎会退化为"模型自己决定文件名"的旧行为。
+    files: list[str] = []
 
 
 class DAGEdge(BaseModel):
@@ -32,6 +35,8 @@ class DAGEdge(BaseModel):
 class TaskDAG(BaseModel):
     nodes: list[DAGNode]
     edges: list[DAGEdge]
+    # 项目级规划（语言/框架/文件清单/入口），执行时随任务落库，供落盘与校验使用
+    project: dict = {}
 
 
 class SubTaskResponse(BaseModel):

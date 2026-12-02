@@ -33,6 +33,8 @@ export interface SemanticContext {
 export interface Intent {
   id: string;
   user_input: string;
+  /** 需求里显式写的 @技能名（后端按语法提取，用于展示本次调用了哪些技能） */
+  skill_triggers?: string[];
   parsed?: {
     intent_type: string;
     target_description: string;
@@ -70,8 +72,20 @@ export interface SubTask {
 }
 
 export interface TaskDAG {
-  nodes: { node_id: string; agent_type: string; description: string; dependencies: string[] }[];
+  nodes: {
+    node_id: string;
+    agent_type: string;
+    description: string;
+    dependencies: string[];
+    files?: string[];
+  }[];
   edges: { source: string; target: string; data_type: string }[];
+  project?: {
+    language?: string;
+    framework?: string;
+    entry_points?: string[];
+    file_tree?: string[];
+  };
 }
 
 export interface Task {
@@ -84,7 +98,7 @@ export interface Task {
 }
 
 export interface Config {
-  mode: 'demo' | 'normal';
+  mode: 'demo' | 'standard';
 }
 
 export interface KnowledgeStats {
@@ -157,6 +171,52 @@ export interface SkillConfig {
 export interface FileInfo {
   path: string;
   size: number;
+  // 产物来源：哪些节点写了这个文件、语法是否通过、是否被多节点争抢
+  owners?: string[];
+  valid?: boolean;
+  syntax_error?: string;
+  conflict?: boolean;
+  node?: string;
+}
+
+export interface ProjectVerifyStage {
+  name: string;
+  ok: boolean;
+  errors?: string[];
+  warnings?: string[];
+  skipped?: string;
+}
+
+export interface ProjectVerify {
+  ok?: boolean;
+  language?: string;
+  duration_ms?: number;
+  stages?: ProjectVerifyStage[];
+  broken_files?: string[];
+  errors?: string[];
+  warnings?: string[];
+  // 验证强度不足的原因（如"未安装 TypeScript，没做类型检查"）
+  degraded?: string[];
+}
+
+export interface ProjectStatusDetail {
+  outcome?: 'completed' | 'failed' | 'cancelled';
+  task_id?: string;
+  completed_nodes?: number;
+  total_nodes?: number;
+  saved_files?: number;
+  message?: string;
+  failed_nodes?: { node: string; description: string; error?: string }[];
+  // 编译不过、但不属于本次任务的产物（上一轮遗留）：修复轮修不到，只能手动处理
+  legacy_broken_files?: string[];
+  // 本次任务里产出坏文件的节点（broken 项目可以只重跑这些节点）
+  broken_nodes?: string[];
+  broken_files?: string[];
+  // 验证强度不足（没装 tsc、缺依赖、语言暂不支持…）：不等于"验证通过"
+  verify_degraded?: string[];
+  // 文件被手动改过，上次验证结论对应的是旧内容
+  verify_stale?: boolean;
+  verified_at?: string;
 }
 
 export interface Project {
@@ -167,4 +227,8 @@ export interface Project {
   file_count: number;
   total_size: number;
   created_at: string;
+  // building / partial / ready / broken
+  status?: string;
+  status_detail?: ProjectStatusDetail;
+  verify?: ProjectVerify;
 }

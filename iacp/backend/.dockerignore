@@ -1,0 +1,16 @@
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+logs/
+uploads/
+chroma_db/
+backups/
+*.db
+*.db.bak*
+.env
+.jwt_secret
+analysis/
+Dockerfile
+docker-compose*.yml

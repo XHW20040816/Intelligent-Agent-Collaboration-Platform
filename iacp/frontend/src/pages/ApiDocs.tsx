@@ -1,12 +1,12 @@
-﻿import { useState } from 'react';
-import {
-  Card, Space, Typography, Button, Radio, Alert, Tag, Divider,
-  Table, Row, Col,
-} from 'antd';
+﻿import { useEffect, useMemo, useState } from 'react';
+import { Card, Space, Typography, Button, Radio, Alert, Tag, Divider, Table, Row, Col } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
-  FileTextOutlined, ApiOutlined, LinkOutlined,
-  ExpandOutlined, CompressOutlined,
+  FileTextOutlined,
+  ApiOutlined,
+  LinkOutlined,
+  ExpandOutlined,
+  CompressOutlined,
 } from '@ant-design/icons';
 
 const { Title, Text } = Typography;
@@ -19,117 +19,320 @@ interface EndpointItem {
   body?: string;
 }
 
-const ENDPOINTS: EndpointItem[] = [
-  // agents
+interface OpenApiParameter {
+  name?: string;
+  in?: string;
+}
+
+interface OpenApiOperation {
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  parameters?: OpenApiParameter[];
+  requestBody?: {
+    content?: Record<string, unknown>;
+  };
+}
+
+interface OpenApiDocument {
+  paths?: Record<string, Record<string, OpenApiOperation>>;
+}
+
+/** 与 backend/app/api/v1 路由逐项对应的离线回退列表。 */
+const FALLBACK_ENDPOINTS: EndpointItem[] = [
+  { method: 'GET', path: '/health', desc: '系统健康检查' },
+  { method: 'GET', path: '/api/v1/health', desc: 'API v1 健康检查' },
+  {
+    method: 'POST',
+    path: '/api/v1/auth/register',
+    desc: '用户注册',
+    body: '{username, password, nickname?, bootstrap_token?}',
+  },
+  { method: 'POST', path: '/api/v1/auth/login', desc: '用户登录', body: '{username, password}' },
+  { method: 'POST', path: '/api/v1/auth/refresh', desc: '刷新访问令牌', body: '{refresh_token}' },
+  { method: 'POST', path: '/api/v1/auth/logout', desc: '用户注销', body: '{refresh_token}' },
+  { method: 'GET', path: '/api/v1/users', desc: '获取用户列表' },
+  { method: 'GET', path: '/api/v1/users/{user_id}', desc: '获取用户详情' },
+  { method: 'PUT', path: '/api/v1/users/{user_id}/status', desc: '更新用户状态', body: '{status}' },
+  {
+    method: 'POST',
+    path: '/api/v1/agents',
+    desc: '注册智能体',
+    body: '{name, type, model, api_format, ...}',
+  },
   { method: 'GET', path: '/api/v1/agents', desc: '获取智能体列表', query: 'page, page_size' },
-  { method: 'GET', path: '/api/v1/agents/{id}', desc: '获取智能体详情', body: '-' },
-  { method: 'POST', path: '/api/v1/agents/{id}/heartbeat', desc: '手动发送心跳', body: '-' },
-  { method: 'GET', path: '/api/v1/agents/{id}/register', desc: '注册智能体', body: '-' },
-  // intents
-  { method: 'POST', path: '/api/v1/intents', desc: '提交用户意图', body: '{user_input, project_id?, new_project_name?}' },
+  { method: 'GET', path: '/api/v1/agents/{agent_id}', desc: '获取智能体详情' },
+  {
+    method: 'PUT',
+    path: '/api/v1/agents/{agent_id}',
+    desc: '更新智能体配置',
+    body: '{name?, type?, model?, ...}',
+  },
+  { method: 'POST', path: '/api/v1/agents/{agent_id}/heartbeat', desc: '发送智能体心跳' },
+  { method: 'DELETE', path: '/api/v1/agents/{agent_id}', desc: '删除智能体' },
+  {
+    method: 'POST',
+    path: '/api/v1/intents',
+    desc: '提交用户意图',
+    body: '{user_input, project_id?, new_project_name?}',
+  },
   { method: 'GET', path: '/api/v1/intents', desc: '获取意图列表', query: 'page, page_size' },
-  { method: 'GET', path: '/api/v1/intents/{id}', desc: '获取意图详情', body: '-' },
-  { method: 'DELETE', path: '/api/v1/intents/{id}', desc: '删除意图', body: '-' },
-  // projects
-  { method: 'POST', path: '/api/v1/projects/upload', desc: '上传项目 (zip / 文件夹)', body: 'multipart: file|files, name, description' },
+  { method: 'GET', path: '/api/v1/intents/{intent_id}', desc: '获取意图详情' },
+  { method: 'DELETE', path: '/api/v1/intents/{intent_id}', desc: '删除意图' },
+  {
+    method: 'POST',
+    path: '/api/v1/projects/upload',
+    desc: '上传项目（zip / 文件夹）',
+    body: 'multipart/form-data: file|files, name, description',
+  },
   { method: 'GET', path: '/api/v1/projects', desc: '获取项目列表', query: 'page, page_size' },
-  { method: 'GET', path: '/api/v1/projects/{id}', desc: '获取项目详情', body: '-' },
-  { method: 'PUT', path: '/api/v1/projects/{id}/name', desc: '重命名项目', body: '{"name": "string"}' },
-  { method: 'GET', path: '/api/v1/projects/{id}/tree', desc: '获取项目文件树', body: '-' },
-  { method: 'GET', path: '/api/v1/projects/{id}/files/{path}', desc: '读取项目文件内容', body: '-' },
-  { method: 'DELETE', path: '/api/v1/projects/{id}', desc: '删除项目及文件', body: '-' },
-  // tasks
-  { method: 'POST', path: '/api/v1/tasks', desc: '创建任务 (从意图)', body: '{"intent_id": "string"}' },
+  { method: 'GET', path: '/api/v1/projects/{project_id}', desc: '获取项目详情' },
+  { method: 'PUT', path: '/api/v1/projects/{project_id}/name', desc: '重命名项目', body: '{name}' },
+  { method: 'GET', path: '/api/v1/projects/{project_id}/tree', desc: '获取项目文件树' },
+  {
+    method: 'GET',
+    path: '/api/v1/projects/{project_id}/download/{file_path}',
+    desc: '下载项目文件',
+  },
+  {
+    method: 'GET',
+    path: '/api/v1/projects/{project_id}/files/{file_path}',
+    desc: '读取项目文件内容',
+  },
+  {
+    method: 'PUT',
+    path: '/api/v1/projects/{project_id}/files/{file_path}',
+    desc: '保存项目文件内容',
+    body: '{content}',
+  },
+  { method: 'DELETE', path: '/api/v1/projects/{project_id}', desc: '删除项目及文件' },
+  { method: 'POST', path: '/api/v1/tasks', desc: '从意图创建任务', body: '{intent_id}' },
   { method: 'GET', path: '/api/v1/tasks', desc: '获取任务列表', query: 'page, page_size' },
-  { method: 'GET', path: '/api/v1/tasks/{id}', desc: '获取任务详情 (含子任务)', body: '-' },
-  { method: 'GET', path: '/api/v1/tasks/{id}/dag', desc: '获取任务 DAG 流程图', body: '-' },
-  // executions
-  { method: 'POST', path: '/api/v1/executions/{id}/start', desc: '启动任务执行', body: '-' },
-  { method: 'POST', path: '/api/v1/executions/{id}/cancel', desc: '取消任务执行', body: '-' },
-  // knowledge
-  { method: 'GET', path: '/api/v1/knowledge/stats', desc: '知识库统计', body: '-' },
-  { method: 'GET', path: '/api/v1/knowledge/search', desc: '知识库语义检索', query: 'q, top_k, agent_type' },
-  { method: 'POST', path: '/api/v1/knowledge/clear', desc: '清空知识库', body: '-' },
-  // messages
-  { method: 'GET', path: '/api/v1/messages', desc: '获取消息日志', query: 'session_id, page, page_size' },
-  // skills
-  { method: 'GET', path: '/api/v1/skills', desc: '获取技能列表', body: '-' },
+  { method: 'GET', path: '/api/v1/tasks/{task_id}', desc: '获取任务详情（含子任务与 DAG）' },
+  { method: 'POST', path: '/api/v1/executions/{task_id}/start', desc: '启动任务执行' },
+  { method: 'POST', path: '/api/v1/executions/{task_id}/cancel', desc: '取消任务执行' },
+  { method: 'GET', path: '/api/v1/knowledge/stats', desc: '知识库统计' },
+  {
+    method: 'GET',
+    path: '/api/v1/knowledge/documents',
+    desc: '知识库文档列表',
+    query: 'offset, limit',
+  },
+  {
+    method: 'GET',
+    path: '/api/v1/knowledge/search',
+    desc: '知识库语义检索',
+    query: 'q, top_k, agent_type',
+  },
+  { method: 'POST', path: '/api/v1/knowledge/clear', desc: '清空知识库' },
+  { method: 'POST', path: '/api/v1/knowledge/organize', desc: '整理知识库', body: '{top_n}' },
+  {
+    method: 'GET',
+    path: '/api/v1/knowledge/articles',
+    desc: '获取知识文章列表',
+    query: 'offset, limit',
+  },
+  { method: 'GET', path: '/api/v1/knowledge/articles/{article_id}', desc: '获取知识文章详情' },
+  { method: 'DELETE', path: '/api/v1/knowledge/articles/{article_id}', desc: '删除知识文章' },
+  { method: 'GET', path: '/api/v1/knowledge/ontology', desc: '获取本体概念' },
+  {
+    method: 'POST',
+    path: '/api/v1/knowledge/ontology',
+    desc: '创建本体概念',
+    body: '{name, definition?, synonyms?, domain?, parent_id?}',
+  },
+  { method: 'GET', path: '/api/v1/knowledge/query', desc: '知识库综合查询', query: 'q, top_k' },
+  {
+    method: 'GET',
+    path: '/api/v1/messages',
+    desc: '获取消息日志',
+    query: 'session_id, page, page_size',
+  },
+  { method: 'GET', path: '/api/v1/skills', desc: '获取技能列表' },
+  { method: 'GET', path: '/api/v1/skills/{skill_id}', desc: '获取技能详情' },
   { method: 'POST', path: '/api/v1/skills', desc: '创建技能', body: '{name, display_name, ...}' },
-  { method: 'GET', path: '/api/v1/skills/{id}', desc: '获取技能详情', body: '-' },
-  { method: 'PUT', path: '/api/v1/skills/{id}', desc: '更新技能', body: '{display_name, ...}' },
-  { method: 'DELETE', path: '/api/v1/skills/{id}', desc: '删除技能', body: '-' },
-  { method: 'POST', path: '/api/v1/skills/{id}/toggle', desc: '启用/禁用技能', body: '-' },
-  { method: 'POST', path: '/api/v1/skills/upload', desc: '上传 SKILL.md', body: 'multipart/form-data' },
-  // config
-  { method: 'GET', path: '/api/v1/config', desc: '获取系统配置', body: '-' },
-  { method: 'PUT', path: '/api/v1/config', desc: '更新系统配置', body: '{"mode": "demo|standard"}' },
-  { method: 'POST', path: '/api/v1/config/activate-all', desc: '批量激活智能体', body: '-' },
-  // websocket
-  { method: 'WS', path: '/api/v1/ws', desc: 'WebSocket 实时推送', body: '-' },
-  // health
-  { method: 'GET', path: '/health', desc: '系统健康检查', body: '-' },
-  { method: 'GET', path: '/openapi.json', desc: 'OpenAPI JSON 描述', body: '-' },
+  {
+    method: 'PUT',
+    path: '/api/v1/skills/{skill_id}',
+    desc: '更新技能',
+    body: '{display_name?, description?, enabled?, content?, config?}',
+  },
+  { method: 'DELETE', path: '/api/v1/skills/{skill_id}', desc: '删除技能' },
+  { method: 'POST', path: '/api/v1/skills/{skill_id}/toggle', desc: '启用/禁用技能' },
+  {
+    method: 'POST',
+    path: '/api/v1/skills/upload',
+    desc: '上传 SKILL.md',
+    body: 'multipart/form-data: file',
+  },
+  { method: 'GET', path: '/api/v1/config', desc: '获取系统配置' },
+  { method: 'PUT', path: '/api/v1/config', desc: '更新系统配置', body: '{mode}' },
+  { method: 'POST', path: '/api/v1/config/activate-all', desc: '批量激活智能体' },
+  { method: 'WS', path: '/api/v1/ws', desc: 'WebSocket 实时推送' },
+  { method: 'GET', path: '/docs', desc: 'Swagger UI' },
+  { method: 'GET', path: '/openapi.json', desc: 'OpenAPI JSON 描述' },
 ];
 
 const METHOD_COLORS: Record<string, string> = {
-  GET: 'green', POST: 'blue', PUT: 'orange', DELETE: 'red', WS: 'purple',
+  GET: 'green',
+  POST: 'blue',
+  PUT: 'orange',
+  PATCH: 'cyan',
+  DELETE: 'red',
+  WS: 'purple',
 };
+
+const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'options', 'head']);
+const BACKEND_ORIGIN = (import.meta.env.VITE_BACKEND_ORIGIN || '').replace(/\/$/, '');
+
+function endpointsFromOpenApi(doc: OpenApiDocument): EndpointItem[] {
+  const fallback = new Map(FALLBACK_ENDPOINTS.map((item) => [`${item.method} ${item.path}`, item]));
+  const endpoints: EndpointItem[] = [];
+
+  Object.entries(doc.paths || {}).forEach(([path, operations]) => {
+    Object.entries(operations).forEach(([rawMethod, operation]) => {
+      const method = rawMethod.toUpperCase();
+      if (!HTTP_METHODS.has(rawMethod)) return;
+      const key = `${method} ${path}`;
+      const staticItem = fallback.get(key);
+      const queryNames = [
+        ...new Set(
+          (operation.parameters || [])
+            .filter((parameter) => parameter.in === 'query' && parameter.name)
+            .map((parameter) => parameter.name as string),
+        ),
+      ];
+      const contentTypes = Object.keys(operation.requestBody?.content || {});
+      const body =
+        contentTypes.length > 0
+          ? contentTypes.some((type) => type.includes('multipart/form-data'))
+            ? `multipart/form-data${staticItem?.body ? `: ${staticItem.body.split(':').slice(1).join(':').trim()}` : ''}`
+            : contentTypes.includes('application/json')
+              ? staticItem?.body || 'JSON Body'
+              : contentTypes.join(' | ')
+          : staticItem?.body;
+
+      endpoints.push({
+        method,
+        path,
+        desc:
+          staticItem?.desc ||
+          operation.summary ||
+          operation.description?.split('\n')[0] ||
+          operation.tags?.[0] ||
+          'API 接口',
+        query: queryNames.length > 0 ? queryNames.join(', ') : staticItem?.query,
+        body,
+      });
+    });
+  });
+
+  endpoints.push({ method: 'WS', path: '/api/v1/ws', desc: 'WebSocket 实时推送' });
+  return endpoints;
+}
 
 type ViewMode = 'table' | 'swagger';
 
 export default function ApiDocs() {
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [iframeFull, setIframeFull] = useState(false);
+  const [openapiEndpoints, setOpenapiEndpoints] = useState<EndpointItem[] | null>(null);
+  const [openapiError, setOpenapiError] = useState(false);
+  const endpoints = useMemo(() => openapiEndpoints || FALLBACK_ENDPOINTS, [openapiEndpoints]);
+
+  useEffect(() => {
+    let active = true;
+    fetch(`${BACKEND_ORIGIN}/openapi.json`)
+      .then((response) => {
+        if (!response.ok) throw new Error('OpenAPI 加载失败');
+        return response.json() as Promise<OpenApiDocument>;
+      })
+      .then((doc) => {
+        if (!active) return;
+        setOpenapiEndpoints(endpointsFromOpenApi(doc));
+        setOpenapiError(false);
+      })
+      .catch(() => {
+        if (active) setOpenapiError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const columns: ColumnsType<EndpointItem> = [
     {
-      title: '方法', dataIndex: 'method', key: 'method', width: 80,
-      render: (m: string) => (
-        <Tag color={METHOD_COLORS[m] || 'default'} style={{ fontWeight: 'bold', fontFamily: 'monospace' }}>{m}</Tag>
+      title: '方法',
+      dataIndex: 'method',
+      key: 'method',
+      width: 80,
+      render: (method: string) => (
+        <Tag
+          color={METHOD_COLORS[method] || 'default'}
+          style={{ fontWeight: 'bold', fontFamily: 'monospace' }}
+        >
+          {method}
+        </Tag>
       ),
     },
     {
-      title: '路径', dataIndex: 'path', key: 'path',
-      render: (p: string) => <Text code style={{ fontSize: 13 }}>{p}</Text>,
+      title: '路径',
+      dataIndex: 'path',
+      key: 'path',
+      render: (path: string) => (
+        <Text code style={{ fontSize: 13 }}>
+          {path}
+        </Text>
+      ),
     },
     { title: '说明', dataIndex: 'desc', key: 'desc' },
     {
-      title: '参数 / Body', key: 'params', width: 320,
-      render: (_: unknown, r: EndpointItem) => {
-        const val = r.query || r.body || '-';
-        if (val === '-') return <Text type="secondary">-</Text>;
-        const isMultipart = val.startsWith('multipart');
+      title: '参数 / Body',
+      key: 'params',
+      width: 320,
+      render: (_: unknown, item: EndpointItem) => {
+        const value = item.query || item.body || '-';
+        if (value === '-') return <Text type="secondary">-</Text>;
+        const isMultipart = value.startsWith('multipart');
         return (
           <Text
             type={isMultipart ? 'warning' : 'secondary'}
             style={{ fontSize: 12, fontFamily: 'monospace', wordBreak: 'break-all' }}
           >
-            {val}
+            {value}
           </Text>
         );
       },
     },
   ];
 
-  const swaggerUrl = 'http://localhost:8000/docs';
+  const swaggerUrl = `${BACKEND_ORIGIN}/docs`;
 
   return (
     <div>
       <Space style={{ marginBottom: 16 }}>
         <FileTextOutlined style={{ fontSize: 18, color: '#a9825f' }} />
-        <Title level={4} style={{ margin: 0 }}>API 接口文档</Title>
+        <Title level={4} style={{ margin: 0 }}>
+          API 接口文档
+        </Title>
       </Space>
 
       <Alert
-        type="info" showIcon
+        type={openapiError ? 'warning' : 'info'}
+        showIcon
         message="IACP API v1.0.0"
-        description={`共 ${ENDPOINTS.length} 个接口 · 基于 FastAPI + IoA 协议 · 遵循 RESTful 风格`}
+        description={`共 ${endpoints.length} 个接口 · ${openapiError ? 'OpenAPI 加载失败，当前显示静态路由清单' : '列表由后端 OpenAPI 实时生成'}`}
         style={{ marginBottom: 16 }}
       />
 
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }} align="middle">
         <Col>
-          <Radio.Group value={viewMode} onChange={(e) => setViewMode(e.target.value)} size="small" optionType="button">
+          <Radio.Group
+            value={viewMode}
+            onChange={(event) => setViewMode(event.target.value)}
+            size="small"
+            optionType="button"
+          >
             <Radio.Button value="table">接口列表</Radio.Button>
             <Radio.Button value="swagger">Swagger UI</Radio.Button>
           </Radio.Group>
@@ -138,36 +341,53 @@ export default function ApiDocs() {
         <Col>
           <Space>
             <a href={swaggerUrl} target="_blank" rel="noopener noreferrer">
-              <Button icon={<LinkOutlined />} size="small">新窗口打开 Swagger</Button>
+              <Button icon={<LinkOutlined />} size="small">
+                新窗口打开 Swagger
+              </Button>
             </a>
-            <a href="http://localhost:8000/openapi.json" target="_blank" rel="noopener noreferrer">
-              <Button icon={<LinkOutlined />} size="small">OpenAPI JSON</Button>
+            <a href={`${BACKEND_ORIGIN}/openapi.json`} target="_blank" rel="noopener noreferrer">
+              <Button icon={<LinkOutlined />} size="small">
+                OpenAPI JSON
+              </Button>
             </a>
           </Space>
         </Col>
       </Row>
 
       {viewMode === 'table' ? (
-        <Card>
+        <Card data-i18n-ignore>
           <Table
-            dataSource={ENDPOINTS} columns={columns}
-            rowKey={(r) => `${r.method}-${r.path}`}
+            dataSource={endpoints}
+            columns={columns}
+            rowKey={(item) => `${item.method}-${item.path}`}
             pagination={{ pageSize: 50, showSizeChanger: false }}
             size="small"
           />
         </Card>
       ) : (
         <Card
-          title={<Space><ApiOutlined />Swagger UI (localhost:8000/docs)</Space>}
+          title={
+            <Space>
+              <ApiOutlined />
+              Swagger UI
+            </Space>
+          }
           extra={
-            <Button size="small" icon={iframeFull ? <CompressOutlined /> : <ExpandOutlined />}
-              onClick={() => setIframeFull(!iframeFull)} />
+            <Button
+              size="small"
+              icon={iframeFull ? <CompressOutlined /> : <ExpandOutlined />}
+              onClick={() => setIframeFull(!iframeFull)}
+            />
           }
           styles={{ body: { padding: 0 } }}
         >
           <iframe
             src={swaggerUrl}
-            style={{ width: '100%', height: iframeFull ? 'calc(100vh - 220px)' : 600, border: 'none' }}
+            style={{
+              width: '100%',
+              height: iframeFull ? 'calc(100vh - 220px)' : 600,
+              border: 'none',
+            }}
             title="Swagger UI"
           />
         </Card>
@@ -175,7 +395,7 @@ export default function ApiDocs() {
 
       <Divider />
 
-      <Card title="数据模型一览" size="small">
+      <Card title="数据模型一览" size="small" data-i18n-ignore>
         <Row gutter={[12, 12]}>
           {[
             { name: 'Agent', desc: '智能体', table: 'agents' },
@@ -186,12 +406,18 @@ export default function ApiDocs() {
             { name: 'Message', desc: 'IoA 消息', table: 'messages' },
             { name: 'SystemConfig', desc: '系统配置', table: 'system_config' },
             { name: 'SkillConfig', desc: '技能配置', table: 'skill_configs' },
-          ].map((m) => (
-            <Col xs={12} sm={8} md={6} key={m.name}>
+          ].map((model) => (
+            <Col xs={12} sm={8} md={6} key={model.name}>
               <Card size="small" styles={{ body: { padding: '10px 14px' } }}>
-                <Text strong>{m.name}</Text><br />
-                <Text type="secondary" style={{ fontSize: 12 }}>{m.desc}</Text><br />
-                <Text code style={{ fontSize: 11 }}>{m.table}</Text>
+                <Text strong>{model.name}</Text>
+                <br />
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {model.desc}
+                </Text>
+                <br />
+                <Text code style={{ fontSize: 11 }}>
+                  {model.table}
+                </Text>
               </Card>
             </Col>
           ))}

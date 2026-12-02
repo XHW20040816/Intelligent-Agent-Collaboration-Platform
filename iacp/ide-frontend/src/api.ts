@@ -107,6 +107,11 @@ export const authApi = {
       }),
 };
 
+/** 保留路径分隔符，逐个编码片段，兼容 #、?、%、空格等字符。 */
+function encodeFilePath(filePath: string): string {
+  return filePath.split('/').map(encodeURIComponent).join('/');
+}
+
 export const projectApi = {
   list: (page = 1, pageSize = 200) =>
     api.get('/projects', { params: { page, page_size: pageSize } }).then((r: AxiosResponse) => r.data),
@@ -115,8 +120,8 @@ export const projectApi = {
   tree: (id: string) =>
     api.get(`/projects/${id}/tree`).then((r: AxiosResponse) => r.data),
   readFile: (projectId: string, filePath: string) =>
-    api.get(`/projects/${projectId}/files/${filePath}`).then((r: AxiosResponse) => r.data),
+    api.get(`/projects/${projectId}/files/${encodeFilePath(filePath)}`).then((r: AxiosResponse) => r.data),
   downloadFile: (projectId: string, filePath: string) =>
-    api.get(`/projects/${projectId}/download/${filePath}`, { responseType: 'blob' })
+    api.get(`/projects/${projectId}/download/${encodeFilePath(filePath)}`, { responseType: 'blob' })
       .then((r: AxiosResponse) => r.data as Blob),
 };

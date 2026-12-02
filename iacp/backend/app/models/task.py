@@ -5,7 +5,7 @@ from app.models.base import Base, TimestampMixin
 
 class Task(Base, TimestampMixin):
     __tablename__ = "tasks"
-    intent_id = Column(String, ForeignKey("intents.id"))
+    intent_id = Column(String, ForeignKey("intents.id"), index=True)
     owner_id = Column(String, nullable=True, index=True)  # 创建者用户 ID
     dag_definition = Column(JSON)
     status = Column(String, default="pending")
@@ -14,7 +14,7 @@ class Task(Base, TimestampMixin):
 
 class SubTask(Base, TimestampMixin):
     __tablename__ = "subtasks"
-    task_id = Column(String, ForeignKey("tasks.id"))
+    task_id = Column(String, ForeignKey("tasks.id"), index=True)
     agent_id = Column(String, ForeignKey("agents.id"), nullable=True)
     node_id = Column(String, nullable=True)
     description = Column(String)

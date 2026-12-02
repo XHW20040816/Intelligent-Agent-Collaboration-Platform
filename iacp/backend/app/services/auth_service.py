@@ -1,9 +1,10 @@
 """认证服务 — 注册、登录、刷新、注销。"""
 from datetime import datetime, timezone
+import asyncio
 import hashlib
 import secrets
-import time
 import bcrypt
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
@@ -17,51 +18,80 @@ from app.core.jwt_utils import (
     create_access_token, create_refresh_token,
     decode_token, get_token_expires_at,
 )
+from app.core.redis_client import (
+    rate_limit_count, rate_limit_incr, rate_limit_reset,
+    RateLimitBackendUnavailable,
+)
 from app.schemas.auth import UserOut
+from app.core.permissions import permissions_for_role
 
 
-# ─── 登录失败限流（进程内，单实例足够） ─────────────────────────────
+# ─── 登录失败限流（Redis 计数，多 worker 共享） ──────────────────────
 MAX_LOGIN_FAILURES = 5
 LOGIN_LOCK_SECONDS = 300
-_login_failures: dict[str, list[float]] = {}
 
 
-def _recent_failures(username: str) -> list[float]:
-    now = time.time()
-    recent = [t for t in _login_failures.get(username, []) if now - t < LOGIN_LOCK_SECONDS]
-    _login_failures[username] = recent
-    return recent
+async def _failure_count(key: str, window: int) -> int:
+    try:
+        return await rate_limit_count(key, window)
+    except RateLimitBackendUnavailable:
+        # 多 worker 下无法可靠计数时拒绝，而不是让爆破流量绕过限流
+        raise HTTPException(status_code=503, detail="认证服务暂不可用")
 
 
-def _check_login_rate_limit(username: str) -> None:
-    if len(_recent_failures(username)) >= MAX_LOGIN_FAILURES:
+async def _check_login_rate_limit(username: str) -> None:
+    failures = await _failure_count(f"login:{username}", LOGIN_LOCK_SECONDS)
+    if failures >= MAX_LOGIN_FAILURES:
         raise HTTPException(status_code=429, detail="登录失败次数过多，请稍后再试")
 
 
-def _record_login_failure(username: str) -> None:
-    if len(_login_failures) > 10000:  # 防止随机用户名撑爆内存
-        _login_failures.clear()
-    _recent_failures(username).append(time.time())
+async def _check_risk_limits(client_id: str, device_id: str) -> None:
+    """IP / 设备维度风控：单用户名被锁定后，攻击者仍可换用户名撞库。"""
+    window = settings.login_risk_window_seconds
+    ip_failures = await _failure_count(f"login_ip:{client_id or 'unknown'}", window)
+    if ip_failures >= settings.login_ip_max_failures:
+        raise HTTPException(status_code=429, detail="当前 IP 登录失败过多，请稍后再试")
+    if device_id:
+        device_failures = await _failure_count(f"login_device:{device_id}", window)
+        if device_failures >= settings.login_device_max_failures:
+            raise HTTPException(status_code=429, detail="当前设备登录失败过多，请稍后再试")
 
 
-# ─── 注册限流（按来源 IP，进程内） ─────────────────────────────────
+async def _record_login_failure(username: str, client_id: str = "", device_id: str = "") -> None:
+    try:
+        await rate_limit_incr(f"login:{username}", LOGIN_LOCK_SECONDS)
+        await rate_limit_incr(
+            f"login_ip:{client_id or 'unknown'}", settings.login_risk_window_seconds
+        )
+        if device_id:
+            await rate_limit_incr(
+                f"login_device:{device_id}", settings.login_risk_window_seconds
+            )
+    except RateLimitBackendUnavailable:
+        raise HTTPException(status_code=503, detail="认证服务暂不可用")
+
+
+async def _clear_login_failures(username: str) -> None:
+    await rate_limit_reset(f"login:{username}")
+
+
+# ─── 注册限流（按来源 IP，Redis 计数，多 worker 共享） ────────────────
 MAX_REGISTER_PER_WINDOW = 10
 REGISTER_WINDOW_SECONDS = 300
-_register_hits: dict[str, list[float]] = {}
 
 
-def _check_register_rate_limit(client_id: str) -> None:
-    now = time.time()
-    recent = [
-        t for t in _register_hits.get(client_id, [])
-        if now - t < REGISTER_WINDOW_SECONDS
-    ]
-    if len(_register_hits) > 10000:
-        _register_hits.clear()
-    _register_hits[client_id] = recent
-    if len(recent) >= MAX_REGISTER_PER_WINDOW:
+async def _check_register_rate_limit(client_id: str) -> None:
+    key = f"register:{client_id}"
+    try:
+        hits = await rate_limit_count(key, REGISTER_WINDOW_SECONDS)
+    except RateLimitBackendUnavailable:
+        raise HTTPException(status_code=503, detail="认证服务暂不可用")
+    if hits >= MAX_REGISTER_PER_WINDOW:
         raise HTTPException(status_code=429, detail="注册过于频繁，请稍后再试")
-    recent.append(now)
+    try:
+        await rate_limit_incr(key, REGISTER_WINDOW_SECONDS)
+    except RateLimitBackendUnavailable:
+        raise HTTPException(status_code=503, detail="认证服务暂不可用")
 
 
 def _hash_password(password: str) -> str:
@@ -96,8 +126,11 @@ async def _issue_tokens(db: AsyncSession, user: User) -> dict:
     ))
     await db.commit()
     await db.refresh(user)
+    user_out = UserOut.model_validate(user).model_copy(
+        update={"permissions": permissions_for_role(user.role)}
+    )
     return {
-        "user": UserOut.model_validate(user),
+        "user": user_out,
         "access_token": access_token,
         "refresh_token": refresh_token_str,
         "token_type": "bearer",
@@ -109,6 +142,7 @@ async def register(
     username: str,
     password: str,
     nickname: str,
+    email: str = "",
     bootstrap_token: str | None = None,
     client_id: str = "unknown",
 ) -> dict:
@@ -117,13 +151,23 @@ async def register(
     首个管理员通过 system_config 占位行原子判定，避免并发出现两个管理员。
     配置 BOOTSTRAP_ADMIN_TOKEN 后，首个管理员注册必须携带匹配的引导令牌。
     """
-    _check_register_rate_limit(client_id)
+    await _check_register_rate_limit(client_id)
+
+    if email:
+        from app.services.email_notifier import is_valid_email
+
+        if not is_valid_email(email):
+            raise HTTPException(status_code=400, detail="邮箱格式不正确")
 
     existing = await db.execute(select(User).where(User.username == username))
     if existing.scalars().first():
         raise HTTPException(status_code=400, detail="用户名已存在")
 
-    admin_result = await db.execute(select(User).where(User.role == "admin"))
+    # 只有"活跃管理员"才算管理员存在：占位行可能指向已被删除的用户
+    # （此时若把占位行当作已引导，系统将永远没有管理员，谁也注册不进来）。
+    admin_result = await db.execute(
+        select(User).where(User.role == "admin", User.status == "active")
+    )
     admin_exists = admin_result.scalars().first() is not None
 
     role = "user"
@@ -136,19 +180,57 @@ async def register(
                     status_code=403,
                     detail="首次注册需要管理员引导令牌（X-Bootstrap-Token）",
                 )
-        # 原子占位：并发的第二个注册会命中主键冲突，自动降级为普通用户
+        # 原子占位：并发的第二个注册会命中主键冲突，走接管/降级判定
         db.add(SystemConfig(key="bootstrap_admin", value=username))
         try:
             await db.flush()
             role = "admin"
         except IntegrityError:
             await db.rollback()
-            role = "user"
+            # 占位行已存在。指向的用户还是活跃管理员 → 正常并发，降级为普通
+            # 用户；指向的用户已不存在（管理员被删除）→ 原子接管占位行。
+            # 接管用条件 UPDATE（WHERE value=旧值）保证并发下只有一个赢家。
+            old = await db.execute(
+                select(SystemConfig.value).where(
+                    SystemConfig.key == "bootstrap_admin"
+                )
+            )
+            old_value = old.scalar_one_or_none()
+            takeover = False
+            if old_value:
+                owner = await db.execute(
+                    select(User).where(
+                        User.username == old_value,
+                        User.role == "admin",
+                        User.status == "active",
+                    )
+                )
+                takeover = owner.scalars().first() is None
+            if takeover:
+                claimed = await db.execute(
+                    update(SystemConfig)
+                    .where(
+                        SystemConfig.key == "bootstrap_admin",
+                        SystemConfig.value == old_value,
+                    )
+                    .values(value=username)
+                )
+                if claimed.rowcount == 1:
+                    role = "admin"
+                    logger.warning(
+                        f"[Register] bootstrap_admin 占位行指向的用户 {old_value!r} "
+                        f"已不存在，由新注册用户 {username!r} 接管管理员"
+                    )
+            if role != "admin":
+                role = "user"
 
     user = User(
         username=username,
-        password_hash=_hash_password(password),
+        # bcrypt 是纯 CPU 密集操作（单次 ~250ms），直接在事件循环里执行会
+        # 阻塞整个 worker 处理所有并发请求，必须放到线程池。
+        password_hash=await asyncio.to_thread(_hash_password, password),
         nickname=nickname or username,
+        email=(email or "").strip(),
         role=role,
         status="active",
     )
@@ -161,23 +243,71 @@ async def register(
     return await _issue_tokens(db, user)
 
 
-async def login(db: AsyncSession, username: str, password: str) -> dict:
-    """用户登录，返回 JWT token 对。"""
-    _check_login_rate_limit(username)
+async def login(
+    db: AsyncSession,
+    username: str,
+    password: str,
+    client_id: str = "",
+    device_id: str = "",
+    captcha_id: str = "",
+    captcha_answer: str = "",
+    mfa_code: str = "",
+) -> dict:
+    """用户登录，返回 JWT token 对。
+
+    风控顺序：用户名锁定 → IP/设备失败限流 → 渐进式验证码 → 密码校验。
+    所有失败都会同时累加用户名、IP、设备三个计数。
+    """
+    await _check_login_rate_limit(username)
+    await _check_risk_limits(client_id, device_id)
+
+    failures = await _failure_count(f"login:{username}", LOGIN_LOCK_SECONDS)
+    if failures >= settings.login_captcha_after:
+        from app.core.captcha import verify_captcha
+
+        if not captcha_id or not captcha_answer:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "captcha_required", "message": "请输入验证码后重试"},
+            )
+        if not await verify_captcha(captcha_id, captcha_answer):
+            await _record_login_failure(username, client_id, device_id)
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "captcha_invalid", "message": "验证码错误或已过期"},
+            )
 
     result = await db.execute(select(User).where(User.username == username))
     user = result.scalars().first()
 
     if not user or not user.password_hash:
-        _record_login_failure(username)
+        await _record_login_failure(username, client_id, device_id)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
-    if not _verify_password(password, user.password_hash):
-        _record_login_failure(username)
+    # 同样放到线程池：登录是最容易被并发打满的接口
+    if not await asyncio.to_thread(_verify_password, password, user.password_hash):
+        await _record_login_failure(username, client_id, device_id)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if user.status == "disabled":
         raise HTTPException(status_code=403, detail="账户已被禁用")
 
-    _login_failures.pop(username, None)
+    if user.mfa_enabled:
+        if not mfa_code:
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "mfa_required", "message": "请输入动态验证码"},
+            )
+        from app.core.totp import verify_code
+        from app.schemas.agent import decrypt_api_key
+
+        secret = decrypt_api_key(user.mfa_secret or "")
+        if not verify_code(secret, mfa_code):
+            await _record_login_failure(username, client_id, device_id)
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "mfa_invalid", "message": "动态验证码错误"},
+            )
+
+    await _clear_login_failures(username)
     return await _issue_tokens(db, user)
 
 
@@ -231,3 +361,62 @@ async def logout(db: AsyncSession, refresh_token_str: str) -> None:
     if rt:
         rt.revoked = True
         await db.commit()
+
+async def mfa_status(db: AsyncSession, user_id: str) -> dict:
+    user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return {"enabled": bool(user.mfa_enabled)}
+
+
+async def mfa_setup(db: AsyncSession, user_id: str) -> dict:
+    """生成 TOTP 密钥（尚未启用，需调用 enable 验证一次动态码）。"""
+    from app.core.totp import generate_secret, provisioning_uri
+    from app.schemas.agent import encrypt_api_key
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if user.mfa_enabled:
+        raise HTTPException(status_code=409, detail="两步验证已启用，请先关闭")
+    secret = generate_secret()
+    user.mfa_secret = encrypt_api_key(secret)[0]
+    user.mfa_enabled = False
+    await db.commit()
+    return {
+        "secret": secret,
+        "otpauth_uri": provisioning_uri(secret, user.username or user.id),
+        "digits": 6,
+        "period": 30,
+    }
+
+
+async def mfa_enable(db: AsyncSession, user_id: str, code: str) -> dict:
+    from app.core.totp import verify_code
+    from app.schemas.agent import decrypt_api_key
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+    if not user or not user.mfa_secret:
+        raise HTTPException(status_code=400, detail="请先生成两步验证密钥")
+    secret = decrypt_api_key(user.mfa_secret)
+    if not verify_code(secret, code):
+        raise HTTPException(status_code=400, detail="动态验证码错误")
+    user.mfa_enabled = True
+    await db.commit()
+    return {"enabled": True}
+
+
+async def mfa_disable(db: AsyncSession, user_id: str, code: str) -> dict:
+    from app.core.totp import verify_code
+    from app.schemas.agent import decrypt_api_key
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+    if not user or not user.mfa_enabled or not user.mfa_secret:
+        raise HTTPException(status_code=400, detail="两步验证未启用")
+    secret = decrypt_api_key(user.mfa_secret)
+    if not verify_code(secret, code):
+        raise HTTPException(status_code=400, detail="动态验证码错误")
+    user.mfa_enabled = False
+    user.mfa_secret = None
+    await db.commit()
+    return {"enabled": False}

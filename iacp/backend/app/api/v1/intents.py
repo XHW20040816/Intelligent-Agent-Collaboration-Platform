@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from app.api.deps import (
     get_db, require_user, can_access_owned, owner_query_filter,
 )
@@ -10,6 +11,9 @@ from app.models.intent import Intent
 from app.models.project import Project
 from app.models.task import Task, SubTask
 from app.models.message import Message
+from app.core.time_utils import iso_utc
+from app.core.skill_loader import extract_trigger_tokens
+from app.core.submit_limits import check_submit_quota
 
 router = APIRouter(prefix="/intents", tags=["intents"])
 
@@ -22,6 +26,28 @@ async def submit_intent(
 ):
     user = require_user(request)
 
+    # 幂等：意图解析在请求内同步调 LLM（120s×2 次重试），前端 180s 就超时。
+    # 用户刷新再点，过去会再建一个 Intent + Project 并再扣一次 LLM 费用。
+    # 幂等键存在数据库（不是 Redis）：单 worker 重启后依然有效。
+    idem_key = (request.headers.get("Idempotency-Key") or "").strip()[:128]
+
+    async def _previous() -> Intent | None:
+        if not idem_key:
+            return None
+        row = await db.execute(
+            select(Intent).where(
+                Intent.owner_id == user["id"],
+                Intent.request_key == idem_key,
+            )
+        )
+        return row.scalar_one_or_none()
+
+    previous = await _previous()
+    if previous is not None:
+        # 幂等重试不消耗额度
+        return _to_response(previous)
+    await check_submit_quota(user["id"], "intent")
+
     # 指定已有项目时校验归属，避免把意图挂到别人的项目上
     if data.project_id:
         result = await db.execute(select(Project).where(Project.id == data.project_id))
@@ -29,13 +55,23 @@ async def submit_intent(
         if not project or not can_access_owned(project.owner_id, user):
             raise HTTPException(status_code=404, detail="项目不存在")
 
-    intent = await create_intent(
-        db,
-        data.user_input,
-        owner_id=user["id"],
-        project_id=data.project_id,
-        new_project_name=data.new_project_name,
-    )
+    try:
+        intent = await create_intent(
+            db,
+            data.user_input,
+            owner_id=user["id"],
+            project_id=data.project_id,
+            new_project_name=data.new_project_name,
+            request_key=idem_key or None,
+        )
+    except IntegrityError:
+        # 并发的两次提交：唯一索引让只有一个请求能插入，另一个回退读它的结果。
+        # LLM 只会被调用一次；返回 parsing 中的原意图也符合"不要重复提交"的语义。
+        await db.rollback()
+        previous = await _previous()
+        if previous is not None:
+            return _to_response(previous)
+        raise HTTPException(status_code=409, detail="提交冲突，请稍后重试")
     return _to_response(intent)
 
 
@@ -86,7 +122,9 @@ async def delete_intent(intent_id: str, request: Request, db: AsyncSession = Dep
             detail=f"意图下存在运行中的任务（{', '.join(running)}），请先取消后再删除",
         )
 
-    # 级联删除关联的任务 & 子任务 & 消息
+    # 级联删除关联的任务 & 子任务 & 消息。
+    # 关键约束：subtasks.task_id → tasks.id 有外键，删除必须自底向上
+    # （先子任务/消息，最后任务），否则触发 ForeignKeyViolation 导致删除永远失败。
     task_ids = [t.id for t in tasks]
     if task_ids:
         await db.execute(delete(SubTask).where(SubTask.task_id.in_(task_ids)))
@@ -95,7 +133,22 @@ async def delete_intent(intent_id: str, request: Request, db: AsyncSession = Dep
                 Message.session_id.in_(task_ids + [intent_id])
             )
         )
-        await db.execute(delete(Task).where(Task.id.in_(task_ids)))
+        # 上面的 running 检查与真正删除之间有竞态窗口：任务可能刚被 worker
+        # 认领为 running。用条件 DELETE 兜底，只删仍非 running 的任务；
+        # 若 rowcount 不足说明状态刚变化，回滚整笔事务（连子任务删除一起回滚）
+        # 并返回 409，避免删掉任务后 worker 继续写入产生孤儿数据。
+        deleted = await db.execute(
+            delete(Task).where(
+                Task.id.in_(task_ids),
+                Task.status != "running",
+            )
+        )
+        if deleted.rowcount != len(task_ids):
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="意图下有任务刚开始运行，请先取消后再删除",
+            )
 
     await db.delete(intent)
     await db.commit()
@@ -106,9 +159,12 @@ def _to_response(intent) -> dict:
     return {
         "id": intent.id,
         "user_input": intent.user_input,
+        # 需求里写了哪些 @技能名（前端用来显示"本次显式调用的技能"）。
+        # 只做语法提取、不查库，列表接口不会因此多出 N 次查询。
+        "skill_triggers": [f"@{t}" for t in extract_trigger_tokens(intent.user_input or "")],
         "parsed": intent.parsed,
         "semantic_context": intent.semantic_context,
         "project_id": intent.project_id,
         "status": intent.status,
-        "created_at": intent.created_at.isoformat(),
+        "created_at": iso_utc(intent.created_at),
     }

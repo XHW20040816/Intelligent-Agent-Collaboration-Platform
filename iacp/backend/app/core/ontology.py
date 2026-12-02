@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
@@ -48,6 +49,21 @@ async def _list_all_concepts(db: AsyncSession) -> list[OntologyConcept]:
     return list(result.scalars().all())
 
 
+def _enrich_concept(
+    concept: OntologyConcept,
+    definition: str,
+    synonyms: list[str] | None,
+    domain: str,
+) -> None:
+    """合并有用字段，不覆盖已有信息。"""
+    if not concept.definition and definition:
+        concept.definition = definition
+    if synonyms:
+        concept.synonyms = list(set(concept.synonyms or []) | set(synonyms))
+    if not concept.domain and domain:
+        concept.domain = domain
+
+
 async def _upsert_concept(
     db: AsyncSession,
     name: str,
@@ -55,26 +71,45 @@ async def _upsert_concept(
     synonyms: list[str] | None = None,
     domain: str = "",
 ) -> OntologyConcept:
+    """并发安全的 upsert。
+
+    "先查后插" 在多 worker 下会撞 name 唯一约束，未捕获的 IntegrityError
+    会让整个事务撕裂（文章已入库但概念没对齐）。改为：先在 savepoint 内尝试
+    插入，唯一键冲突时回滚 savepoint 并重新查询更新，既原子又不污染外层事务。
+    """
+    # 快速路径：已存在则直接更新
     result = await db.execute(
         select(OntologyConcept).where(OntologyConcept.name == name)
     )
     concept = result.scalars().first()
     if concept:
-        if not concept.definition and definition:
-            concept.definition = definition
-        if synonyms:
-            concept.synonyms = list(set(concept.synonyms or []) | set(synonyms))
-        if not concept.domain and domain:
-            concept.domain = domain
-    else:
-        concept = OntologyConcept(
-            name=name,
-            definition=definition,
-            synonyms=synonyms or [],
-            domain=domain,
+        _enrich_concept(concept, definition, synonyms, domain)
+        return concept
+
+    # 不存在 → savepoint 内插入，撞唯一键时回退 savepoint 后取回已存在行
+    try:
+        async with db.begin_nested():
+            concept = OntologyConcept(
+                name=name,
+                definition=definition,
+                synonyms=synonyms or [],
+                domain=domain,
+            )
+            db.add(concept)
+            await db.flush()
+        return concept
+    except IntegrityError:
+        # 并发的另一个 worker 已插入同名概念；savepoint 回滚后重新查询
+        result = await db.execute(
+            select(OntologyConcept).where(OntologyConcept.name == name)
         )
-        db.add(concept)
-    return concept
+        concept = result.scalars().first()
+        if concept is None:
+            # 极端情况仍查不到，向上抛而不是静默返回无效对象
+            raise
+        _enrich_concept(concept, definition, synonyms, domain)
+        await db.flush()
+        return concept
 
 
 async def extract_and_align(db: AsyncSession, article_text: str) -> list[str]:
