@@ -119,6 +119,39 @@ export default function Users() {
     }
   };
 
+  const confirmReset = (user: PlatformUser) => {
+    modal.confirm({
+      title: `${t('users.resetPassword')} ${user.username}?`,
+      content: t('users.resetConfirm'),
+      okText: t('common.ok'),
+      cancelText: t('common.cancel'),
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setPendingId(user.id);
+        try {
+          const result = await userApi.resetPassword(user.id);
+          modal.success({
+            title: t('users.resetDone'),
+            content: (
+              <Space direction="vertical" size={8}>
+                <Typography.Text type="secondary">{t('users.resetTempHint')}</Typography.Text>
+                <Typography.Text code copyable>
+                  {result.temporary_password}
+                </Typography.Text>
+              </Space>
+            ),
+          });
+        } catch (error) {
+          const detailText = (error as { response?: { data?: { detail?: string } } })?.response
+            ?.data?.detail;
+          message.error(detailText || t('users.resetFailed'));
+        } finally {
+          setPendingId(null);
+        }
+      },
+    });
+  };
+
   const confirmDisable = (user: PlatformUser) => {
     modal.confirm({
       title: `${t('users.disable')} ${user.username}?`,
@@ -281,35 +314,47 @@ export default function Users() {
         width={420}
       >
         {detail && (
-          <Descriptions column={1} size="small" bordered>
-            <Descriptions.Item label={t('users.username')}>{detail.username}</Descriptions.Item>
-            <Descriptions.Item label={t('users.nickname')}>
-              <span data-i18n-ignore>{detail.nickname || '-'}</span>
-            </Descriptions.Item>
-            <Descriptions.Item label="Email">{detail.email || '-'}</Descriptions.Item>
-            <Descriptions.Item label={t('users.role')}>
-              {detail.role === 'admin' ? (
-                t('users.admin')
-              ) : (
-                <Select
-                  size="small"
-                  value={detail.role}
-                  loading={pendingId === detail.id}
-                  onChange={(value) => changeRole(detail, value)}
-                  aria-label={`${t('users.role')} ${detail.username}`}
-                  options={assignable.map((name) => ({ value: name, label: roleLabel(name) }))}
-                  style={{ width: 140 }}
-                />
-              )}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('users.status')}>
-              {detail.status === 'active' ? t('users.active') : t('users.disabled')}
-            </Descriptions.Item>
-            <Descriptions.Item label={t('users.createdAt')}>
-              {formatTime(detail.created_at)}
-            </Descriptions.Item>
-            <Descriptions.Item label="ID">{detail.id}</Descriptions.Item>
-          </Descriptions>
+          <>
+            <Descriptions column={1} size="small" bordered>
+              <Descriptions.Item label={t('users.username')}>{detail.username}</Descriptions.Item>
+              <Descriptions.Item label={t('users.nickname')}>
+                <span data-i18n-ignore>{detail.nickname || '-'}</span>
+              </Descriptions.Item>
+              <Descriptions.Item label="Email">{detail.email || '-'}</Descriptions.Item>
+              <Descriptions.Item label={t('users.role')}>
+                {detail.role === 'admin' ? (
+                  t('users.admin')
+                ) : (
+                  <Select
+                    size="small"
+                    value={detail.role}
+                    loading={pendingId === detail.id}
+                    onChange={(value) => changeRole(detail, value)}
+                    aria-label={`${t('users.role')} ${detail.username}`}
+                    options={assignable.map((name) => ({ value: name, label: roleLabel(name) }))}
+                    style={{ width: 140 }}
+                  />
+                )}
+              </Descriptions.Item>
+              <Descriptions.Item label={t('users.status')}>
+                {detail.status === 'active' ? t('users.active') : t('users.disabled')}
+              </Descriptions.Item>
+              <Descriptions.Item label={t('users.createdAt')}>
+                {formatTime(detail.created_at)}
+              </Descriptions.Item>
+              <Descriptions.Item label="ID">{detail.id}</Descriptions.Item>
+            </Descriptions>
+            <Button
+              danger
+              block
+              style={{ marginTop: 16 }}
+              disabled={detail.id === me?.id || pendingId === detail.id}
+              onClick={() => confirmReset(detail)}
+              aria-label={`${t('users.resetPassword')} ${detail.username}`}
+            >
+              {t('users.resetPassword')}
+            </Button>
+          </>
         )}
       </Drawer>
     </Card>

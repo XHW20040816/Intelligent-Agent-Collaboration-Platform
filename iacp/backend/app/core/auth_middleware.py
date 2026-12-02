@@ -1,5 +1,5 @@
 """
-API 认证中间件 — Bearer Token 鉴权（JWT + 旧 API_TOKEN 双模）。
+API 认证中间件 — Bearer JWT 鉴权。
 
 权限矩阵:
     公开（免鉴权）:
@@ -74,24 +74,11 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
         auth_header = request.headers.get("Authorization", "")
 
-        # 2. 有 Bearer Token — 尝试 JWT 解析
+        # 2. 有 Bearer Token — 仅接受 JWT
         if auth_header.startswith("Bearer "):
             token = auth_header[7:].strip()
 
-            # 2a. 匹配旧 API_TOKEN（向后兼容）
-            from app.config import settings as _settings
-            old_token = (_settings.api_token or "").strip()
-            if old_token and token == old_token:
-                # 旧 API_TOKEN 视为服务端超级管理员（而不是匿名），
-                # 否则 require_admin 会把它当成未认证拒绝。
-                request.state.user = {
-                    "id": "api-token",
-                    "role": "admin",
-                    "username": "api_token",
-                }
-                return await call_next(request)
-
-            # 2b. JWT 解析（多密钥环，支持轮换过渡）
+            # 2a. JWT 解析（多密钥环，支持轮换过渡）
             from app.config import settings
             from app.core import jwt_keys
             try:

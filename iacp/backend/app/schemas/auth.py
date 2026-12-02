@@ -1,12 +1,41 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _check_password_strength(value: str) -> str:
+    """统一密码策略：至少 8 位、含字母与数字、UTF-8 不超过 72 字节。
+
+    bcrypt 只使用前 72 字节，超长密码会被静默截断，必须在这里拒绝。
+    """
+    if len(value) < 8:
+        raise ValueError("密码至少 8 位")
+    if len(value.encode("utf-8")) > 72:
+        raise ValueError("密码过长（UTF-8 不得超过 72 字节）")
+    if not any(ch.isalpha() for ch in value) or not any(ch.isdigit() for ch in value):
+        raise ValueError("密码需同时包含字母和数字")
+    return value
 
 
 class RegisterRequest(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
-    password: str = Field(..., min_length=6, max_length=100)
+    password: str = Field(..., min_length=8, max_length=72)
     nickname: str = Field(default="", max_length=100)
     # 可选：任务终态邮件通知的收件地址，注册后可再改
     email: str = Field(default="", max_length=200)
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        return _check_password_strength(value)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=100)
+    new_password: str = Field(..., min_length=8, max_length=72)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        return _check_password_strength(value)
 
 
 class LoginRequest(BaseModel):

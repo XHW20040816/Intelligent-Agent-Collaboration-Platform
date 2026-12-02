@@ -3,7 +3,7 @@ import hashlib
 from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, require_user
-from app.schemas.auth import RegisterRequest, LoginRequest, RefreshRequest
+from app.schemas.auth import RegisterRequest, LoginRequest, RefreshRequest, PasswordChange
 from app.services import auth_service
 from app.core.captcha import create_captcha
 
@@ -119,6 +119,18 @@ async def mfa_disable(
 ):
     """用当前动态码关闭两步验证。"""
     return await auth_service.mfa_disable(db, user["id"], code)
+
+
+@router.post("/change-password")
+async def change_password(
+    data: PasswordChange,
+    user: dict = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """修改本人密码；成功后撤销全部 refresh token，需重新登录。"""
+    return await auth_service.change_password(
+        db, user["id"], data.current_password, data.new_password
+    )
 
 
 @router.post("/refresh")

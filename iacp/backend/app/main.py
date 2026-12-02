@@ -286,16 +286,21 @@ async def lifespan(app: FastAPI):
         # messages 表维护：启动后先跑一次，之后按周期执行
         cleaner = asyncio.create_task(_message_cleanup_loop())
         jwt_rotator = asyncio.create_task(_jwt_rotation_loop())
+        # 自定义角色跨进程同步：订阅到变更广播后重载本进程缓存
+        from app.core.role_sync import role_sync_loop
+
+        role_syncer = asyncio.create_task(role_sync_loop())
     else:
         watchdog = None
         registry = None
         cleaner = None
         jwt_rotator = None
+        role_syncer = None
 
     try:
         yield
     finally:
-        bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator) if t is not None]
+        bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator, role_syncer) if t is not None]
         for bg in bg_tasks:
             bg.cancel()
         if bg_tasks:
@@ -322,6 +327,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(BearerAuthMiddleware)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """补齐基础安全响应头；TLS/HSTS 仍由反向代理负责。"""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+    return response
 
 app.include_router(api_router, prefix="/api/v1")
 

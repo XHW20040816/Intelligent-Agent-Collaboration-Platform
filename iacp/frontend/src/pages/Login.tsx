@@ -193,7 +193,18 @@ export default function Login() {
               label={t('login.password')}
               rules={[
                 { required: true, message: t('login.passwordRequired') },
-                { min: 6, message: t('login.passwordTooShort') },
+                {
+                  min: mode === 'login' ? 6 : 8,
+                  message: mode === 'login' ? t('login.passwordTooShort') : t('login.passwordWeak'),
+                },
+                ...(mode === 'register'
+                  ? [
+                      {
+                        pattern: /^(?=.*[A-Za-z])(?=.*\d).+$/,
+                        message: t('login.passwordWeak'),
+                      },
+                    ]
+                  : []),
               ]}
             >
               <Input.Password
