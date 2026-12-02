@@ -419,12 +419,12 @@ cd iacp/frontend && npm run e2e
 
 | 作业 | 内容 |
 | --- | --- |
-| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` 后跑 `pytest tests` |
-| `frontend` | `npm ci` → `npm run lint` → `npm test` → `npm run build` |
+| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests` |
+| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm test` → `npm run build` |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
 
-以上命令已在本机按同一顺序复跑通过（pytest 394 passed、lint 0 error / 0 warning、组件 21 passed、build 成功、E2E 24 passed）；
-**远端流水线尚未推送触发**，首次 push 后才会在 GitHub 上真实执行。
+本地与远端使用同一套命令。最近一次推送 `main` 后，GitHub Actions 的 backend、frontend、e2e 三个作业全部通过；
+分支保护与必需检查尚未启用。
 
 
 `analysis/output/` 包含按智能体、模块、级别、标签等维度的统计报表（CSV）及图表（PNG）。`backend/logs/` 下的
