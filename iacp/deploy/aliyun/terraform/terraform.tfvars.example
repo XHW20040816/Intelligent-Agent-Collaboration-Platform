@@ -1,0 +1,19 @@
+# 复制为 terraform.tfvars 后按实际填写；该文件含账号相关信息，不入库。
+region      = "cn-beijing"
+zone_id     = "cn-beijing-h"        # aliyun ecs DescribeZones 查可用区
+nas_zone_id = "cn-beijing-h"
+
+instance_type = "ecs.c7.xlarge"     # 4C8G；毕设演示可用 ecs.e-c1m2.xlarge 降本
+ssh_key_name  = "iacp-key"          # 先在控制台导入密钥对
+
+# RDS PostgreSQL 规格：必须与地域实际可售规格一致（terraforom plan 会校验）
+rds_instance_type = "pg.n2.2c.2m"
+rds_storage_gb    = 50
+rds_database      = "iacp"
+rds_account       = "iacp"
+
+# Tair 规格：以控制台/DescribeInstanceClasses 为准
+redis_instance_type = "redis.m-g6.2xlarge"
+
+oss_bucket_name = "iacp-artifacts-<你的账号后缀>"
+nas_storage_gb  = 100

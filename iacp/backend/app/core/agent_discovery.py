@@ -66,21 +66,49 @@ def build_index(agents: list[dict]):
         _id_to_agent = new_mapping
 
 
-def search_agents(query_text: str, top_k: int = 5) -> list[tuple[str, float]]:
+def search_agents(
+    query_text: str,
+    top_k: int = 5,
+    valid_ids: set[str] | None = None,
+) -> list[tuple[str, float]]:
+    """语义检索 Agent。
+
+    valid_ids: 调用方传入的当前有效候选 id 集合。多 worker 下某个 worker 的
+    索引可能陈旧（其它 worker 注册/下线了 Agent），若本机索引与有效候选明显
+    脱节（有效候选大半不在索引里），返回空让调用方降级为类型匹配，避免选出
+    已下线或不存在的 Agent。
+    """
     with _index_lock:
         index = _index
         agent_ids = list(_agent_ids)
     if index is None or not agent_ids:
         return []
 
+    if valid_ids:
+        present = len(valid_ids & set(agent_ids))
+        # 超过一半的有效候选不在本机索引里 → 判定索引陈旧，弃用
+        if present < len(valid_ids) / 2:
+            return []
+
     _, np = _get_faiss()
     model = _get_model()
     query_vec = model.encode([query_text], normalize_embeddings=True).astype(np.float32)
 
-    scores, indices = index.search(query_vec, min(top_k, len(agent_ids)))
+    # 索引是全量 Agent，同类型候选可能只占少数；只搜 top_k 会被其它类型的高分
+    # 挤占，导致有效候选被漏掉。Agent 总量小（几十级），直接全量搜索再过滤。
+    k = len(agent_ids)
+    scores, indices = index.search(query_vec, k)
     results = []
     for i in range(len(indices[0])):
         idx = int(indices[0][i])
-        if 0 <= idx < len(agent_ids):
-            results.append((agent_ids[idx], float(scores[0][i])))
+        if not (0 <= idx < len(agent_ids)):
+            continue
+        agent_id = agent_ids[idx]
+        # 调用方给了有效候选集时，只返回集合内的结果——
+        # 否则跨类型/已下线的 Agent 会混进排序，稀释有效候选的分数
+        if valid_ids and agent_id not in valid_ids:
+            continue
+        results.append((agent_id, float(scores[0][i])))
+        if len(results) >= top_k:
+            break
     return results

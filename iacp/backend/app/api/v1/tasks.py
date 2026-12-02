@@ -8,6 +8,7 @@ from app.schemas.task import TaskCreate
 from app.services.task_service import create_task_from_intent, get_task
 from app.models.task import Task as TaskModel
 from app.models.intent import Intent
+from app.core.time_utils import iso_utc
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 
@@ -67,12 +68,12 @@ def _to_task_response(task) -> dict:
                 "dependencies": st.dependencies or [],
                 "input": st.input_data or {},
                 "output": st.output_data,
-                "started_at": st.started_at.isoformat() if st.started_at else None,
-                "completed_at": st.completed_at.isoformat() if st.completed_at else None,
+                "started_at": iso_utc(st.started_at),
+                "completed_at": iso_utc(st.completed_at),
                 "error_message": st.error_message,
             }
             for st in task.subtasks
         ],
         "status": task.status,
-        "created_at": task.created_at.isoformat(),
+        "created_at": iso_utc(task.created_at),
     }

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { Navigate, Routes, Route, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Layout, Tree, Spin, Typography, Tag, App as AntApp, Select, Button, Space, Card, ConfigProvider } from 'antd';
 import { FolderOutlined, FileOutlined, CodeOutlined, ArrowLeftOutlined } from '@ant-design/icons';
@@ -21,23 +21,26 @@ interface TreeNode {
   children?: TreeNode[];
 }
 
-function toAntTree(nodes: TreeNode[]): DataNode[] {
-  return nodes.map((n) => ({
-    title: n.name,
-    key: n.name,
-    icon: n.type === 'folder' ? <FolderOutlined /> : <FileOutlined />,
-    isLeaf: n.type === 'file',
-    children: n.children ? toAntTree(n.children) : undefined,
-    selectable: n.type === 'file',
-  }));
+function toAntTree(nodes: TreeNode[], prefix = ''): DataNode[] {
+  return nodes.map((n) => {
+    const fullPath = prefix ? `${prefix}/${n.name}` : n.name;
+    return {
+      title: n.name,
+      key: fullPath,
+      icon: n.type === 'folder' ? <FolderOutlined /> : <FileOutlined />,
+      isLeaf: n.type === 'file',
+      children: n.children ? toAntTree(n.children, fullPath) : undefined,
+      selectable: n.type === 'file',
+    };
+  });
 }
 
 function findFullPath(key: string, nodes: TreeNode[], prefix = ''): string {
   for (const n of nodes) {
-    const cur = prefix ? `${prefix}/${n.name}` : n.name;
-    if (n.name === key) return cur;
+    const currentPath = prefix ? `${prefix}/${n.name}` : n.name;
+    if (currentPath === key) return currentPath;
     if (n.children) {
-      const found = findFullPath(key, n.children, cur);
+      const found = findFullPath(key, n.children, currentPath);
       if (found) return found;
     }
   }
@@ -124,10 +127,17 @@ function IdeWorkspace() {
   const [selectedPath, setSelectedPath] = useState('');
   const [fileLoading, setFileLoading] = useState(false);
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
+  const fileRequestRef = useRef(0);
 
   const loadTree = useCallback(async () => {
     if (!projectId) return;
     setLoading(true);
+    fileRequestRef.current += 1;
+    setSelectedFile(null);
+    setSelectedPath('');
+    setFileContent('');
+    setBinaryFile(null);
+    setFileLoading(false);
     try {
       const [projData, treeData] = await Promise.all([
         projectApi.get(projectId),
@@ -151,12 +161,15 @@ function IdeWorkspace() {
     if (keys.length === 0) return;
     const key = String(keys[0]);
     const path = findFullPath(key, rawTree);
-    if (!path) return;
+    if (!path || !projectId) return;
+    const requestId = ++fileRequestRef.current;
     setSelectedFile(key);
     setSelectedPath(path);
+    setBinaryFile(null);
     setFileLoading(true);
     try {
-      const data = await projectApi.readFile(projectId!, path);
+      const data = await projectApi.readFile(projectId, path);
+      if (requestId !== fileRequestRef.current) return;
       if (data.binary) {
         setBinaryFile({ url: data.download_url, size: data.size });
         setFileContent('');
@@ -165,10 +178,12 @@ function IdeWorkspace() {
         setFileContent(data.content ?? '');
       }
     } catch {
+      if (requestId !== fileRequestRef.current) return;
       setBinaryFile(null);
+      setFileContent('');
       message.error('读取文件失败');
     } finally {
-      setFileLoading(false);
+      if (requestId === fileRequestRef.current) setFileLoading(false);
     }
   };
 

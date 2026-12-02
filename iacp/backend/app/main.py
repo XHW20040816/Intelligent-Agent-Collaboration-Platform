@@ -1,18 +1,26 @@
 from contextlib import asynccontextmanager
+import asyncio
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.api.v1.router import api_router
-from app.api.deps import engine, async_session
-from app.config import settings
-from app.core.redis_client import redis_health_check, close_redis
+from app.api.deps import engine, async_session, check_system_health
+from app.config import settings, get_worker_count
+from app.core.redis_client import (
+    close_redis,
+    redis_health_check,
+    refresh_worker_registry,
+    unregister_worker,
+    task_heartbeat_alive,
+)
 from app.core.auth_middleware import BearerAuthMiddleware
 from app.models.task import Task
 from app.services.agent_service import schedule_discovery_index_rebuild
 from app.services.intent_service import fail_stale_parsing_intents
-from sqlalchemy import inspect, select, text
+from app.services.maintenance import run_message_cleanup
+from sqlalchemy import inspect, select, text, func
 from loguru import logger
-import os
+from datetime import datetime, timezone, timedelta
 import traceback
 
 
@@ -21,22 +29,30 @@ REQUIRED_TABLES = {"agents", "projects", "intents", "tasks", "subtasks", "messag
 REQUIRED_COLUMNS = {
     "agents": {"base_url", "api_key_prefix", "last_error", "auth_token_enc"},
     "intents": {"semantic_context", "project_id", "owner_id"},
-    "projects": {"owner_id"},
+    # status/status_detail/verify 是项目状态机依赖的列。早期版本只检查 owner_id，
+    # 库停在旧迁移时启动会"通过"，随后所有项目接口都因缺列 500。
+    "projects": {"owner_id", "status", "status_detail", "verify"},
     "tasks": {"owner_id"},
+    "knowledge_articles": {"owner_id"},
 }
-EXPECTED_MIGRATION = "9b0c1d2e3f4a"
+# 必须与 alembic head 一致。之前写死成上一版的 c3d4...，库明明已经是 d4e5...，
+# 每次启动都报"版本不匹配"的假警告；反过来库真的落后时又只 warning 不拦。
+EXPECTED_MIGRATION = "b2c3d4e5f6a8"
 
 
 async def _check_schema() -> bool:
     """启动时检查迁移是否已执行；建表只由 Alembic 负责，避免两套结构来源。"""
     try:
+        # 列快照要覆盖"要求列"里出现的所有表（含 knowledge_articles 这类
+        # 不在 REQUIRED_TABLES 里的表），否则它们的列检查会永远判定缺失。
+        checked_tables = set(REQUIRED_TABLES) | set(REQUIRED_COLUMNS)
         async with engine.connect() as conn:
             snapshot = await conn.run_sync(
                 lambda sync_conn: {
                     "tables": set(inspect(sync_conn).get_table_names()),
                     "columns": {
                         t: {c["name"] for c in inspect(sync_conn).get_columns(t)}
-                        for t in REQUIRED_TABLES
+                        for t in checked_tables
                         if t in inspect(sync_conn).get_table_names()
                     },
                 }
@@ -70,42 +86,178 @@ async def _check_schema() -> bool:
         return False
 
     if version != EXPECTED_MIGRATION:
-        logger.warning(
-            f"[Startup] 当前迁移版本为 {version or '未记录'}，期望 {EXPECTED_MIGRATION}；"
-            "请确认已执行 alembic upgrade head"
+        # fail fast：结构不匹配时带病启动，比直接退出危险得多——接口会以一种
+        # 看起来像业务错误的方式（500/字段缺失）持续失败，排查成本高得多。
+        logger.error(
+            f"[Startup] 迁移版本不匹配：当前 {version or '未记录'}，"
+            f"期望 {EXPECTED_MIGRATION}。请执行 alembic upgrade head"
         )
+        return False
     return True
 
 
-def _worker_count() -> int:
-    """推断当前部署的 worker 数；无法判断时按单进程处理。"""
-    for key in ("WEB_CONCURRENCY", "UVICORN_WORKERS", "GUNICORN_WORKERS"):
-        raw = os.environ.get(key)
-        if raw:
-            try:
-                return max(1, int(raw))
-            except ValueError:
-                continue
-    return 1
+async def _warn_open_registration() -> None:
+    """空库 + 未配置引导令牌 = 首个注册者自动成为管理员。
+
+    这是本地演示最省事、上线最危险的一种默认：谁先注册谁就拿到 admin
+    （改 Agent 密钥、看全部证据、无限提交任务烧 LLM）。启动时明确说出来，
+    避免部署到公网后才发现。
+    """
+    if (settings.bootstrap_admin_token or "").strip():
+        return
+    try:
+        from app.models.user import User
+
+        async with async_session() as session:
+            total = (
+                await session.execute(select(func.count()).select_from(User))
+            ).scalar() or 0
+    except Exception:
+        return
+    if total == 0:
+        logger.warning(
+            "[Startup] 安全提示：系统还没有任何用户，且 BOOTSTRAP_ADMIN_TOKEN 为空 —— "
+            "第一个调用 /auth/register 的人会直接成为管理员。公网部署前请设置该变量。"
+        )
+
+
+async def recover_orphan_tasks(min_idle_seconds: int = 60) -> int:
+    """把"执行者已死"的 running 任务收敛为 failed。
+
+    判据是执行引擎周期性续期的 Redis 心跳，而不是执行锁是否被持有：
+    - 进程崩溃后锁会残留到 TTL（task_timeout+300s），只看锁会让任务卡一小时；
+    - 多 worker 滚动重启时，正在执行的 worker 仍有心跳，不会被误杀。
+
+    心跳只在 Redis 可用时有效；拿不到结果（None）时跳过，避免误伤。
+    """
+    recovered = 0
+    async with async_session() as session:
+        running = (
+            await session.execute(select(Task).where(Task.status == "running"))
+        ).scalars().all()
+
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        seconds=min_idle_seconds
+    )
+    for task in running:
+        alive = await task_heartbeat_alive(task.id)
+        if alive is not False:
+            continue  # 仍存活，或 Redis 不可用无法判断
+        if task.updated_at and task.updated_at > cutoff:
+            continue  # 刚进入 running，给执行引擎一个心跳周期
+
+        from app.core.execution_engine import _fail_task, _finalize_project
+
+        await _fail_task(task.id, "执行进程异常退出（任务已无执行心跳）")
+        # 进程崩溃没有走正常的任务收尾：这里补一次项目收敛，否则已完成节点的
+        # 产物会一直停在 building（"生成中"），用户永远等不到结果。
+        try:
+            async with async_session() as settle:
+                fresh = (
+                    await settle.execute(select(Task).where(Task.id == task.id))
+                ).scalar_one_or_none()
+                if fresh is not None:
+                    await _finalize_project(settle, fresh, "failed")
+        except Exception as e:
+            logger.warning(f"[Watchdog] 任务 {task.id[:8]} 产物收敛失败: {e}")
+        recovered += 1
+    return recovered
+
+
+async def _worker_registry_loop() -> None:
+    """周期性刷新活跃 worker 数（兜底 uvicorn --workers / gunicorn 未注入环境变量）。"""
+    while True:
+        try:
+            count = await refresh_worker_registry()
+            if count > 1 and get_worker_count() == 1:
+                logger.debug(f"[Startup] 注册表探测到 {count} 个 worker（环境变量未设置）")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.debug(f"[Startup] worker 注册表刷新失败: {e}")
+        await asyncio.sleep(30)
+
+
+async def _orphan_watchdog_loop() -> None:
+    """周期性回收孤儿任务：worker 崩溃后不会再有 wait_for 看门狗收敛状态。"""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            fixed = await recover_orphan_tasks()
+            if fixed:
+                logger.warning(f"[Watchdog] 已回收 {fixed} 个无心跳的 running 任务")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"[Watchdog] 孤儿任务回收失败: {e}")
+
+
+async def _jwt_rotation_loop() -> None:
+    """每天检查一次文件密钥环，active key 到期后自动轮换。"""
+    from app.core import jwt_keys
+
+    while True:
+        await asyncio.sleep(3600)
+        try:
+            rotated = await asyncio.to_thread(jwt_keys.rotate_if_due)
+            if rotated:
+                logger.warning(f"[JWT] 密钥自动轮换：{rotated['old_kid']} -> {rotated['new_kid']}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error(f"[JWT] 自动轮换失败: {exc}")
+
+
+async def _message_cleanup_loop() -> None:
+    """周期性清理 messages 表（协议审计日志会无限增长）。
+
+    多 worker 下由 run_message_cleanup 内部的 Redis 锁保证只有一个进程执行。
+    """
+    while True:
+        try:
+            await run_message_cleanup()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"[Maintenance] messages 清理失败: {e}")
+        await asyncio.sleep(max(60, settings.message_cleanup_interval))
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     schema_ready = await _check_schema()
+    if not schema_ready:
+        raise RuntimeError("数据库结构检查失败，请执行 alembic upgrade head 后重启")
+
+    # 多 worker 部署下，Redis 承担跨进程锁、限流、取消信号和 WebSocket 广播，
+    # 不可用时必须在启动阶段失败，避免静默降级成错误行为。
+    if get_worker_count() > 1:
+        redis_ok, redis_msg = await redis_health_check()
+        if not redis_ok:
+            raise RuntimeError(
+                f"多 worker 部署要求 Redis 可用（{redis_msg}），请先启动 Redis 后重启"
+            )
+        logger.info(f"[Startup] 多 worker 模式（{get_worker_count()} workers），Redis 已就绪")
 
     if schema_ready:
-        # 启动恢复：上次进程退出时仍在 running 的任务不会再有人推进，标记为 failed。
-        # 多 worker 部署下每个 worker 都会执行 lifespan，若直接全量标记会把其它
-        # worker 正在推进的任务误判为失败，因此只在单进程部署时执行。
-        if _worker_count() <= 1:
-            async with async_session() as session:
-                result = await session.execute(select(Task).where(Task.status == "running"))
-                stale_tasks = result.scalars().all()
-                for task in stale_tasks:
-                    task.status = "failed"
-                if stale_tasks:
-                    await session.commit()
-                    logger.warning(f"[Startup] 已将 {len(stale_tasks)} 个残留 running 任务标记为 failed")
+        # 注册当前 worker：仅靠 WEB_CONCURRENCY 无法识别 `uvicorn --workers N`
+        # 之类未注入环境变量的多进程部署，运行期用注册表兜底探测。
+        await refresh_worker_registry()
+
+        # 空库 + 无引导令牌时，首个注册者会成为管理员：启动就说清楚
+        try:
+            await _warn_open_registration()
+        except Exception as e:
+            logger.debug(f"[Startup] 开放注册检查失败: {e}")
+
+        # 启动恢复：上次进程退出时仍在 running 的任务不会再有人推进。
+        # 判据是执行心跳（进程存活才会续期），多 worker 滚动重启不会误伤。
+        try:
+            recovered = await recover_orphan_tasks(min_idle_seconds=30)
+            if recovered:
+                logger.warning(f"[Startup] 已恢复 {recovered} 个孤儿 running 任务为 failed")
+        except Exception as e:
+            logger.error(f"[Startup] 孤儿任务恢复失败: {e}")
 
         # 意图解析在请求内完成，进程中断时可能残留 parsing 状态
         try:
@@ -118,11 +270,48 @@ async def lifespan(app: FastAPI):
         # Agent 语义发现索引在启动时后台重建一次
         schedule_discovery_index_rebuild()
 
-    yield
-    await close_redis()
+        # 自定义角色从数据库加载到进程内权限缓存
+        try:
+            from app.api.v1.roles import load_roles
+            from app.api.deps import async_session
+
+            async with async_session() as session:
+                await load_roles(session)
+        except Exception as e:
+            logger.error(f"[Startup] 加载自定义角色失败: {e}")
+
+        # 运行期看门狗：worker 崩溃后没有 wait_for 收敛任务状态，需要周期回收
+        watchdog = asyncio.create_task(_orphan_watchdog_loop())
+        registry = asyncio.create_task(_worker_registry_loop())
+        # messages 表维护：启动后先跑一次，之后按周期执行
+        cleaner = asyncio.create_task(_message_cleanup_loop())
+        jwt_rotator = asyncio.create_task(_jwt_rotation_loop())
+    else:
+        watchdog = None
+        registry = None
+        cleaner = None
+        jwt_rotator = None
+
+    try:
+        yield
+    finally:
+        bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator) if t is not None]
+        for bg in bg_tasks:
+            bg.cancel()
+        if bg_tasks:
+            await asyncio.gather(*bg_tasks, return_exceptions=True)
+        await unregister_worker()
+        await close_redis()
 
 
-app = FastAPI(title="IACP API", version="1.0.0", lifespan=lifespan)
+# API 文档开关：公网部署设 DOCS_ENABLED=false，/docs、/redoc、/openapi.json
+# 全部下线（404）。nginx 层另有硬屏蔽，这里是应用层双保险。
+_docs_kwargs = (
+    {}
+    if settings.docs_enabled
+    else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+)
+app = FastAPI(title="IACP API", version="1.0.0", lifespan=lifespan, **_docs_kwargs)
 
 _cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 app.add_middleware(
@@ -149,8 +338,5 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.get("/health")
 async def health():
-    redis_ok, redis_msg = await redis_health_check()
-    return {
-        "status": "ok",
-        "redis": redis_msg,
-    }
+    return await check_system_health()
+

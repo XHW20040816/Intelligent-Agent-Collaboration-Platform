@@ -1,0 +1,34 @@
+# 仓库尚未初始化 git 时也先放好，避免以后误把凭据提交上去
+
+# Python / Node 产物
+backend/venv/
+**/__pycache__/
+*.pyc
+frontend/node_modules/
+frontend/dist/
+ide-frontend/node_modules/
+ide-frontend/dist/
+
+# 环境与凭据
+.env
+.env.local
+.env.production
+backend/.jwt_secret
+deploy/aliyun/.env.production
+deploy/nginx/certs/
+
+# Terraform
+deploy/aliyun/terraform/.terraform/
+deploy/aliyun/terraform/*.tfstate*
+deploy/aliyun/terraform/terraform.tfvars
+deploy/aliyun/outputs.json
+
+# 运行时
+backend/uploads/
+backend/chroma_db/
+backend/logs/
+deploy/cpolar/cpolar.stdout.log*
+deploy/cpolar/public_urls.json
+deploy/cpolar/verify_result.json
+redis/*.log
+redis/dump.rdb

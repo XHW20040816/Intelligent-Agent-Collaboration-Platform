@@ -1,10 +1,53 @@
-from fastapi import APIRouter, Depends, Request
+import hashlib
+
+from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.api.deps import get_db
+from app.api.deps import get_db, require_user
 from app.schemas.auth import RegisterRequest, LoginRequest, RefreshRequest
 from app.services import auth_service
+from app.core.captcha import create_captcha
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _client_ip(request: Request) -> str:
+    """取真实客户端 IP，作为注册/登录风控的桶维度。
+
+    部署在 nginx 等反向代理后面时 request.client.host 永远是代理地址，
+    直接用它会把所有用户挤进同一个限流桶——一个人触发注册限流，
+    全站都注册不了。优先取代理注入的 X-Real-IP / X-Forwarded-For
+    （取最后一个跳，即最靠近服务端的一跳，避免伪造最左侧头绕过限流）。
+    """
+    real = (request.headers.get("x-real-ip") or "").strip()
+    if real:
+        return real
+    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+        if hops:
+            return hops[-1]
+    return request.client.host if request.client else "unknown"
+
+
+def _device_id(request: Request) -> str:
+    """设备指纹：优先前端持久化的 X-Device-Id，否则用 UA + IP 的短哈希。
+
+    哈希只用于限流桶，不落库、不作为身份凭据。
+    """
+    raw = (request.headers.get("x-device-id") or "").strip()
+    if raw:
+        return raw[:64]
+    ua = (request.headers.get("user-agent") or "").strip()
+    if not ua:
+        return ""
+    seed = f"{ua}|{_client_ip(request)}"
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()[:32]
+
+
+@router.get("/captcha")
+async def get_captcha():
+    """获取一次性算术验证码（登录失败达阈值后需要）。"""
+    return await create_captcha()
 
 
 @router.post("/register", status_code=201)
@@ -14,21 +57,68 @@ async def register(
     db: AsyncSession = Depends(get_db),
 ):
     """公开注册；系统首个用户成为管理员（可要求引导令牌）。"""
-    client_id = request.client.host if request.client else "unknown"
     return await auth_service.register(
         db,
         data.username,
         data.password,
         data.nickname,
+        email=data.email,
         bootstrap_token=request.headers.get("X-Bootstrap-Token"),
-        client_id=client_id,
+        client_id=_client_ip(request),
     )
 
 
 @router.post("/login")
-async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
-    """管理员登录，返回 access_token + refresh_token。"""
-    return await auth_service.login(db, data.username, data.password)
+async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """登录，返回 access_token + refresh_token；高风险时要求验证码。"""
+    return await auth_service.login(
+        db,
+        data.username,
+        data.password,
+        client_id=_client_ip(request),
+        device_id=_device_id(request),
+        captcha_id=data.captcha_id,
+        captcha_answer=data.captcha_answer,
+        mfa_code=data.mfa_code,
+    )
+
+
+@router.get("/mfa/status")
+async def mfa_status(
+    user: dict = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """当前账户是否已启用 TOTP 两步验证。"""
+    return await auth_service.mfa_status(db, user["id"])
+
+
+@router.post("/mfa/setup")
+async def mfa_setup(
+    user: dict = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """生成 TOTP 密钥与 otpauth URI（验证 enable 后才真正生效）。"""
+    return await auth_service.mfa_setup(db, user["id"])
+
+
+@router.post("/mfa/enable")
+async def mfa_enable(
+    code: str = Body(..., embed=True),
+    user: dict = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """用一次动态码确认启用。"""
+    return await auth_service.mfa_enable(db, user["id"], code)
+
+
+@router.post("/mfa/disable")
+async def mfa_disable(
+    code: str = Body(..., embed=True),
+    user: dict = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """用当前动态码关闭两步验证。"""
+    return await auth_service.mfa_disable(db, user["id"], code)
 
 
 @router.post("/refresh")

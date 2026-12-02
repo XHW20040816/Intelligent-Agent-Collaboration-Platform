@@ -1,0 +1,215 @@
+/* eslint-disable react-refresh/only-export-components */
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { setDomLanguage } from './i18nRuntime';
+
+export type Lang = 'zh' | 'en';
+
+type Dict = Record<string, string>;
+
+/** 目前纳入国际化的范围：导航、登录/注册、用户管理、通用按钮与状态提示。 */
+const ZH: Dict = {
+  'users.notificationEmail': '通知邮箱',
+  'users.notificationSave': '保存邮箱',
+  'users.notificationHint': '任务完成后发送邮件；留空表示关闭邮件通知',
+  'users.notificationSaved': '通知邮箱已更新',
+  'nav.examples': '意图示例',
+  'nav.dashboard': '仪表盘',
+  'nav.agents': '智能体管理',
+  'nav.projects': '项目列表',
+  'nav.ide': '项目IDE',
+  'nav.intents': '意图提交',
+  'nav.intentManage': '意图管理',
+  'nav.tasks': '任务编排',
+  'nav.executions': '执行监控',
+  'nav.knowledge': '知识库',
+  'nav.messages': '消息日志',
+  'nav.skills': '技能配置',
+  'nav.users': '用户管理',
+  'nav.health': '健康检查',
+  'nav.apiDocs': 'API 文档',
+  'header.backendOnline': '后端 在线',
+  'header.backendOffline': '后端 离线',
+  'header.logout': '退出',
+  'header.security': '安全设置',
+  'header.language': '切换到英文',
+  'header.skip': '跳到主要内容',
+  'login.brandSub': '意图驱动的多智能体协同编程平台',
+  'login.brandSlogan1': '以自然语言为舵，令众智能体同舟共济。',
+  'login.tabLogin': '登录',
+  'login.tabRegister': '注册',
+  'login.welcome': '欢迎归来',
+  'login.createAccount': '创建账户',
+  'login.loginHint': '请使用账户登录以继续。',
+  'login.registerHint':
+    '首个注册用户将成为管理员（如后端配置了引导令牌需一并填写），之后注册的均为普通用户。',
+  'login.username': '用户名',
+  'login.nickname': '昵称',
+  'login.bootstrapToken': '管理员引导令牌',
+  'login.bootstrapExtra': '仅当后端配置了 BOOTSTRAP_ADMIN_TOKEN 且你是首个注册用户时需要',
+  'login.password': '密码',
+  'login.submitLogin': '登 录',
+  'login.submitRegister': '创建并登录',
+  'login.optional': '可选',
+  'login.emptyToken': '没有可留空',
+  'login.successLogin': '登录成功',
+  'login.successRegister': '注册成功',
+  'login.failed': '操作失败，请稍后重试',
+  'login.usernameRequired': '请输入用户名',
+  'login.passwordRequired': '请输入密码',
+  'login.usernameTooShort': '至少 3 个字符',
+  'login.passwordTooShort': '至少 6 个字符',
+  'login.email': '通知邮箱',
+  'login.emailHint': '可选；任务完成后发送通知邮件',
+  'login.emailInvalid': '邮箱格式不正确',
+  'users.title': '用户管理',
+  'users.subtitle': '管理员可查看平台注册用户并启用或禁用普通账户；管理员账户不可被禁用。',
+  'users.searchPlaceholder': '按用户名或昵称筛选',
+  'users.refresh': '刷新',
+  'users.username': '用户名',
+  'users.nickname': '昵称',
+  'users.role': '角色',
+  'users.status': '状态',
+  'users.createdAt': '注册时间',
+  'users.actions': '操作',
+  'users.detail': '详情',
+  'users.disable': '禁用',
+  'users.enable': '启用',
+  'users.active': '正常',
+  'users.disabled': '已禁用',
+  'users.admin': '管理员',
+  'users.user': '普通用户',
+  'users.disableConfirm': '禁用后该账户的刷新令牌会立即失效，确认禁用？',
+  'users.updated': '用户状态已更新',
+  'users.loadFailed': '用户列表加载失败',
+  'users.empty': '暂无用户',
+  'users.you': '我',
+  'common.ok': '确定',
+  'common.cancel': '取消',
+};
+
+const EN: Dict = {
+  'users.notificationEmail': 'Notification email',
+  'users.notificationSave': 'Save email',
+  'users.notificationHint':
+    'Mail is sent when a task finishes; leave empty to turn email notifications off',
+  'users.notificationSaved': 'Notification email updated',
+  'nav.examples': 'Examples',
+  'nav.dashboard': 'Dashboard',
+  'nav.agents': 'Agents',
+  'nav.projects': 'Projects',
+  'nav.ide': 'IDE',
+  'nav.intents': 'Submit Intent',
+  'nav.intentManage': 'Intent Records',
+  'nav.tasks': 'Task Graph',
+  'nav.executions': 'Executions',
+  'nav.knowledge': 'Knowledge',
+  'nav.messages': 'Message Log',
+  'nav.skills': 'Skills',
+  'nav.users': 'Users',
+  'nav.health': 'Health',
+  'nav.apiDocs': 'API Docs',
+  'header.backendOnline': 'Backend online',
+  'header.backendOffline': 'Backend offline',
+  'header.logout': 'Sign out',
+  'header.security': 'Security',
+  'header.language': 'Switch to Chinese',
+  'header.skip': 'Skip to main content',
+  'login.brandSub': 'Intent-driven multi-agent collaborative programming platform',
+  'login.brandSlogan1': 'Steered by natural language, agents row the same boat.',
+  'login.tabLogin': 'Sign in',
+  'login.tabRegister': 'Sign up',
+  'login.welcome': 'Welcome back',
+  'login.createAccount': 'Create account',
+  'login.loginHint': 'Sign in with your account to continue.',
+  'login.registerHint':
+    'The first registered user becomes the administrator (a bootstrap token is required if configured); later sign-ups are regular users.',
+  'login.username': 'Username',
+  'login.nickname': 'Nickname',
+  'login.bootstrapToken': 'Bootstrap token',
+  'login.bootstrapExtra':
+    'Only required when BOOTSTRAP_ADMIN_TOKEN is configured and you are the first user',
+  'login.password': 'Password',
+  'login.submitLogin': 'Sign in',
+  'login.submitRegister': 'Create and sign in',
+  'login.optional': 'optional',
+  'login.emptyToken': 'leave empty if none',
+  'login.successLogin': 'Signed in',
+  'login.successRegister': 'Account created',
+  'login.failed': 'Operation failed, please retry later',
+  'login.usernameRequired': 'Please enter a username',
+  'login.passwordRequired': 'Please enter a password',
+  'login.usernameTooShort': 'At least 3 characters',
+  'login.passwordTooShort': 'At least 6 characters',
+  'login.email': 'Notification email',
+  'login.emailHint': 'Optional; used to mail you when a task finishes',
+  'login.emailInvalid': 'Invalid email address',
+  'users.title': 'User management',
+  'users.subtitle':
+    'Administrators can review registered users and enable or disable regular accounts; admin accounts cannot be disabled.',
+  'users.searchPlaceholder': 'Filter by username or nickname',
+  'users.refresh': 'Refresh',
+  'users.username': 'Username',
+  'users.nickname': 'Nickname',
+  'users.role': 'Role',
+  'users.status': 'Status',
+  'users.createdAt': 'Registered at',
+  'users.actions': 'Actions',
+  'users.detail': 'Details',
+  'users.disable': 'Disable',
+  'users.enable': 'Enable',
+  'users.active': 'Active',
+  'users.disabled': 'Disabled',
+  'users.admin': 'Admin',
+  'users.user': 'User',
+  'users.disableConfirm': 'Disabling revokes this account refresh tokens immediately. Continue?',
+  'users.updated': 'User status updated',
+  'users.loadFailed': 'Failed to load users',
+  'users.empty': 'No users yet',
+  'users.you': 'you',
+  'common.ok': 'OK',
+  'common.cancel': 'Cancel',
+};
+
+const DICTS: Record<Lang, Dict> = { zh: ZH, en: EN };
+const STORAGE_KEY = 'iacp_lang';
+
+interface I18nValue {
+  lang: Lang;
+  setLang: (lang: Lang) => void;
+  toggle: () => void;
+  t: (key: string, fallback?: string) => string;
+}
+
+const I18nContext = createContext<I18nValue | null>(null);
+
+export function I18nProvider({ children }: { children: ReactNode }) {
+  const [lang, setLangState] = useState<Lang>(() => {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    return stored === 'en' ? 'en' : 'zh';
+  });
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, lang);
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    // 全站界面文案：中文时恢复原文，英文时对渲染结果做一次翻译并持续跟随 DOM 更新
+    setDomLanguage(lang);
+  }, [lang]);
+
+  const value = useMemo<I18nValue>(
+    () => ({
+      lang,
+      setLang: setLangState,
+      toggle: () => setLangState((prev) => (prev === 'zh' ? 'en' : 'zh')),
+      t: (key, fallback) => DICTS[lang][key] ?? DICTS.zh[key] ?? fallback ?? key,
+    }),
+    [lang],
+  );
+
+  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
+}
+
+export function useI18n(): I18nValue {
+  const ctx = useContext(I18nContext);
+  if (!ctx) throw new Error('useI18n 必须在 I18nProvider 内使用');
+  return ctx;
+}

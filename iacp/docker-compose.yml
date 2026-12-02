@@ -1,15 +1,117 @@
-version: "3.8"
+# 本地依赖 + 生产编排。
+#
+# 凭据默认值与 backend/.env 的 DATABASE_URL 对齐：
+#   postgresql+asyncpg://postgres:postgres@localhost:5432/iacp
+# 之前这里写的是 iacp/iacp_dev，而 .env 用 postgres/postgres，
+# 用 compose 起库后 `alembic upgrade head` 会直接认证失败——换台机器演示就起不来。
+#
+# 拓扑：
+#   web(nginx) ── /api、/api/v1/ws ──▶ backend(uvicorn × WEB_CONCURRENCY)
+#        └── 静态托管 frontend dist/
+#   backend ──▶ postgres / redis（仅内部网络，PG/Redis 不再暴露宿主端口）
+#
+# 端口策略：
+#   - 开发机需要直连数据库时，放开 postgres/redis 的 127.0.0.1 绑定（保留在下方注释）
+#   - 公网部署时保持注释，任何绕过 nginx 的直连都被切断
+#
+# TLS：证书放 deploy/nginx/certs/，按 deploy/nginx/default.conf 末尾模板启用。
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: iacp
-      POSTGRES_PASSWORD: iacp_dev
-      POSTGRES_DB: iacp
-    ports: ["5432:5432"]
-    volumes: [pgdata:/var/lib/postgresql/data]
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-iacp}
+    # 本地开发默认放开回环绑定（仅 127.0.0.1，不暴露局域网）；
+    # 公网部署时注释掉，让 PG/Redis 完全退到 compose 内部网络
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-iacp}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    # 持久化 + 内存上限，避免长期运行吃满内存
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    # 本地开发默认放开回环绑定；公网部署时注释掉
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: iacp-backend
+    environment:
+      # 容器内用服务名连库（覆盖 .env 里的 localhost）
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-iacp}
+      REDIS_URL: redis://redis:6379/0
+      # worker 数 × (8+12) 要 < PG max_connections（默认 100）
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      # 公网部署建议 false：nginx 已硬屏蔽 /docs，这里是应用层双保险。
+      # 本地调试可设 DOCS_ENABLED=true。
+      DOCS_ENABLED: ${DOCS_ENABLED:-false}
+      # 以下安全凭据从部署机环境变量/.env 透传，空值走应用内默认逻辑
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      BOOTSTRAP_ADMIN_TOKEN: ${BOOTSTRAP_ADMIN_TOKEN:-}
+      AGENT_TOKEN: ${AGENT_TOKEN:-}
+      AGENT_TASK_TOKEN: ${AGENT_TASK_TOKEN:-}
+      # 沙箱容器隔离（auto/on 时生效）。需要宿主 Docker daemon：
+      # 取消下面两行注释，并确保 SANDBOX_DOCKER_* 变量按需透传
+      # SANDBOX_DOCKER_ISOLATION: ${SANDBOX_DOCKER_ISOLATION:-auto}
+      # volumes:
+      #   - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - uploads:/app/uploads        # 生成的项目代码
+      - chroma:/app/chroma_db       # 向量库持久化
+      - backend_logs:/app/logs
+    # entrypoint 先 alembic upgrade head 再启动多 worker
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: iacp-web
+    ports:
+      - "${WEB_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      # TLS 启用时取消注释：
+      # - ./deploy/nginx/certs:/etc/nginx/certs:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pgdata:
+  redisdata:
+  uploads:
+  chroma:
+  backend_logs:

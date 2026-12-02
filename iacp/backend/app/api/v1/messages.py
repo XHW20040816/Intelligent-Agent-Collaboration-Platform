@@ -4,6 +4,7 @@ from sqlalchemy import select
 from app.api.deps import get_db
 from app.models.message import Message
 from app.core.sanitize import redact_sensitive
+from app.core.time_utils import iso_utc
 
 router = APIRouter(prefix="/messages", tags=["messages"])
 
@@ -33,7 +34,7 @@ async def list_messages(
             "performative": m.performative,
             "content": redact_sensitive(m.content),
             "in_reply_to": m.in_reply_to,
-            "timestamp": m.timestamp.isoformat() if m.timestamp else None,
+            "timestamp": iso_utc(m.timestamp),
         }
         for m in messages
     ]

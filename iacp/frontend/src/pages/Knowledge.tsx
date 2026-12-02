@@ -1,5 +1,24 @@
 import { useEffect, useState } from 'react';
-import { Card, Statistic, Row, Col, Typography, List, Tag, Input, Button, Space, Spin, Empty, App, Popconfirm, Tabs, Modal, Form, Divider } from 'antd';
+import {
+  Card,
+  Statistic,
+  Row,
+  Col,
+  Typography,
+  List,
+  Tag,
+  Input,
+  Button,
+  Space,
+  Spin,
+  Empty,
+  App,
+  Popconfirm,
+  Tabs,
+  Modal,
+  Form,
+  Divider,
+} from 'antd';
 import {
   Amphora as DatabaseOutlined,
   SearchLoupe as SearchOutlined,
@@ -29,7 +48,11 @@ interface SearchResult {
 }
 
 export default function Knowledge() {
-  const [stats, setStats] = useState({ total_documents: 0, collection_name: 'iacp_knowledge', persist_dir: '' });
+  const [stats, setStats] = useState({
+    total_documents: 0,
+    collection_name: 'iacp_knowledge',
+    persist_dir: '',
+  });
   const [loading, setLoading] = useState(true);
 
   // RAG 证据层
@@ -111,7 +134,14 @@ export default function Knowledge() {
     }
   };
 
-  useEffect(() => { fetchStats(); fetchDocuments(); fetchArticles(); fetchOntology(); }, []);
+  // 首次加载四个分区，函数在组件内定义但只执行一次
+  useEffect(() => {
+    fetchStats();
+    fetchDocuments();
+    fetchArticles();
+    fetchOntology();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleSearch = async () => {
     if (!query.trim()) return;
@@ -167,7 +197,10 @@ export default function Knowledge() {
     try {
       const values = await conceptForm.validateFields();
       const synonyms = values.synonyms
-        ? values.synonyms.split(/[,，]/).map((s: string) => s.trim()).filter(Boolean)
+        ? values.synonyms
+            .split(/[,，]/)
+            .map((s: string) => s.trim())
+            .filter(Boolean)
         : [];
       await knowledgeApi.ontologyCreate({ ...values, synonyms });
       message.success('概念已添加');
@@ -194,14 +227,21 @@ export default function Knowledge() {
   };
 
   const renderDocument = (doc: KnowledgeDoc | SearchResult) => {
-    const lines = (doc.document || '').split('\n').filter(Boolean);
     const agentType = doc.metadata?.agent_type || '';
     const description = doc.metadata?.description || '';
 
     return (
       <div>
         {(agentType || description) && (
-          <div style={{ marginBottom: 4, display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+          <div
+            style={{
+              marginBottom: 4,
+              display: 'flex',
+              gap: 6,
+              flexWrap: 'wrap',
+              alignItems: 'center',
+            }}
+          >
             {agentType && <Tag color="purple">{agentType}</Tag>}
             {description && (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -210,17 +250,20 @@ export default function Knowledge() {
             )}
           </div>
         )}
-        <pre style={{
-          background: '#f3eee2',
-          padding: '8px 12px',
-          borderRadius: 6,
-          fontSize: 12,
-          maxHeight: 200,
-          overflow: 'auto',
-          whiteSpace: 'pre-wrap',
-          margin: 0,
-          border: '1px solid #e0d8c5',
-        }}>
+        <pre
+          tabIndex={0}
+          style={{
+            background: '#f3eee2',
+            padding: '8px 12px',
+            borderRadius: 6,
+            fontSize: 12,
+            maxHeight: 200,
+            overflow: 'auto',
+            whiteSpace: 'pre-wrap',
+            margin: 0,
+            border: '1px solid #e0d8c5',
+          }}
+        >
           {doc.document}
         </pre>
         {doc.metadata?.indexed_at && (
@@ -239,10 +282,26 @@ export default function Knowledge() {
       <Card
         extra={
           <Space>
-            <Button icon={<ReloadOutlined />} onClick={() => { fetchStats(); fetchDocuments(); }} size="small">刷新</Button>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => {
+                fetchStats();
+                fetchDocuments();
+              }}
+              size="small"
+            >
+              刷新
+            </Button>
             {isAdmin && (
-              <Popconfirm title="确定要清空整个证据库吗？" onConfirm={handleClear} okText="确认" cancelText="取消">
-                <Button icon={<ClearOutlined />} size="small" danger>清空</Button>
+              <Popconfirm
+                title="确定要清空整个证据库吗？"
+                onConfirm={handleClear}
+                okText="确认"
+                cancelText="取消"
+              >
+                <Button icon={<ClearOutlined />} size="small" danger>
+                  清空
+                </Button>
               </Popconfirm>
             )}
           </Space>
@@ -254,6 +313,7 @@ export default function Knowledge() {
           <Empty description="证据库暂无文档，执行任务后产物会自动写入" />
         ) : (
           <List
+            data-i18n-ignore
             dataSource={docs}
             renderItem={(item) => (
               <List.Item>
@@ -263,7 +323,9 @@ export default function Knowledge() {
                       <Tag color="geekblue" style={{ fontFamily: 'monospace', fontSize: 11 }}>
                         {item.id.slice(0, 12)}...
                       </Tag>
-                      {item.metadata?.agent_type && <Tag color="purple">{item.metadata.agent_type}</Tag>}
+                      {item.metadata?.agent_type && (
+                        <Tag color="purple">{item.metadata.agent_type}</Tag>
+                      )}
                       {item.metadata?.task_id && (
                         <Tag color="default">任务: {item.metadata.task_id.slice(0, 8)}...</Tag>
                       )}
@@ -296,17 +358,27 @@ export default function Knowledge() {
             onChange={(e) => setQuery(e.target.value)}
             onPressEnter={handleSearch}
           />
-          <Button type="primary" icon={<SearchOutlined />} onClick={handleSearch} loading={searching}>
+          <Button
+            type="primary"
+            icon={<SearchOutlined />}
+            onClick={handleSearch}
+            loading={searching}
+          >
             检索
           </Button>
         </Space.Compact>
 
         {searching && <Spin style={{ display: 'block', margin: '20px auto' }} />}
-        {!searching && results.length === 0 && query && <Empty description="未找到相关证据，请尝试不同查询词" />}
-        {!searching && results.length === 0 && !query && <Empty description="输入查询词后开始语义检索" />}
+        {!searching && results.length === 0 && query && (
+          <Empty description="未找到相关证据，请尝试不同查询词" />
+        )}
+        {!searching && results.length === 0 && !query && (
+          <Empty description="输入查询词后开始语义检索" />
+        )}
 
         {results.length > 0 && (
           <List
+            data-i18n-ignore
             dataSource={results}
             renderItem={(item) => (
               <List.Item>
@@ -314,7 +386,9 @@ export default function Knowledge() {
                   title={
                     <Space>
                       <Tag color="blue">相似度: {(item.score * 100).toFixed(0)}%</Tag>
-                      {item.metadata?.agent_type && <Tag color="purple">{item.metadata.agent_type}</Tag>}
+                      {item.metadata?.agent_type && (
+                        <Tag color="purple">{item.metadata.agent_type}</Tag>
+                      )}
                     </Space>
                   }
                   description={renderDocument(item)}
@@ -334,7 +408,12 @@ export default function Knowledge() {
       <Card
         extra={
           isAdmin && (
-            <Button type="primary" icon={<BookOutlined />} loading={organizing} onClick={handleOrganize}>
+            <Button
+              type="primary"
+              icon={<BookOutlined />}
+              loading={organizing}
+              onClick={handleOrganize}
+            >
               整理知识
             </Button>
           )
@@ -346,15 +425,31 @@ export default function Knowledge() {
           <Empty description="暂无整理后的知识条目，点击「整理知识」从证据中提炼" />
         ) : (
           <List
+            data-i18n-ignore
             dataSource={articles}
             renderItem={(item) => (
               <List.Item
                 actions={[
-                  <Button key="view" type="link" size="small" onClick={() => setArticleDetail(item)}>查看</Button>,
+                  <Button
+                    key="view"
+                    type="link"
+                    size="small"
+                    onClick={() => setArticleDetail(item)}
+                  >
+                    查看
+                  </Button>,
                   ...(isAdmin
                     ? [
-                        <Popconfirm key="del" title="确定删除该知识条目？" onConfirm={() => handleArticleDelete(item.id)} okText="确认" cancelText="取消">
-                          <Button type="link" size="small" danger icon={<DeleteOutlined />}>删除</Button>
+                        <Popconfirm
+                          key="del"
+                          title="确定删除该知识条目？"
+                          onConfirm={() => handleArticleDelete(item.id)}
+                          okText="确认"
+                          cancelText="取消"
+                        >
+                          <Button type="link" size="small" danger icon={<DeleteOutlined />}>
+                            删除
+                          </Button>
                         </Popconfirm>,
                       ]
                     : []),
@@ -365,14 +460,19 @@ export default function Knowledge() {
                     <Space size={4} wrap>
                       <Typography.Text strong>{item.title}</Typography.Text>
                       {item.domain && <Tag color="green">{item.domain}</Tag>}
-                      {item.tags?.map((t) => <Tag key={t} color="blue">{t}</Tag>)}
+                      {item.tags?.map((t) => (
+                        <Tag key={t} color="blue">
+                          {t}
+                        </Tag>
+                      ))}
                     </Space>
                   }
                   description={
                     <Space direction="vertical" size={2}>
                       <Typography.Text type="secondary">{item.summary}</Typography.Text>
                       <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                        来源证据 {item.source_count} 条 · {dayjs(item.created_at).format('YYYY-MM-DD HH:mm')}
+                        来源证据 {item.source_count} 条 ·{' '}
+                        {dayjs(item.created_at).format('YYYY-MM-DD HH:mm')}
                       </Typography.Text>
                     </Space>
                   }
@@ -392,7 +492,11 @@ export default function Knowledge() {
       <Card
         extra={
           isAdmin && (
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setConceptModalOpen(true)}>
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => setConceptModalOpen(true)}
+            >
               添加概念
             </Button>
           )
@@ -404,6 +508,7 @@ export default function Knowledge() {
           <Empty description="暂无业务概念，点击「添加概念」或先整理知识自动抽取" />
         ) : (
           <List
+            data-i18n-ignore
             dataSource={concepts}
             renderItem={(item) => (
               <List.Item>
@@ -413,15 +518,21 @@ export default function Knowledge() {
                       <ApartmentOutlined />
                       <Typography.Text strong>{item.name}</Typography.Text>
                       {item.domain && <Tag color="green">{item.domain}</Tag>}
-                      {item.parent_id && <Tag color="default">父概念: {item.parent_id.slice(0, 8)}...</Tag>}
+                      {item.parent_id && (
+                        <Tag color="default">父概念: {item.parent_id.slice(0, 8)}...</Tag>
+                      )}
                     </Space>
                   }
                   description={
                     <Space direction="vertical" size={2}>
-                      {item.definition && <Typography.Text type="secondary">{item.definition}</Typography.Text>}
+                      {item.definition && (
+                        <Typography.Text type="secondary">{item.definition}</Typography.Text>
+                      )}
                       {item.synonyms?.length > 0 && (
                         <Space size={4} wrap>
-                          {item.synonyms.map((s) => <Tag key={s}>{s}</Tag>)}
+                          {item.synonyms.map((s) => (
+                            <Tag key={s}>{s}</Tag>
+                          ))}
                         </Space>
                       )}
                     </Space>
@@ -447,7 +558,12 @@ export default function Knowledge() {
             onChange={(e) => setTriQuery(e.target.value)}
             onPressEnter={handleTriQuery}
           />
-          <Button type="primary" icon={<PartitionOutlined />} onClick={handleTriQuery} loading={triLoading}>
+          <Button
+            type="primary"
+            icon={<PartitionOutlined />}
+            onClick={handleTriQuery}
+            loading={triLoading}
+          >
             查询
           </Button>
         </Space.Compact>
@@ -457,22 +573,31 @@ export default function Knowledge() {
         {!triLoading && triResult && (
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <div>
-              <Typography.Title level={5}><ApartmentOutlined /> 业务概念 (Ontology)</Typography.Title>
+              <Typography.Title level={5}>
+                <ApartmentOutlined /> 业务概念 (Ontology)
+              </Typography.Title>
               {triResult.concepts.length === 0 ? (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无对齐概念" />
               ) : (
                 <Space size={4} wrap>
-                  {triResult.concepts.map((c) => <Tag key={c.id} color="geekblue">{c.name}</Tag>)}
+                  {triResult.concepts.map((c) => (
+                    <Tag key={c.id} color="geekblue">
+                      {c.name}
+                    </Tag>
+                  ))}
                 </Space>
               )}
             </div>
             <Divider style={{ margin: 0 }} />
             <div>
-              <Typography.Title level={5}><BookOutlined /> 整理知识 (LLMWiki)</Typography.Title>
+              <Typography.Title level={5}>
+                <BookOutlined /> 整理知识 (LLMWiki)
+              </Typography.Title>
               {triResult.articles.length === 0 ? (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无匹配知识条目" />
               ) : (
                 <List
+                  data-i18n-ignore
                   dataSource={triResult.articles}
                   renderItem={(a) => (
                     <List.Item>
@@ -484,11 +609,14 @@ export default function Knowledge() {
             </div>
             <Divider style={{ margin: 0 }} />
             <div>
-              <Typography.Title level={5}><DatabaseOutlined /> 原始依据 (RAG)</Typography.Title>
+              <Typography.Title level={5}>
+                <DatabaseOutlined /> 原始依据 (RAG)
+              </Typography.Title>
               {triResult.evidence.length === 0 ? (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="无匹配证据" />
               ) : (
                 <List
+                  data-i18n-ignore
                   dataSource={triResult.evidence}
                   renderItem={(e) => (
                     <List.Item>
@@ -496,7 +624,9 @@ export default function Knowledge() {
                         title={
                           <Space>
                             <Tag color="blue">相似度: {(e.score * 100).toFixed(0)}%</Tag>
-                            {e.metadata?.agent_type && <Tag color="purple">{e.metadata.agent_type}</Tag>}
+                            {e.metadata?.agent_type && (
+                              <Tag color="purple">{e.metadata.agent_type}</Tag>
+                            )}
                           </Space>
                         }
                         description={renderDocument(e)}
@@ -509,9 +639,7 @@ export default function Knowledge() {
           </Space>
         )}
 
-        {!triLoading && !triResult && (
-          <Empty description="输入查询词后开始三层统一查询" />
-        )}
+        {!triLoading && !triResult && <Empty description="输入查询词后开始三层统一查询" />}
       </Card>
     ),
   };
@@ -552,31 +680,49 @@ export default function Knowledge() {
         </Col>
         <Col xs={24} sm={8}>
           <Card>
-            <Statistic title="知识条目 (LLMWiki)" value={articlesTotal} prefix={<BookOutlined />} valueStyle={{ color: '#7d8f69' }} />
+            <Statistic
+              title="知识条目 (LLMWiki)"
+              value={articlesTotal}
+              prefix={<BookOutlined />}
+              valueStyle={{ color: '#7d8f69' }}
+            />
           </Card>
         </Col>
         <Col xs={24} sm={8}>
           <Card>
-            <Statistic title="业务概念 (Ontology)" value={concepts.length} prefix={<ApartmentOutlined />} valueStyle={{ color: '#8c7a5b' }} />
+            <Statistic
+              title="业务概念 (Ontology)"
+              value={concepts.length}
+              prefix={<ApartmentOutlined />}
+              valueStyle={{ color: '#8c7a5b' }}
+            />
           </Card>
         </Col>
       </Row>
 
       <Tabs defaultActiveKey="rag" items={tabItems} style={{ marginTop: 16 }} />
 
-      <Card title="知识库三层架构说明" size="small" style={{ marginTop: 16 }} extra={<FileTextOutlined />}>
+      <Card
+        title="知识库三层架构说明"
+        size="small"
+        style={{ marginTop: 16 }}
+        data-i18n-ignore
+        extra={<FileTextOutlined />}
+      >
+        <Typography.Paragraph>IACP 知识库采用三层架构，各司其职：</Typography.Paragraph>
         <Typography.Paragraph>
-          IACP 知识库采用三层架构，各司其职：
-        </Typography.Paragraph>
-        <Typography.Paragraph>
-          <Tag color="blue">RAG · 找依据</Tag>基于 <Tag color="purple">ChromaDB</Tag> + <Tag color="purple">sentence-transformers</Tag>，
+          <Tag color="blue">RAG · 找依据</Tag>基于 <Tag color="purple">ChromaDB</Tag> +{' '}
+          <Tag color="purple">sentence-transformers</Tag>，
           索引子任务执行产物为向量证据，提供语义检索，为上层整理与对齐提供原始依据。
         </Typography.Paragraph>
         <Typography.Paragraph>
-          <Tag color="green">LLMWiki · 整理知识</Tag>用 LLM 把零散证据去重、合并、结构化，沉淀为可复用的知识条目（存入 <code>knowledge_articles</code>）。
+          <Tag color="green">LLMWiki · 整理知识</Tag>用 LLM
+          把零散证据去重、合并、结构化，沉淀为可复用的知识条目（存入 <code>knowledge_articles</code>
+          ）。
         </Typography.Paragraph>
         <Typography.Paragraph>
-          <Tag color="orange">Ontology · 对齐业务</Tag>抽取并维护业务概念、术语与层级关系（存入 <code>ontology_concepts</code>），把知识对齐到业务语义。
+          <Tag color="orange">Ontology · 对齐业务</Tag>抽取并维护业务概念、术语与层级关系（存入{' '}
+          <code>ontology_concepts</code>），把知识对齐到业务语义。
         </Typography.Paragraph>
         <Typography.Paragraph type="secondary">
           数据持久化路径：{stats.persist_dir || 'backend/chroma_db/'}
@@ -595,14 +741,33 @@ export default function Knowledge() {
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Space size={4} wrap>
               {articleDetail.domain && <Tag color="green">{articleDetail.domain}</Tag>}
-              {articleDetail.tags?.map((t) => <Tag key={t} color="blue">{t}</Tag>)}
+              {articleDetail.tags?.map((t) => (
+                <Tag key={t} color="blue">
+                  {t}
+                </Tag>
+              ))}
             </Space>
-            {articleDetail.summary && <Typography.Text type="secondary">{articleDetail.summary}</Typography.Text>}
-            <pre style={{ background: '#f3eee2', padding: 12, borderRadius: 6, fontSize: 12, whiteSpace: 'pre-wrap', maxHeight: 400, overflow: 'auto', border: '1px solid #e0d8c5' }}>
+            {articleDetail.summary && (
+              <Typography.Text type="secondary">{articleDetail.summary}</Typography.Text>
+            )}
+            <pre
+              tabIndex={0}
+              style={{
+                background: '#f3eee2',
+                padding: 12,
+                borderRadius: 6,
+                fontSize: 12,
+                whiteSpace: 'pre-wrap',
+                maxHeight: 400,
+                overflow: 'auto',
+                border: '1px solid #e0d8c5',
+              }}
+            >
               {articleDetail.content}
             </pre>
             <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-              来源证据 {articleDetail.source_count} 条 · 创建于 {dayjs(articleDetail.created_at).format('YYYY-MM-DD HH:mm:ss')}
+              来源证据 {articleDetail.source_count} 条 · 创建于{' '}
+              {dayjs(articleDetail.created_at).format('YYYY-MM-DD HH:mm:ss')}
             </Typography.Text>
           </Space>
         )}
@@ -618,7 +783,11 @@ export default function Knowledge() {
         cancelText="取消"
       >
         <Form form={conceptForm} layout="vertical">
-          <Form.Item name="name" label="概念名称" rules={[{ required: true, message: '请输入概念名称' }]}>
+          <Form.Item
+            name="name"
+            label="概念名称"
+            rules={[{ required: true, message: '请输入概念名称' }]}
+          >
             <Input placeholder="如：JWT 认证" />
           </Form.Item>
           <Form.Item name="definition" label="定义">

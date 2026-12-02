@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 /* ═══════════════════════════════════════════════════════════════
    IACP 图标库 · 现代极简 × 古希腊美学
    纤细线条（1.3px）、几何规整、currentcolor 继承主题色
@@ -37,10 +38,30 @@ export const OliveBranch = (p: GIconProps) => (
     <path d="M12 22c1.2-6 2.4-12 4.8-18.4" />
     <path d="M10.2 17c-2.6.4-4.8-.7-5.6-3 2.6-.4 4.8.7 5.6 3Z" fill="currentColor" stroke="none" />
     <path d="M13.8 17c2.6.4 4.8-.7 5.6-3-2.6-.4-4.8.7-5.6 3Z" fill="currentColor" stroke="none" />
-    <path d="M9.6 11.6c-2.4.2-4.3-1-4.8-3.2 2.4-.2 4.3 1 4.8 3.2Z" fill="currentColor" stroke="none" opacity="0.85" />
-    <path d="M14.4 11.6c2.4.2 4.3-1 4.8-3.2-2.4-.2-4.3 1-4.8 3.2Z" fill="currentColor" stroke="none" opacity="0.85" />
-    <path d="M8.6 6.8C6.6 6.8 5 5.4 4.9 3.4c2-.1 3.6 1.2 3.7 3.4Z" fill="currentColor" stroke="none" opacity="0.7" />
-    <path d="M15.4 6.8c2 0 3.6-1.4 3.7-3.4-2-.1-3.6 1.2-3.7 3.4Z" fill="currentColor" stroke="none" opacity="0.7" />
+    <path
+      d="M9.6 11.6c-2.4.2-4.3-1-4.8-3.2 2.4-.2 4.3 1 4.8 3.2Z"
+      fill="currentColor"
+      stroke="none"
+      opacity="0.85"
+    />
+    <path
+      d="M14.4 11.6c2.4.2 4.3-1 4.8-3.2-2.4-.2-4.3 1-4.8 3.2Z"
+      fill="currentColor"
+      stroke="none"
+      opacity="0.85"
+    />
+    <path
+      d="M8.6 6.8C6.6 6.8 5 5.4 4.9 3.4c2-.1 3.6 1.2 3.7 3.4Z"
+      fill="currentColor"
+      stroke="none"
+      opacity="0.7"
+    />
+    <path
+      d="M15.4 6.8c2 0 3.6-1.4 3.7-3.4-2-.1-3.6 1.2-3.7 3.4Z"
+      fill="currentColor"
+      stroke="none"
+      opacity="0.7"
+    />
   </Svg>
 );
 

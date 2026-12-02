@@ -96,6 +96,29 @@ def main():
         print("[FATAL] 没有可启动的 Agent，请检查 agents.json 配置")
         sys.exit(1)
 
+    # ── 启动前模型配置预检 ────────────────────────────────────────
+    # provider 为空且进程环境也没有 LLM_PROVIDER 的 Agent，注册后一调用
+    # /task 就会 RuntimeError，整条链路没有模型。全部缺失时直接拒绝启动，
+    # 并给出修复步骤，而不是等运行时才报错。
+    env_provider = (os.environ.get("LLM_PROVIDER") or "").strip()
+    unconfigured = [
+        a["name"]
+        for a in agents
+        if not (a.get("provider") or env_provider)
+    ]
+    if unconfigured:
+        if len(unconfigured) == len(agents):
+            print("[FATAL] 所有 Agent 均未配置模型，整条链路无法调用 LLM，拒绝启动。")
+            print("  修复方式（二选一）：")
+            print("    1. 在 agents.json 中给每个 Agent 填 provider（如 deepseek/anthropic），")
+            print("       并在 backend/.env 加对应 <PROVIDER>_API_KEY 与 <PROVIDER>_MODEL")
+            print("    2. 或设置进程环境变量 LLM_PROVIDER 及对应模型配置后重新运行")
+            sys.exit(1)
+        print(
+            f"[ERROR] 以下 Agent 未配置模型，启动后调用 /task 会失败: "
+            f"{', '.join(unconfigured)}"
+        )
+
     print(f"=== IACP Agent Launcher ===")
     print(f"  平台地址: {PLATFORM_URL}")
     print(f"  配置来源: {AGENTS_CONFIG_FILE}\n")
@@ -119,6 +142,14 @@ def main():
         if agent_token:
             env["AGENT_API_TOKEN"] = agent_token
 
+        # 单独配置任务令牌时，后端向 Agent /task 发送该令牌。
+        # 必须显式注入，否则 Agent 只接受 AGENT_API_TOKEN 而返回 401。
+        agent_task_token = os.environ.get("AGENT_TASK_TOKEN") or _read_env_value(
+            BACKEND_ENV_FILE, "AGENT_TASK_TOKEN"
+        )
+        if agent_task_token:
+            env["AGENT_TASK_TOKEN"] = agent_task_token
+
         # 按 agents.json 的 provider 从 backend/.env 注入模型配置，
         # 避免 Agent /task 因缺少 LLM_PROVIDER 直接报错后再触发自愈重试
         provider = agent.get("provider") or os.environ.get("LLM_PROVIDER", "")
@@ -132,8 +163,13 @@ def main():
             else:
                 print(
                     f"[WARN] {name}: backend/.env 缺少 {prefix}_API_KEY / {prefix}_MODEL，"
-                    f"Agent 执行将依赖其本地 .env 中的 LLM_PROVIDER 配置"
+                    f"请通过进程环境变量补齐模型配置；启动器不会读取 Agent 本地 .env"
                 )
+        else:
+            print(
+                f"[WARN] {name}: 未配置 provider，请通过进程环境变量设置 "
+                f"LLM_PROVIDER 及对应模型配置；启动器不会读取 Agent 本地 .env"
+            )
 
         # 交给子进程直接继承控制台输出，避免 PIPE 缓冲区写满导致子进程阻塞
         proc = subprocess.Popen(
@@ -155,15 +191,47 @@ def main():
         print(f"  {agent['name']:24s} -> {base}  ({agent['type']})")
     print("\n按 Ctrl+C 停止所有 Agent...\n")
 
-    try:
+    def stop_all():
+        """可靠地停止所有子进程，避免留下孤儿进程。"""
         for name, proc in processes:
-            proc.wait()
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+        # 给子进程一点时间正常退出，超时再强制 kill
+        deadline = time.time() + 5
+        for name, proc in processes:
+            remaining = max(0, deadline - time.time())
+            try:
+                proc.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except OSError:
+                    pass
+
+    try:
+        # 旧实现的 for proc.wait() 只盯着第一个进程：第一个退出后其它进程
+        # 可能已崩溃或成孤儿却无人察觉。改为轮询全部进程，任一退出立即报告。
+        while True:
+            alive = [(n, p) for n, p in processes if p.poll() is None]
+            if not alive:
+                print("\n所有 Agent 进程均已退出。")
+                break
+            for name, proc in processes:
+                rc = proc.poll()
+                if rc is not None and not getattr(proc, "_reported", False):
+                    proc._reported = True  # type: ignore[attr-defined]
+                    level = "INFO" if rc == 0 else "ERROR"
+                    print(f"[{level}] Agent {name} 已退出，退出码={rc}")
+            time.sleep(0.5)
     except KeyboardInterrupt:
         print("\n正在停止所有 Agent...")
-        for name, proc in processes:
-            proc.terminate()
-        for name, proc in processes:
-            proc.wait()
+    finally:
+        # 无论正常退出、异常还是 Ctrl+C，都清理所有子进程，杜绝孤儿
+        stop_all()
         print("所有 Agent 已停止。")
 
 

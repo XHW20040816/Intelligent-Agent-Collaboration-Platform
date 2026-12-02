@@ -15,6 +15,7 @@ from loguru import logger
 
 from app.core import rag
 from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
+from app.core.redis_client import acquire_lock, release_lock
 from app.models.knowledge import KnowledgeArticle
 
 ORGANIZE_PROMPT = """你是一个知识整理引擎。下面是若干条软件开发执行产物（证据），请把它们综合、去重、合并成若干条结构化的知识条目。
@@ -41,14 +42,47 @@ def _parse_json(raw: str) -> dict:
     return json.loads(text)
 
 
-async def organize_articles(db: AsyncSession, top_n: int = 10) -> list[KnowledgeArticle]:
-    """拉取最近证据 → 过滤已整理的 → LLM 综合成条目 → 落库。"""
-    evidence = await asyncio.to_thread(rag.get_recent_evidence, top_n)
+_ORGANIZE_LOCK = "knowledge:organize"
+_ORGANIZE_TTL = 600  # LLM 调用较慢，锁保活窗口放宽到 10 分钟
+
+
+async def organize_articles(
+    db: AsyncSession, top_n: int = 10, owner_id: str | None = None
+) -> list[KnowledgeArticle]:
+    """拉取最近证据 → 过滤已整理的 → LLM 综合成条目 → 落库。
+
+    owner_id 不为 None 时只整理该用户的证据（条目也归属该用户）；
+    为 None 表示管理员视角，整理全部证据（生成全局条目）。
+
+    多 worker 下必须串行："读 known_ids → 耗时 LLM → commit" 是典型 check-then-act，
+    并发调用会各自生成重复文章。用 Redis 分布式锁覆盖整个临界区，锁内二次读取
+    known_ids，确保后进入者能看到前一次已提交的证据并正确跳过。
+    """
+    lock_name = f"{_ORGANIZE_LOCK}:{owner_id or 'all'}"
+    lock_token = await acquire_lock(lock_name, ttl_seconds=_ORGANIZE_TTL, retry_times=0)
+    if lock_token is None:
+        logger.warning("[LLMWiki] 未获取到整理锁（其它整理正在进行或后端不可用），本次跳过")
+        return []
+
+    try:
+        return await _organize_locked(db, top_n, owner_id)
+    finally:
+        await release_lock(lock_name, lock_token)
+
+
+async def _organize_locked(
+    db: AsyncSession, top_n: int, owner_id: str | None = None
+) -> list[KnowledgeArticle]:
+    """已在分布式锁保护下的实际整理逻辑。"""
+    evidence = await asyncio.to_thread(rag.get_recent_evidence, top_n, owner_id)
     if not evidence:
         return []
 
     # 过滤已整理过的证据（只取 evidence_ids 列，避免整表 ORM 加载）
-    existing_rows = (await db.execute(select(KnowledgeArticle.evidence_ids))).all()
+    known_query = select(KnowledgeArticle.evidence_ids)
+    if owner_id is not None:
+        known_query = known_query.where(KnowledgeArticle.owner_id == owner_id)
+    existing_rows = (await db.execute(known_query)).all()
     known_ids: set[str] = set()
     for row in existing_rows:
         for eid in (row[0] or []):
@@ -82,33 +116,48 @@ async def organize_articles(db: AsyncSession, top_n: int = 10) -> list[Knowledge
             evidence_ids=evidence_ids,
             concept_ids=[],
             source_count=len(pending),
+            owner_id=owner_id,
         )
         db.add(article)
         articles.append(article)
 
     await db.commit()
-    logger.info(f"[LLMWiki] 整理完成，生成 {len(articles)} 条知识条目")
+    logger.info(f"[LLMWiki] 整理完成，生成 {len(articles)} 条知识条目（owner={owner_id or 'all'}）")
     return articles
 
 
-async def list_articles(db: AsyncSession, offset: int = 0, limit: int = 50) -> dict:
+async def list_articles(
+    db: AsyncSession, offset: int = 0, limit: int = 50, owner_id: str | None = None
+) -> dict:
+    query = select(KnowledgeArticle)
+    count_query = select(func.count(KnowledgeArticle.id))
+    if owner_id is not None:
+        query = query.where(KnowledgeArticle.owner_id == owner_id)
+        count_query = count_query.where(KnowledgeArticle.owner_id == owner_id)
     result = await db.execute(
-        select(KnowledgeArticle)
-        .order_by(KnowledgeArticle.created_at.desc())
-        .offset(offset)
-        .limit(limit)
+        query.order_by(KnowledgeArticle.created_at.desc()).offset(offset).limit(limit)
     )
     articles = result.scalars().all()
-    total = (await db.execute(select(func.count(KnowledgeArticle.id)))).scalar() or 0
+    total = (await db.execute(count_query)).scalar() or 0
     return {"total": total, "items": articles}
 
 
-async def get_article(db: AsyncSession, article_id: str) -> KnowledgeArticle | None:
-    return await db.get(KnowledgeArticle, article_id)
-
-
-async def delete_article(db: AsyncSession, article_id: str) -> bool:
+async def get_article(
+    db: AsyncSession, article_id: str, owner_id: str | None = None
+) -> KnowledgeArticle | None:
     article = await db.get(KnowledgeArticle, article_id)
+    if article is None:
+        return None
+    # 归属校验：非管理员（owner_id 不为 None）只能取自己的条目
+    if owner_id is not None and article.owner_id != owner_id:
+        return None
+    return article
+
+
+async def delete_article(
+    db: AsyncSession, article_id: str, owner_id: str | None = None
+) -> bool:
+    article = await get_article(db, article_id, owner_id)
     if not article:
         return False
     await db.delete(article)
@@ -133,9 +182,17 @@ def _query_terms(q: str) -> list[str]:
     return unique[:8] or ([q] if q else [])
 
 
-async def search_articles(db: AsyncSession, q: str, limit: int = 20) -> list[KnowledgeArticle]:
-    """按关键词匹配标题/摘要，返回相关知识条目；无命中时回退到最近条目。"""
+async def search_articles(
+    db: AsyncSession, q: str, limit: int = 20, owner_id: str | None = None
+) -> list[KnowledgeArticle]:
+    """按关键词匹配标题/摘要，返回相关知识条目；无命中时回退到最近条目。
+
+    owner_id 不为 None 时只返回该用户的条目（归属隔离）。
+    """
     terms = _query_terms(q)
+    owner_filter = (
+        KnowledgeArticle.owner_id == owner_id if owner_id is not None else None
+    )
     if terms:
         conditions = []
         for term in terms:
@@ -144,20 +201,21 @@ async def search_articles(db: AsyncSession, q: str, limit: int = 20) -> list[Kno
                 KnowledgeArticle.title.like(like),
                 KnowledgeArticle.summary.like(like),
             ])
+        stmt = select(KnowledgeArticle).where(or_(*conditions))
+        if owner_filter is not None:
+            stmt = stmt.where(owner_filter)
         result = await db.execute(
-            select(KnowledgeArticle)
-            .where(or_(*conditions))
-            .order_by(KnowledgeArticle.created_at.desc())
-            .limit(limit)
+            stmt.order_by(KnowledgeArticle.created_at.desc()).limit(limit)
         )
         matched = result.scalars().all()
         if matched:
             return matched
 
     # LLMWiki 层兜底：返回最近整理的条目，避免三层查询退化为只有 RAG
+    stmt = select(KnowledgeArticle)
+    if owner_filter is not None:
+        stmt = stmt.where(owner_filter)
     fallback = await db.execute(
-        select(KnowledgeArticle)
-        .order_by(KnowledgeArticle.created_at.desc())
-        .limit(min(limit, 5))
+        stmt.order_by(KnowledgeArticle.created_at.desc()).limit(min(limit, 5))
     )
     return fallback.scalars().all()
