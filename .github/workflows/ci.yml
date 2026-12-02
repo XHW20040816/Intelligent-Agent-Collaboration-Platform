@@ -48,6 +48,9 @@ jobs:
       - name: 数据库迁移
         working-directory: iacp/backend
         run: python -m alembic upgrade head
+      - name: 导入技能库
+        working-directory: iacp/backend
+        run: python scripts/seed_skills.py
       - name: 单元测试
         working-directory: iacp/backend
         run: python -m pytest tests -q
@@ -59,7 +62,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: iacp/frontend/package-lock.json
       - name: 安装前端依赖
@@ -101,6 +104,7 @@ jobs:
       SECRET_KEY: ci-test-secret
       BOOTSTRAP_ADMIN_TOKEN: ci-bootstrap-token
       API_BASE: http://127.0.0.1:8010
+      VITE_BACKEND_ORIGIN: http://127.0.0.1:8010
       E2E_CHANNEL: chromium
     steps:
       - uses: actions/checkout@v4
@@ -111,7 +115,7 @@ jobs:
           cache-dependency-path: iacp/backend/requirements.txt
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: iacp/frontend/package-lock.json
       - name: 安装后端依赖

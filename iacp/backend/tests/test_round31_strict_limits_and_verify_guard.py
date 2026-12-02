@@ -80,6 +80,9 @@ async def test_strict_mode_refuses_before_spawn_when_job_creation_fails(
     assert made and made[0].closed is True
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="Job Object 附加失败只在 Windows 路径发生"
+)
 @pytest.mark.asyncio
 async def test_attach_failure_kills_child_without_hanging(monkeypatch, tmp_path):
     """Job 里没有这个进程时，TerminateJobObject 是空操作，必须直接 kill。"""

@@ -80,6 +80,9 @@ def failing_attach(monkeypatch):
     return created
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="Job Object 附加失败只在 Windows 路径发生"
+)
 @pytest.mark.asyncio
 async def test_strict_mode_refuses_to_execute(failing_attach, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "sandbox_require_limits", True)
@@ -95,6 +98,9 @@ async def test_strict_mode_refuses_to_execute(failing_attach, monkeypatch, tmp_p
     assert failing_attach["instance"].terminated is True
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32", reason="Job Object 附加失败只在 Windows 路径发生"
+)
 @pytest.mark.asyncio
 async def test_default_mode_degrades_but_reports_it(failing_attach, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "sandbox_require_limits", False)
