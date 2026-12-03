@@ -179,44 +179,52 @@ export default function Projects() {
     setUploading(true);
     const name = projectName.trim() || undefined;
     try {
-      const isSingleZip = pendingFiles.length === 1 && pendingFiles[0].name.endsWith('.zip');
-      // 大文件走分片通道：单片落盘即确认，中断后重选同一文件可从断点续传
-      const single = pendingFiles.length === 1 ? pendingFiles[0] : null;
-      if (single && single.size > CHUNKED_UPLOAD_THRESHOLD) {
+      // 超阈值的文件逐个走分片通道（顺序队列，每个文件有独立进度），
+      // 单片落盘即确认，中断后重选同一文件可从断点续传
+      const bigFiles = pendingFiles.filter((f) => f.size > CHUNKED_UPLOAD_THRESHOLD);
+      const smallFiles = pendingFiles.filter((f) => f.size <= CHUNKED_UPLOAD_THRESHOLD);
+      let canceled = false;
+      for (const file of bigFiles) {
         const controller = new AbortController();
         abortRef.current = controller;
         try {
-          const result = await uploadApi.chunkedUpload(single, {
+          const result = await uploadApi.chunkedUpload(file, {
             onProgress: (received, total) => setChunkProgress({ received, total }),
             signal: controller.signal,
           });
           setChunkProgress(null);
           const prefix = result.resumed ? '续传完成：' : '';
           message.success(
-            `${prefix}项目 "${result.session?.filename || single.name}" 分片上传成功并已创建项目`,
+            `${prefix}项目 "${result.session?.filename || file.name}" 分片上传成功并已创建项目`,
           );
         } catch (err) {
+          setChunkProgress(null);
           // 用户主动取消：会话已留在服务端与 localStorage，重选同一文件可续传
           const aborted =
             (err as { code?: string; name?: string })?.code === 'ERR_CANCELED' ||
             (err as { name?: string })?.name === 'AbortError';
           if (aborted) {
             message.info('分片上传已取消，重新选择同一文件可从断点续传');
-          } else {
-            throw err;
+            canceled = true;
+            break;
           }
+          throw err;
         } finally {
           abortRef.current = null;
         }
-      } else if (isSingleZip) {
-        const result = await projectApi.upload(pendingFiles[0], name);
-        message.success(`项目 "${result.name}" (${result.file_count} 个文件) 上传成功`);
-      } else {
-        const result = await projectApi.upload(pendingFiles, name);
-        message.success(`项目 "${result.name}" (${result.file_count} 个文件) 上传成功`);
       }
-      fetchProjects();
-      resetUpload();
+      if (!canceled) {
+        // 剩余小文件按原有 FormData 通道合并上传（单个文件同样走该通道）
+        if (smallFiles.length > 0) {
+          const result =
+            smallFiles.length === 1
+              ? await projectApi.upload(smallFiles[0], name)
+              : await projectApi.upload(smallFiles, name);
+          message.success(`项目 "${result.name}" (${result.file_count} 个文件) 上传成功`);
+        }
+        fetchProjects();
+        resetUpload();
+      }
     } catch {
       message.error('上传失败：大文件中断后重新选择同一文件可从断点续传');
     } finally {

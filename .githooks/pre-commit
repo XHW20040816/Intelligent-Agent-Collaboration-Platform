@@ -1,4 +1,12 @@
 #!/bin/sh
+# 提交前质量门：后端 pre-commit（ruff 等统一钩子） + 前端 lint-staged。
+# pre-commit 未安装时跳过后端检查（安装方式见 README：pip install pre-commit）。
 set -e
-cd "$(dirname "$0")/../iacp/frontend"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if command -v pre-commit >/dev/null 2>&1; then
+  pre-commit run
+elif [ -x "$ROOT/iacp/backend/venv/Scripts/pre-commit.exe" ]; then
+  "$ROOT/iacp/backend/venv/Scripts/pre-commit.exe" run
+fi
+cd "$ROOT/iacp/frontend"
 npx --no-install lint-staged

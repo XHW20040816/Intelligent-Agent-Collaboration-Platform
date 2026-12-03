@@ -55,7 +55,9 @@ function lookup(text: string): string | undefined {
 
 let lang: 'zh' | 'en' = 'zh';
 let observer: MutationObserver | null = null;
-let scheduled = false;
+let frameRequested = false;
+// 本帧内发生变更的根元素集合：rAF 里只重扫这些根，避免全量扫描 document.body
+const pendingRoots = new Set<Node>();
 const touchedText: Text[] = [];
 const originals = new WeakMap<Text, string>();
 const touchedAttrs: Element[] = [];
@@ -120,13 +122,23 @@ function walk(root: Node) {
   }
 }
 
-function scheduleTranslate() {
-  if (lang !== 'en' || scheduled) return;
-  scheduled = true;
-  // 合并同一帧内的多次 DOM 变更，避免每条消息都全量扫描
-  queueMicrotask(() => {
-    scheduled = false;
-    if (lang === 'en') walk(document.body);
+function scheduleTranslate(records: MutationRecord[]) {
+  if (lang !== 'en') return;
+  // childList 的 target 即增删发生的父节点，characterData/attributes 的 target 即文本/元素本身，
+  // 收进 Set 去重后本帧只扫这些根
+  for (const record of records) {
+    if (record.target) pendingRoots.add(record.target);
+  }
+  if (frameRequested) return;
+  frameRequested = true;
+  // 同一帧内的多次 DOM 变更合并为一次扫描；只扫变更根，高频更新（DAG 画布）时不再全量扫 body
+  requestAnimationFrame(() => {
+    frameRequested = false;
+    const roots = Array.from(pendingRoots);
+    pendingRoots.clear();
+    if (lang !== 'en') return;
+    if (roots.length === 0) walk(document.body);
+    else for (const root of roots) walk(root);
   });
 }
 
@@ -148,7 +160,7 @@ export function setDomLanguage(next: 'zh' | 'en') {
   if (next === 'en') {
     walk(document.body);
     if (!observer) {
-      observer = new MutationObserver(() => scheduleTranslate());
+      observer = new MutationObserver((records) => scheduleTranslate(records));
       observer.observe(document.body, {
         childList: true,
         subtree: true,
@@ -160,6 +172,8 @@ export function setDomLanguage(next: 'zh' | 'en') {
   } else {
     observer?.disconnect();
     observer = null;
+    pendingRoots.clear();
+    frameRequested = false;
     restore();
   }
 }

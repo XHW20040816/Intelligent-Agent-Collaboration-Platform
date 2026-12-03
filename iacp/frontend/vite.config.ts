@@ -10,6 +10,36 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     worker: { format: 'es' },
+    build: {
+      rollupOptions: {
+        output: {
+          // 大依赖拆包：主包只含业务代码，第三方库按家族分块利于缓存
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            // react 全家桶（react-router v7 内部还有 react-router 子包，scheduler 是 react-dom 依赖）
+            if (
+              /[\\/]node_modules[\\/](react|react-dom|react-router|react-router-dom|scheduler)[\\/]/.test(
+                id,
+              )
+            ) {
+              return 'react-vendor';
+            }
+            // antd 及其依赖家族整体入同一块，避免 vendor<->antd 循环分块
+            if (
+              /[\\/]node_modules[\\/](antd|@ant-design|@rc-component|rc-[^\\/]+|@emotion|@ctrl|classnames)[\\/]/.test(
+                id,
+              )
+            ) {
+              return 'antd';
+            }
+            if (/[\\/]node_modules[\\/]@xyflow[\\/]/.test(id)) return 'graph';
+            if (/[\\/]node_modules[\\/](@monaco-editor|monaco-editor)[\\/]/.test(id))
+              return 'monaco';
+            return 'vendor';
+          },
+        },
+      },
+    },
     server: {
       port: 5173,
       // 公网演示（cpolar/其他反代）时 Host 头不是 localhost，Vite 默认返回 403
