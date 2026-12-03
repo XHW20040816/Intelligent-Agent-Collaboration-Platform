@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 
 from app.api.deps import get_db, require_user, can_access_owned, owner_query_filter
+from app.core.audit import record, record_change
 from app.models.project import Project
 from app.core.virus_scan import scan_bytes, ScannerUnavailable, VirusFound
 from app.models.intent import Intent
@@ -338,9 +339,22 @@ async def rename_project(
 ):
     user = require_user(request)
     project = await _get_owned_project(db, project_id, user, perm="write")
+    old_name = project.name
     project.name = body.name.strip()
     await db.commit()
     await db.refresh(project)
+    await record_change(
+        db,
+        actor=user,
+        action="PUT project.name",
+        target_type="project",
+        target_id=project.id,
+        before={"name": old_name},
+        after={"name": project.name},
+        fields=["name"],
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
     return _to_response(project)
 
 
@@ -604,6 +618,8 @@ async def delete_project(project_id: str, request: Request, db: AsyncSession = D
     user = require_user(request)
     project = await _get_owned_project(db, project_id, user, perm="manage")
     project_dir = _safe_project_path(PROJECTS_DIR, project_id)  # 越界校验放在删库前
+    # 审计要在删除对象仍可读时取值：delete + commit 后实例属性已失效
+    audit_detail = {"name": project.name, "owner_id": project.owner_id}
 
     # intents.project_id → projects.id 有外键，直接删项目会触发 ForeignKeyViolation。
     # 先把关联意图解绑（project_id=NULL，保留意图历史），再删项目。
@@ -615,6 +631,19 @@ async def delete_project(project_id: str, request: Request, db: AsyncSession = D
     # 文件已被不可逆删除，造成数据丢失与状态不一致。
     await db.delete(project)
     await db.commit()
+
+    await record(
+        db,
+        actor_id=str(user.get("id") or ""),
+        actor_name=str(user.get("username") or ""),
+        actor_role=str(user.get("role") or ""),
+        action="DELETE project",
+        target_type="project",
+        target_id=project_id,
+        detail=audit_detail,
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
 
     # 磁盘清理放在 DB 提交之后，且用 to_thread 避免同步 rmtree 阻塞事件循环。
     # 清理失败只记日志：DB 记录已删除，残留目录只是垃圾，不影响一致性。
@@ -657,9 +686,22 @@ async def transfer_project(
     ).scalars().first()
     if target is None or target.status != "active":
         raise HTTPException(status_code=400, detail="目标用户不存在或已被禁用")
+    old_owner = project.owner_id
     project.owner_id = body.new_owner_id
     await db.commit()
     await db.refresh(project)
+    await record_change(
+        db,
+        actor=user,
+        action="POST project.transfer",
+        target_type="project",
+        target_id=project.id,
+        before={"owner_id": old_owner},
+        after={"owner_id": project.owner_id},
+        fields=["owner_id"],
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
     return {"project_id": project.id, "owner_id": project.owner_id}
 
 
@@ -709,6 +751,23 @@ async def grant_project_acl(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    await record(
+        db,
+        actor_id=str(user.get("id") or ""),
+        actor_name=str(user.get("username") or ""),
+        actor_role=str(user.get("role") or ""),
+        action="POST project.acl",
+        target_type="project",
+        target_id=project_id,
+        detail={
+            "grantee_type": body.grantee_type,
+            "grantee_id": body.grantee_id,
+            "perm": body.perm,
+            "expires_at": body.expires_at or "",
+        },
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
     return item
 
 
@@ -729,5 +788,17 @@ async def revoke_project_acl(
     revoked = await project_acl.revoke(db, project_id, acl_id)
     if not revoked:
         raise HTTPException(status_code=404, detail="授权不存在")
+    await record(
+        db,
+        actor_id=str(user.get("id") or ""),
+        actor_name=str(user.get("username") or ""),
+        actor_role=str(user.get("role") or ""),
+        action="DELETE project.acl",
+        target_type="project",
+        target_id=project_id,
+        detail={"acl_id": acl_id},
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
     return {"deleted": acl_id}
 

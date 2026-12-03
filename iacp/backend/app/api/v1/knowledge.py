@@ -3,6 +3,7 @@ from fastapi import APIRouter, Query, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
+from app.core.audit import record
 from app.core import knowledge_base
 from app.core import llm_wiki, ontology
 from app.core.rag import get_knowledge_stats, search_knowledge, clear_knowledge_base, list_documents
@@ -10,6 +11,15 @@ from app.schemas.knowledge import OrganizeRequest, ConceptCreate
 from app.core.time_utils import iso_utc
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
+
+
+def _audit_kwargs(user: dict) -> dict:
+    """record() 的 actor 三元组；避免每个端点重复展开。"""
+    return {
+        "actor_id": str(user.get("id") or ""),
+        "actor_name": str(user.get("username") or ""),
+        "actor_role": str(user.get("role") or ""),
+    }
 
 
 def _owner_scope(request: Request) -> str | None:
@@ -86,9 +96,20 @@ async def knowledge_search(
 
 
 @router.post("/clear")
-async def knowledge_clear():
+async def knowledge_clear(request: Request, db: AsyncSession = Depends(get_db)):
     """清空证据层。"""
+    user = require_user(request)
     count = await asyncio.to_thread(clear_knowledge_base)
+    await record(
+        db,
+        **_audit_kwargs(user),
+        action="POST knowledge.clear",
+        target_type="knowledge",
+        target_id="evidence",
+        detail={"deleted": count},
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
     return {"deleted": count}
 
 
@@ -110,6 +131,17 @@ async def knowledge_organize(
         )
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=400, detail=f"知识整理失败：{e}")
+    user = require_user(request)
+    await record(
+        db,
+        **_audit_kwargs(user),
+        action="POST knowledge.organize",
+        target_type="knowledge",
+        target_id="articles",
+        detail={"created": len(articles), "owner_id": _owner_scope(request) or ""},
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
     return {
         "created": len(articles),
         "articles": [_article_to_dict(a) for a in articles],
@@ -146,9 +178,21 @@ async def knowledge_article_delete(
     article_id: str, request: Request, db: AsyncSession = Depends(get_db)
 ):
     """删除知识条目（仅限自己的条目）。"""
+    user = require_user(request)
+    article = await llm_wiki.get_article(db, article_id, owner_id=_owner_scope(request))
     ok = await llm_wiki.delete_article(db, article_id, owner_id=_owner_scope(request))
     if not ok:
         raise HTTPException(status_code=404, detail="知识条目不存在")
+    await record(
+        db,
+        **_audit_kwargs(user),
+        action="DELETE knowledge.article",
+        target_type="knowledge",
+        target_id=article_id,
+        detail={"title": article.title if article else "", "owner_id": _owner_scope(request) or ""},
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
     return {"deleted": article_id}
 
 
@@ -161,7 +205,9 @@ async def knowledge_ontology(db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/ontology")
-async def knowledge_ontology_create(body: ConceptCreate, db: AsyncSession = Depends(get_db)):
+async def knowledge_ontology_create(
+    body: ConceptCreate, request: Request, db: AsyncSession = Depends(get_db)
+):
     """手动注册业务概念。"""
     concept = await ontology.register_concept(
         db,
@@ -170,6 +216,17 @@ async def knowledge_ontology_create(body: ConceptCreate, db: AsyncSession = Depe
         synonyms=body.synonyms,
         domain=body.domain,
         parent_id=body.parent_id,
+    )
+    user = require_user(request)
+    await record(
+        db,
+        **_audit_kwargs(user),
+        action="POST knowledge.concept",
+        target_type="knowledge",
+        target_id=concept.id,
+        detail={"name": body.name, "domain": body.domain, "parent_id": body.parent_id or ""},
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
     )
     return _concept_to_dict(concept)
 
