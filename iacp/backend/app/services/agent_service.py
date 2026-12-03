@@ -1,12 +1,13 @@
 import asyncio
 import time
 from datetime import datetime, timezone
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from app.models.agent import Agent
-from app.config import settings
-from loguru import logger
 
+from loguru import logger
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.models.agent import Agent
 
 # 索引重建是重操作（加载 embedding 模型 + encode），放到后台单飞执行
 _rebuild_task: asyncio.Task | None = None

@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.deps import get_db
-from app.models.message import Message
 from app.core.sanitize import redact_sensitive
 from app.core.time_utils import iso_utc
+from app.models.message import Message
 
 router = APIRouter(prefix="/messages", tags=["messages"])
 

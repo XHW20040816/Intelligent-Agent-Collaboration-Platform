@@ -1,30 +1,34 @@
 """认证服务 — 注册、登录、刷新、注销。"""
-from datetime import datetime, timezone
 import asyncio
 import hashlib
 import secrets
+from datetime import datetime, timezone
+
 import bcrypt
+from fastapi import HTTPException
 from loguru import logger
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models.user import User
-from app.models.refresh_token import RefreshToken
-from app.models.config import SystemConfig
 from app.core.jwt_utils import (
-    create_access_token, create_refresh_token,
-    decode_token, get_token_expires_at,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    get_token_expires_at,
 )
-from app.core.redis_client import (
-    rate_limit_count, rate_limit_incr, rate_limit_reset,
-    RateLimitBackendUnavailable,
-)
-from app.schemas.auth import UserOut
 from app.core.permissions import permissions_for_role
-
+from app.core.redis_client import (
+    RateLimitBackendUnavailable,
+    rate_limit_count,
+    rate_limit_incr,
+    rate_limit_reset,
+)
+from app.models.config import SystemConfig
+from app.models.refresh_token import RefreshToken
+from app.models.user import User
+from app.schemas.auth import UserOut
 
 # ─── 登录失败限流（Redis 计数，多 worker 共享） ──────────────────────
 MAX_LOGIN_FAILURES = 5
@@ -281,7 +285,8 @@ async def login(
     IP、设备三个计数，并降低设备信誉分；信誉分进入分级挑战决策。
     """
     from app.core import ip_ban
-    from app.services import device_risk, recovery_code as recovery_service
+    from app.services import device_risk
+    from app.services import recovery_code as recovery_service
 
     if await ip_ban.is_banned(client_id):
         raise HTTPException(status_code=403, detail="当前来源已被临时封禁")
@@ -386,7 +391,8 @@ async def recover_login(
     与普通登录共享全部风控（封禁/限流/分级挑战），恢复码单次消费后作废。
     """
     from app.core import ip_ban
-    from app.services import device_risk, recovery_code as recovery_service
+    from app.services import device_risk
+    from app.services import recovery_code as recovery_service
 
     if await ip_ban.is_banned(client_id):
         raise HTTPException(status_code=403, detail="当前来源已被临时封禁")

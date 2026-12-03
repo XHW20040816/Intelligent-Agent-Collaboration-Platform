@@ -3,8 +3,8 @@
 签名走 ``app.core.jwt_keys`` 的密钥环：token header 带 kid，校验时遍历
 整个环，因此支持密钥轮换与新旧密钥平滑过渡。
 """
-from datetime import datetime, timedelta, timezone
 import uuid
+from datetime import datetime, timedelta, timezone
 
 from app.config import settings
 from app.core import jwt_keys

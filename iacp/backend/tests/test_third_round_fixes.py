@@ -16,7 +16,6 @@ from app.core.intent_parser import parse_intent
 from app.core.llm_client import ApiFormat, ModelConfig
 from app.services import intent_service
 
-
 # ─── 1. SKILL.md 解析 ─────────────────────────────────────────────
 
 class TestSkillMdParsing:

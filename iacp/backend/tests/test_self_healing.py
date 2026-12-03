@@ -1,12 +1,13 @@
 """自愈模块测试 — 断路器、降级策略、自适应参数。"""
 import pytest
 import pytest_asyncio
+
 from app.core.self_healing import (
+    HEALING_CONFIG,
+    AdaptiveParams,
     CircuitBreaker,
     get_circuit_breaker,
-    AdaptiveParams,
     get_degradation_agent_types,
-    HEALING_CONFIG,
 )
 
 

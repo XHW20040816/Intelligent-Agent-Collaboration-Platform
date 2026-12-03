@@ -17,10 +17,10 @@
 import os
 import re
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from app.models.skill import SkillConfig
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.skill import SkillConfig
 
 # 注入预算（字符数）。默认 12000 字符 ≈ 6k tokens，给任务描述、上游产物、
 # 输出留足空间；可通过环境变量调整，设 0 表示不限制。

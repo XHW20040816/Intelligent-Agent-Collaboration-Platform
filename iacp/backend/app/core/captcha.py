@@ -15,7 +15,7 @@ import uuid
 
 from loguru import logger
 
-from app.core.redis_client import get_redis, get_effective_worker_count
+from app.core.redis_client import get_effective_worker_count, get_redis
 
 TTL_SECONDS = 300
 _ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"

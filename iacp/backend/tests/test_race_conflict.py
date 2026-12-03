@@ -2,6 +2,7 @@
 import uuid
 
 import pytest
+
 from app.core.agent_race import RaceCandidate, _merge_outputs, run_race
 
 
@@ -55,6 +56,7 @@ async def test_run_race_returns_file_conflicts():
 async def test_race_conflict_persisted_and_resolved():
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from sqlalchemy.pool import NullPool
+
     from app.config import settings
     from app.models.race_conflict import RaceConflict
 

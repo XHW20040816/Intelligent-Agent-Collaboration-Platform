@@ -15,14 +15,14 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from loguru import logger
-from sqlalchemy import select, func
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.redis_client import get_redis
 from app.models.agent import Agent
-from app.schemas.agent import AgentStatus
 from app.models.task import SubTask
+from app.schemas.agent import AgentStatus
 
 EVENTS_KEY = "autoscaler:events"
 EVENTS_TTL = 7 * 86400

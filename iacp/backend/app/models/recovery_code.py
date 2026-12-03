@@ -1,4 +1,5 @@
-from sqlalchemy import Column, String, DateTime, Index
+from sqlalchemy import Column, DateTime, Index, String
+
 from app.models.base import Base, TimestampMixin
 
 

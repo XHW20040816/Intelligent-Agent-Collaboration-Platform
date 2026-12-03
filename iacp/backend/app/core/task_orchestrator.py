@@ -1,4 +1,4 @@
-from app.schemas.task import DAGNode, DAGEdge, TaskDAG
+from app.schemas.task import DAGEdge, DAGNode, TaskDAG
 
 
 def build_dag(subtasks: list[dict], project: dict | None = None) -> TaskDAG:

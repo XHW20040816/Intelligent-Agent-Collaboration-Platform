@@ -1,23 +1,24 @@
 from fastapi import APIRouter
+
 from app.api.deps import check_system_health
 from app.api.v1.agents import router as agents_router
-from app.api.v1.intents import router as intents_router
-from app.api.v1.tasks import router as tasks_router
-from app.api.v1.executions import router as executions_router
-from app.api.v1.config import router as config_router
-from app.api.v1.knowledge import router as knowledge_router
-from app.api.v1.websocket import router as ws_router
-from app.api.v1.messages import router as messages_router
-from app.api.v1.skills import router as skills_router
-from app.api.v1.projects import router as projects_router
-from app.api.v1.auth import router as auth_router
-from app.api.v1.users import router as users_router
-from app.api.v1.roles import router as roles_router
 from app.api.v1.audit_logs import router as audit_router
-from app.api.v1.permission_admin import router as permission_admin_router
+from app.api.v1.auth import router as auth_router
+from app.api.v1.config import router as config_router
 from app.api.v1.conflicts import router as conflicts_router
+from app.api.v1.executions import router as executions_router
+from app.api.v1.intents import router as intents_router
+from app.api.v1.knowledge import router as knowledge_router
+from app.api.v1.messages import router as messages_router
+from app.api.v1.permission_admin import router as permission_admin_router
+from app.api.v1.projects import router as projects_router
+from app.api.v1.roles import router as roles_router
+from app.api.v1.skills import router as skills_router
 from app.api.v1.storage_admin import router as storage_admin_router
+from app.api.v1.tasks import router as tasks_router
 from app.api.v1.uploads import router as uploads_router
+from app.api.v1.users import router as users_router
+from app.api.v1.websocket import router as ws_router
 
 api_router = APIRouter()
 

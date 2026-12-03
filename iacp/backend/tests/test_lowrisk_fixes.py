@@ -7,13 +7,13 @@
 """
 import sys
 
-
 sys.path.insert(0, ".")
 
 
 def test_cancel_endpoint_restores_agent_status():
     """cancel_execution 包含 Agent busy→online 的条件恢复。"""
     import inspect
+
     from app.api.v1 import executions
 
     src = inspect.getsource(executions.cancel_execution)
@@ -34,6 +34,7 @@ def test_cancel_endpoint_imports_update_and_agent():
 def test_execution_engine_early_returns_release_agent():
     """执行引擎中 3 条 busy 后的提前退出分支都恢复 Agent。"""
     import inspect
+
     from app.core import execution_engine as ee
 
     src = inspect.getsource(ee._execute_subtask)
@@ -46,6 +47,7 @@ def test_execution_engine_early_returns_release_agent():
 def test_delete_project_db_before_disk():
     """删除项目：DB 提交在磁盘清理之前，且用 to_thread。"""
     import inspect
+
     from app.api.v1 import projects
 
     src = inspect.getsource(projects.delete_project)

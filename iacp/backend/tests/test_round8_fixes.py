@@ -8,9 +8,9 @@
 """
 import asyncio
 import io
+import sys
 import time
 import uuid
-import sys
 
 import pytest
 
@@ -93,7 +93,7 @@ async def test_fail_task_converges_subtask_and_agent():
     from app.api.deps import async_session
     from app.core.execution_engine import _fail_task
     from app.models.agent import Agent
-    from app.models.task import Task, SubTask
+    from app.models.task import SubTask, Task
 
     tid = f"r8-task-{uuid.uuid4().hex[:8]}"
     sid = f"r8-sub-{uuid.uuid4().hex[:8]}"

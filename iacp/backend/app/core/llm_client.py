@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import AsyncIterator
 
-from openai import AsyncOpenAI
 from loguru import logger
+from openai import AsyncOpenAI
 
 
 class ApiFormat(str, Enum):
@@ -172,6 +172,7 @@ async def resolve_first_agent_config(db) -> ModelConfig:
       2. 数据库里第一个有模型配置的可用 Agent（在线/忙碌优先，再按注册时间）
     """
     from sqlalchemy import case, select
+
     from app.models.agent import Agent
 
     env_config = resolve_env_model_config()

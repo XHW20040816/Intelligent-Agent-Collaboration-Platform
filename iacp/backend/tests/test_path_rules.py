@@ -52,6 +52,7 @@ async def test_db_rule_overrides_builtin(db):
 
 async def _rule_id_by_prefix(db, prefix):
     from sqlalchemy import select
+
     from app.models.permission import PathRule
 
     row = (

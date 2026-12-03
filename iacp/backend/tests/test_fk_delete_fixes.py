@@ -6,13 +6,13 @@
 """
 import sys
 
-
 sys.path.insert(0, ".")
 
 
 def test_delete_intent_order_subtask_before_task():
     """delete_intent 必须先删 SubTask 再删 Task（外键约束）。"""
     import inspect
+
     from app.api.v1 import intents
 
     src = inspect.getsource(intents.delete_intent)
@@ -24,6 +24,7 @@ def test_delete_intent_order_subtask_before_task():
 def test_delete_intent_keeps_conditional_delete():
     """running 竞态的条件 DELETE 兜底仍在。"""
     import inspect
+
     from app.api.v1 import intents
 
     src = inspect.getsource(intents.delete_intent)
@@ -34,6 +35,7 @@ def test_delete_intent_keeps_conditional_delete():
 def test_delete_project_unbinds_intents():
     """delete_project 须先把关联 intent 的 project_id 置 NULL。"""
     import inspect
+
     from app.api.v1 import projects
 
     src = inspect.getsource(projects.delete_project)

@@ -7,9 +7,8 @@
 import pytest
 from pydantic import ValidationError
 
-from app.schemas.knowledge import OrganizeRequest
 from app.api.v1.projects import MAX_UPLOAD_BYTES
-
+from app.schemas.knowledge import OrganizeRequest
 
 # ─── 1. top_n 边界 ────────────────────────────────────────────────
 

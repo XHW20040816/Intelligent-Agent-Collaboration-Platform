@@ -1,12 +1,14 @@
 import asyncio
 import uuid
 from datetime import datetime, timedelta
+
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from loguru import logger
+
+from app.core.intent_parser import parse_intent
 from app.models.intent import Intent
 from app.models.project import Project
-from app.core.intent_parser import parse_intent
 
 
 async def create_intent(

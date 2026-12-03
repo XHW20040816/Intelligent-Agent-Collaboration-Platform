@@ -1,5 +1,6 @@
 import os
 import threading
+
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
 from app.core.embedding import get_embedding_model

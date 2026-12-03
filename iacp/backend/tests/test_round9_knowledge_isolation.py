@@ -9,7 +9,7 @@ from sqlalchemy import delete
 
 sys.path.insert(0, ".")
 
-from app.core import rag, llm_wiki  # noqa: E402
+from app.core import llm_wiki, rag  # noqa: E402
 from app.models.knowledge import KnowledgeArticle  # noqa: E402
 
 

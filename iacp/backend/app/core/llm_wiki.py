@@ -9,9 +9,9 @@ import asyncio
 import json
 import re
 
-from sqlalchemy import select, func, or_
-from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import rag
 from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config

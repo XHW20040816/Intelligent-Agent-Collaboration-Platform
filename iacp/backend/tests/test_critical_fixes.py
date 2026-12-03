@@ -82,8 +82,9 @@ async def test_ingest_failure_does_not_fail_completed_subtask(monkeypatch):
 @pytest.mark.asyncio
 async def test_project_save_failure_does_not_fail_task(monkeypatch):
     """产物保存抛异常时，execute_task 不应把已完成任务倒退为 failed。"""
-    from app.core import execution_engine as ee
     import inspect
+
+    from app.core import execution_engine as ee
 
     src = inspect.getsource(ee.execute_task)
     marker = "产物保存失败（不影响任务状态）"
@@ -93,9 +94,10 @@ async def test_project_save_failure_does_not_fail_task(monkeypatch):
 @pytest.mark.asyncio
 async def test_task_lock_ttl_exceeds_timeout():
     """任务执行锁 TTL 必须大于任务超时，避免长任务锁过期被误判孤儿。"""
-    from app.core import execution_engine as ee
-    from app.config import settings
     import inspect
+
+    from app.config import settings
+    from app.core import execution_engine as ee
 
     src = inspect.getsource(ee.execute_task)
     assert "settings.task_timeout + 300" in src

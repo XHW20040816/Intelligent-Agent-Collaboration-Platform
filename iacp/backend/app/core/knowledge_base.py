@@ -5,10 +5,10 @@
 """
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import rag, llm_wiki, ontology
+from app.core import llm_wiki, ontology, rag
 
 
 async def ingest_evidence(

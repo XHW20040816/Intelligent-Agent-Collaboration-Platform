@@ -136,6 +136,7 @@ async def _log_delivery(
     """投递留痕；留痕失败绝不影响主流程。"""
     try:
         from sqlalchemy import select as _select  # noqa: F401
+
         from app.api.deps import async_session
         from app.models.email_delivery import EmailDeliveryLog
 

@@ -8,49 +8,52 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+
 import httpx
 from loguru import logger
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.config import settings
-from app.models.task import Task as TaskModel, SubTask
-from app.models.agent import Agent
-from app.models.intent import Intent
-from app.models.project import Project
-from app.models.message import Message
-from app.core.llm_client import chat_completion_with_config, resolve_model_config, resolve_first_agent_config
-from app.core.ioa_protocol import create_envelope, Performative, validate_envelope
-from app.core.task_orchestrator import topological_levels
-from app.core.skill_loader import get_skills_system_prompt
-from app.schemas.task import DAGNode
-from app.core.self_healing import (
-    self_healing_execute,
-    AdaptiveParams,
-    AttemptContext,
-    TaskCancelledError,
-)
-from app.core.knowledge_base import ingest_evidence
-from app.core.validator import validate_execution_result
-from app.core.redis_client import (
-    acquire_lock,
-    release_lock,
-    publish_task_status,
-    publish_subtask_status,
-    check_cancellation,
-    clear_cancellation,
-    touch_task_heartbeat,
-    clear_task_heartbeat,
-)
-from app.services.agent_service import set_agent_busy, set_agent_online, set_agent_error
-from app.core.sanitize import redact_sensitive
-from app.core.concurrency import ConcurrencyWaitTimeout, subtask_slot, evidence_slot
 from app.core.code_index import (
     build_project_context,
     normalize_rel_path,
     syntax_error,
 )
+from app.core.concurrency import ConcurrencyWaitTimeout, evidence_slot, subtask_slot
+from app.core.ioa_protocol import Performative, create_envelope, validate_envelope
+from app.core.knowledge_base import ingest_evidence
+from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config, resolve_model_config
 from app.core.project_manifest import merge_dependency_file, validate_project_files
+from app.core.redis_client import (
+    acquire_lock,
+    check_cancellation,
+    clear_cancellation,
+    clear_task_heartbeat,
+    publish_subtask_status,
+    publish_task_status,
+    release_lock,
+    touch_task_heartbeat,
+)
+from app.core.sanitize import redact_sensitive
+from app.core.self_healing import (
+    AdaptiveParams,
+    AttemptContext,
+    TaskCancelledError,
+    self_healing_execute,
+)
+from app.core.skill_loader import get_skills_system_prompt
+from app.core.task_orchestrator import topological_levels
+from app.core.validator import validate_execution_result
+from app.models.agent import Agent
+from app.models.intent import Intent
+from app.models.message import Message
+from app.models.project import Project
+from app.models.task import SubTask
+from app.models.task import Task as TaskModel
+from app.schemas.task import DAGNode
+from app.services.agent_service import set_agent_busy, set_agent_error, set_agent_online
 
 ORCHESTRATOR_ID = "orchestrator-01"
 

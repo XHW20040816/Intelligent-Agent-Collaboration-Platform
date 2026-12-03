@@ -10,8 +10,8 @@ import pytest
 from fastapi import HTTPException
 
 from app.core import submit_limits
-from app.core.submit_limits import check_submit_quota
 from app.core.redis_client import RateLimitBackendUnavailable
+from app.core.submit_limits import check_submit_quota
 
 
 @pytest.fixture

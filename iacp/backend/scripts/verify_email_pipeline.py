@@ -24,9 +24,10 @@ RECEIVED: list = []
 
 
 async def _start_debug_smtp() -> None:
+    from email.message import Message
+
     from aiosmtpd.controller import Controller
     from aiosmtpd.handlers import Message as MessageHandler
-    from email.message import Message
 
     class _Store(MessageHandler):
         def handle_message(self, message: Message) -> None:

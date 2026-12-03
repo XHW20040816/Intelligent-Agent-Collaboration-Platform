@@ -1,7 +1,8 @@
-from pydantic_settings import BaseSettings
-from loguru import logger
 import os
 import sys
+
+from loguru import logger
+from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):

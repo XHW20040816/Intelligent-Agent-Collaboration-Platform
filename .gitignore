@@ -16,6 +16,12 @@ chroma_db/
 **/uploads/projects/
 **/analysis/output/
 
+# ── 二进制调试符号与本地备份（大文件不入库，本地保留） ────────────────
+*.pdb
+*.zip
+*.bak
+*.db.bak.*
+
 # ── Node / 前端构建 ─────────────────────────────────────────────────
 node_modules/
 dist/

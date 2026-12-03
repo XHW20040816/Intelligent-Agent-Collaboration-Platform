@@ -80,7 +80,7 @@ def _install_fake_oss2(monkeypatch, calls):
         def sign_url(self, method, key, expires, slash_safe=True):
             return f"https://{key}?sig=fake"
 
-        def object_exists(self, key): 
+        def object_exists(self, key):
             return key.endswith("exists.bin")
 
         def get_bucket_info(self):

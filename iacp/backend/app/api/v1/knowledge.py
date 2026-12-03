@@ -1,14 +1,14 @@
 import asyncio
-from fastapi import APIRouter, Query, Depends, HTTPException, Request
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
+from app.core import knowledge_base, llm_wiki, ontology
 from app.core.audit import record
-from app.core import knowledge_base
-from app.core import llm_wiki, ontology
-from app.core.rag import get_knowledge_stats, search_knowledge, clear_knowledge_base, list_documents
-from app.schemas.knowledge import OrganizeRequest, ConceptCreate
+from app.core.rag import clear_knowledge_base, get_knowledge_stats, list_documents, search_knowledge
 from app.core.time_utils import iso_utc
+from app.schemas.knowledge import ConceptCreate, OrganizeRequest
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 

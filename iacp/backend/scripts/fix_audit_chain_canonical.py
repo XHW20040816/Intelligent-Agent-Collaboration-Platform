@@ -20,8 +20,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
-from app.models.config import SystemConfig
 from app.models.audit_log import AuditLog
+from app.models.config import SystemConfig
 from app.services.audit_chain import ANCHOR_KEY, compute_hash
 
 

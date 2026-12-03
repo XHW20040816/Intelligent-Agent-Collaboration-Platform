@@ -2,13 +2,17 @@ import hashlib
 
 from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.deps import get_db, require_user
+from app.core.captcha import create_captcha
 from app.schemas.auth import (
-    RegisterRequest, LoginRequest, RefreshRequest, PasswordChange,
+    LoginRequest,
+    PasswordChange,
     RecoveryLoginRequest,
+    RefreshRequest,
+    RegisterRequest,
 )
 from app.services import auth_service
-from app.core.captcha import create_captcha
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 

@@ -1,21 +1,27 @@
+import secrets
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, select, update
-from datetime import datetime, timezone
-import secrets
 from loguru import logger
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.deps import get_db
+from app.core.time_utils import iso_utc
 from app.models.agent import Agent
 from app.schemas.agent import (
-    AgentCreate, AgentUpdate, AgentStatus,
-    encrypt_api_key, decrypt_api_key,
-    mask_encrypted_key, mask_api_key,
+    AgentCreate,
+    AgentStatus,
+    AgentUpdate,
+    decrypt_api_key,
+    encrypt_api_key,
+    mask_api_key,
+    mask_encrypted_key,
 )
-from app.core.time_utils import iso_utc
 from app.services.agent_service import (
-    refresh_all_agent_status,
     check_heartbeat_and_update,
+    refresh_all_agent_status,
     schedule_discovery_index_rebuild,
 )
 
@@ -344,8 +350,8 @@ async def delete_agent(agent_id: str, db: AsyncSession = Depends(get_db)):
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
 
-    from app.models.task import SubTask
     from app.models.message import Message
+    from app.models.task import SubTask
 
     # 批量删除，避免消息较多时逐行 IO 导致请求超时
     await db.execute(

@@ -1,24 +1,30 @@
 import asyncio
 import uuid
 from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
 from loguru import logger
-from app.api.deps import get_db, require_user, can_access_owned
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import can_access_owned, get_db, require_user
 from app.config import settings
-from app.core.execution_engine import execute_task, _fail_task
-from app.core.redis_client import (
-    signal_cancel, touch_task_heartbeat, clear_cancellation,
-    acquire_lock, release_lock,
-)
 from app.core.concurrency import ConcurrencyWaitTimeout, task_gate
+from app.core.execution_engine import _fail_task, execute_task
+from app.core.redis_client import (
+    acquire_lock,
+    clear_cancellation,
+    release_lock,
+    signal_cancel,
+    touch_task_heartbeat,
+)
 from app.core.submit_limits import check_submit_quota
-from app.models.task import Task as TaskModel, SubTask
-from app.models.intent import Intent
-from app.models.project import Project
 from app.models.agent import Agent
+from app.models.intent import Intent
 from app.models.message import Message
+from app.models.project import Project
+from app.models.task import SubTask
+from app.models.task import Task as TaskModel
 
 router = APIRouter(prefix="/executions", tags=["executions"])
 

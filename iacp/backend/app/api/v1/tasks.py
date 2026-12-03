@@ -1,14 +1,18 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.deps import (
-    get_db, require_user, can_access_owned, owner_query_filter,
+    can_access_owned,
+    get_db,
+    owner_query_filter,
+    require_user,
 )
+from app.core.time_utils import iso_utc
+from app.models.intent import Intent
+from app.models.task import Task as TaskModel
 from app.schemas.task import TaskCreate
 from app.services.task_service import create_task_from_intent, get_task
-from app.models.task import Task as TaskModel
-from app.models.intent import Intent
-from app.core.time_utils import iso_utc
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
 

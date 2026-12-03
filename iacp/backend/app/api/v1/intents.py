@@ -1,19 +1,23 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.deps import (
-    get_db, require_user, can_access_owned, owner_query_filter,
+    can_access_owned,
+    get_db,
+    owner_query_filter,
+    require_user,
 )
-from app.schemas.intent import IntentCreate
-from app.services.intent_service import create_intent
-from app.models.intent import Intent
-from app.models.project import Project
-from app.models.task import Task, SubTask
-from app.models.message import Message
-from app.core.time_utils import iso_utc
 from app.core.skill_loader import extract_trigger_tokens
 from app.core.submit_limits import check_submit_quota
+from app.core.time_utils import iso_utc
+from app.models.intent import Intent
+from app.models.message import Message
+from app.models.project import Project
+from app.models.task import SubTask, Task
+from app.schemas.intent import IntentCreate
+from app.services.intent_service import create_intent
 
 router = APIRouter(prefix="/intents", tags=["intents"])
 

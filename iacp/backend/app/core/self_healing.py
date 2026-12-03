@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import time
 from enum import Enum
-from typing import Callable, Awaitable, Any
+from typing import Any, Awaitable, Callable
+
 from loguru import logger
 
 

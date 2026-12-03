@@ -1,5 +1,6 @@
 """执行结果验证器测试。"""
 import pytest
+
 from app.core.validator import (
     validate_execution_result,
     validate_execution_result_simple,

@@ -121,7 +121,9 @@ def test_custom_role_runtime_permissions():
 
 def test_permissions_matrix():
     from app.core.permissions import (
-        has_permission, permissions_for_role, required_permission,
+        has_permission,
+        permissions_for_role,
+        required_permission,
     )
 
     assert has_permission("admin", "anything")
