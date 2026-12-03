@@ -422,8 +422,9 @@ cd iacp/frontend && npm run e2e
 | `frontend` | Node 22，`npm ci` → `npm run lint` → `npm test`（vitest 覆盖率阈值 18/18/27/18）→ `npm run build` |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
 
-本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）与
-分支保护配置说明 `docs/BRANCH_PROTECTION.md`（必需检查：backend / frontend / e2e 三个作业）。
+本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）。
+分支保护已在 GitHub 上以 Ruleset 启用（`Required CI`）：main 禁止删除与 force push，且 `backend` / `frontend` /
+`e2e` 三个必需检查通过后更新才被接受；配置细则见 `docs/BRANCH_PROTECTION.md`。
 
 
 `analysis/output/` 包含按智能体、模块、级别、标签等维度的统计报表（CSV）及图表（PNG）。`backend/logs/` 下的
