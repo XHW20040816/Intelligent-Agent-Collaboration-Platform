@@ -16,6 +16,7 @@ from app.api.v1.roles import router as roles_router
 from app.api.v1.audit_logs import router as audit_router
 from app.api.v1.permission_admin import router as permission_admin_router
 from app.api.v1.conflicts import router as conflicts_router
+from app.api.v1.storage_admin import router as storage_admin_router
 
 api_router = APIRouter()
 
@@ -41,3 +42,4 @@ api_router.include_router(roles_router)
 api_router.include_router(audit_router)
 api_router.include_router(permission_admin_router)
 api_router.include_router(conflicts_router)
+api_router.include_router(storage_admin_router)

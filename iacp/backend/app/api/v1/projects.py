@@ -80,8 +80,17 @@ def _extract_zip_to_dir(zip_path: Path, project_dir: Path) -> list[dict]:
     """流式解压 zip（在线程池中执行），按实际写入字节计数防止 zip bomb。
 
     不信任条目声明的 file_size，逐块读取并累计真实解压大小；任一文件或总量
-    超限立即中止，由调用方清理项目目录。
+    超限立即中止，由调用方清理项目目录。解压前先做内容级检测：嵌套归档
+    递归深度与可执行魔数（见 zip_inspect）。
     """
+    from app.config import settings as _settings
+    from app.services.zip_inspect import inspect_zip_safety
+
+    inspect_zip_safety(
+        zip_path,
+        max_depth=_settings.zip_max_nested_depth,
+        reject_executables=_settings.zip_reject_executables,
+    )
     file_infos: list[dict] = []
     total_written = 0
     with zipfile.ZipFile(zip_path, "r") as zf:
