@@ -97,8 +97,15 @@ async def knowledge_search(
 
 @router.post("/clear")
 async def knowledge_clear(request: Request, db: AsyncSession = Depends(get_db)):
-    """清空证据层。"""
+    """清空证据层（仅管理员）。
+
+    clear_knowledge_base 删除的是整个 collection——包含所有用户的证据数据，
+    而证据层存的是任务产物（生成代码、配置、可能含凭据）。这是一次
+    不可逆的全库破坏性操作，必须收紧到管理员，不能只要求登录。
+    """
     user = require_user(request)
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可清空知识库证据层")
     count = await asyncio.to_thread(clear_knowledge_base)
     await record(
         db,

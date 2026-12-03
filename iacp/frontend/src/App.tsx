@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, lazy, Suspense } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import {
   Layout,
@@ -11,6 +11,7 @@ import {
   Tooltip,
   Modal,
   Input,
+  Spin,
 } from 'antd';
 import {
   LogoutOutlined,
@@ -40,7 +41,10 @@ import ArgoMark from './components/ArgoLogo';
 import Dashboard from './pages/Dashboard';
 import Agents from './pages/Agents';
 import Intents from './pages/Intents';
-import Tasks from './pages/Tasks';
+// 重组件页面懒加载：流程图画布（@xyflow）与 Monaco 编辑器只在进入对应
+// 路由时才拉取对应 chunk，首屏不再下载这两块大资源。
+const Tasks = lazy(() => import('./pages/Tasks'));
+const IdeEditor = lazy(() => import('./pages/IdeEditor'));
 import Executions from './pages/Executions';
 import Knowledge from './pages/Knowledge';
 import Messages from './pages/Messages';
@@ -48,7 +52,6 @@ import Examples from './pages/Examples';
 import Skills from './pages/Skills';
 import IntentManage from './pages/IntentManage';
 import Projects from './pages/Projects';
-import IdeEditor from './pages/IdeEditor';
 import Health from './pages/Health';
 import ApiDocs from './pages/ApiDocs';
 import Users from './pages/Users';
@@ -60,6 +63,15 @@ import { useTaskNotifications } from './hooks/useTaskNotifications';
 import AriaLiveMirror from './components/AriaLiveMirror';
 
 const { Sider, Content, Header } = Layout;
+
+/** 懒加载路由的分隔 fallback：antd Spin 居中。 */
+function PageFallback() {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'center', padding: '96px 0' }}>
+      <Spin size="large" />
+    </div>
+  );
+}
 
 function MainLayout() {
   const navigate = useNavigate();
@@ -238,10 +250,24 @@ function MainLayout() {
             <Route path="/agents" element={<Agents />} />
             <Route path="/intents" element={<Intents />} />
             <Route path="/projects" element={<Projects />} />
-            <Route path="/ide" element={<IdeEditor />} />
+            <Route
+              path="/ide"
+              element={
+                <Suspense fallback={<PageFallback />}>
+                  <IdeEditor />
+                </Suspense>
+              }
+            />
             <Route path="/intent-manage" element={<IntentManage />} />
             <Route path="/examples" element={<Examples />} />
-            <Route path="/tasks" element={<Tasks />} />
+            <Route
+              path="/tasks"
+              element={
+                <Suspense fallback={<PageFallback />}>
+                  <Tasks />
+                </Suspense>
+              }
+            />
             <Route path="/executions" element={<Executions />} />
             <Route path="/knowledge" element={<Knowledge />} />
             <Route
