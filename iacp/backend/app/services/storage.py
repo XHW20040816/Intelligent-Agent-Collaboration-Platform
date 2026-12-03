@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import tarfile
 import time
@@ -57,6 +58,21 @@ class BaseStorage:
         raise NotImplementedError
 
     def health(self) -> dict:  # pragma: no cover
+        raise NotImplementedError
+
+    def delete(self, key: str, retention_days: int = 7) -> dict:  # pragma: no cover
+        """软删除：对象移入 trash/ 前缀，保留 retention_days 天。"""
+        raise NotImplementedError
+
+    def restore(self, key: str) -> dict:  # pragma: no cover
+        """从回收站恢复对象。"""
+        raise NotImplementedError
+
+    def list_trash(self) -> list[dict]:  # pragma: no cover
+        raise NotImplementedError
+
+    def purge_expired(self, retention_days: int = 7) -> dict:  # pragma: no cover
+        """物理删除超过保留期的回收站对象（生命周期策略兜底）。"""
         raise NotImplementedError
 
 
@@ -108,6 +124,60 @@ class LocalStorage(BaseStorage):
         except Exception as exc:  # 只读挂载、NAS 掉线都会落到这里
             ok, detail = False, f"{type(exc).__name__}: {exc}"
         return {"backend": self.backend, "writable": ok, "detail": detail}
+
+    # ── 回收站（本地实现：trash/ 子目录 + manifest 侧车文件） ──────────
+    TRASH_PREFIX = "trash/"
+
+    def _trash_manifest(self, key: str) -> Path:
+        return self._path(f"{self.TRASH_PREFIX}{key}.manifest.json")
+
+    def delete(self, key: str, retention_days: int = 7) -> dict:
+        src = self._path(key)
+        if not src.exists():
+            raise StorageError(f"对象不存在: {key}")
+        trash_path = self._path(f"{self.TRASH_PREFIX}{key}")
+        trash_path.parent.mkdir(parents=True, exist_ok=True)
+        src.replace(trash_path)
+        purge_at = time.time() + retention_days * 86400
+        self._trash_manifest(key).write_text(
+            json.dumps({"key": key, "deleted_at": time.time(), "purge_at": purge_at},
+                       ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return {"key": key, "trash_key": f"{self.TRASH_PREFIX}{key}", "purge_at": purge_at}
+
+    def restore(self, key: str) -> dict:
+        trash_path = self._path(f"{self.TRASH_PREFIX}{key}")
+        if not trash_path.exists():
+            raise StorageError(f"回收站中不存在: {key}")
+        target = self._path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        trash_path.replace(target)
+        self._trash_manifest(key).unlink(missing_ok=True)
+        return {"key": key, "restored": True}
+
+    def list_trash(self) -> list[dict]:
+        items = []
+        trash_root = self._path(self.TRASH_PREFIX)
+        if not trash_root.exists():
+            return items
+        for manifest in trash_root.rglob("*.manifest.json"):
+            try:
+                items.append(json.loads(manifest.read_text(encoding="utf-8")))
+            except (json.JSONDecodeError, OSError):
+                continue
+        return sorted(items, key=lambda x: x.get("deleted_at", 0), reverse=True)
+
+    def purge_expired(self, retention_days: int = 7) -> dict:
+        now = time.time()
+        deleted = []
+        for item in self.list_trash():
+            if item.get("purge_at", 0) <= now:
+                trash_path = self._path(f"{self.TRASH_PREFIX}{item['key']}")
+                trash_path.unlink(missing_ok=True)
+                self._trash_manifest(item["key"]).unlink(missing_ok=True)
+                deleted.append(item["key"])
+        return {"purged": deleted}
 
 
 class OssStorage(BaseStorage):
@@ -181,6 +251,60 @@ class OssStorage(BaseStorage):
                     "endpoint": self.endpoint, "ok": False,
                     "detail": f"{type(exc).__name__}: {exc}"}
 
+    # ── 回收站（OSS 实现：copy 到 trash/ 前缀 + 生命周期规则代码就绪） ──
+    TRASH_PREFIX = "trash/"
+
+    def delete(self, key: str, retention_days: int = 7) -> dict:
+        full = self._key(key)
+        trash_full = f"{self.prefix}/{self.TRASH_PREFIX}{key}" if self.prefix else f"{self.TRASH_PREFIX}{key}"
+        bucket = self._bucket()
+        bucket.copy_object(self.bucket_name, full, trash_full)
+        bucket.delete_object(full)
+        purge_at = time.time() + retention_days * 86400
+        return {"key": key, "trash_key": trash_full, "purge_at": purge_at}
+
+    def restore(self, key: str) -> dict:
+        trash_full = f"{self.prefix}/{self.TRASH_PREFIX}{key}" if self.prefix else f"{self.TRASH_PREFIX}{key}"
+        full = self._key(key)
+        bucket = self._bucket()
+        bucket.copy_object(self.bucket_name, trash_full, full)
+        bucket.delete_object(trash_full)
+        return {"key": key, "restored": True}
+
+    def list_trash(self) -> list[dict]:
+        bucket = self._bucket()
+        prefix = f"{self.prefix}/{self.TRASH_PREFIX}" if self.prefix else self.TRASH_PREFIX
+        items = []
+        for obj in bucket.list_objects(prefix=prefix).object_list:
+            if obj.key.endswith(".manifest.json"):
+                continue
+            items.append({"key": obj.key[len(prefix):], "trash_key": obj.key,
+                          "size": obj.size, "deleted_at": None, "purge_at": None})
+        return items
+
+    def purge_expired(self, retention_days: int = 7) -> dict:
+        # 生产联调项：依赖 OSS 生命周期规则自动过期 trash/ 前缀对象；
+        # 代码侧按 manifest 的 purge_at 删除（与本地实现对齐）。
+        bucket = self._bucket()
+        purged = []
+        for item in self.list_trash():
+            if item.get("purge_at") and item["purge_at"] <= time.time():
+                bucket.delete_object(item["trash_key"])
+                purged.append(item["key"])
+        return {"purged": purged}
+
+    def setup_lifecycle_rule(self, days: int = 7) -> dict:
+        """为 trash/ 前缀配置 OSS 生命周期规则（生产联调项：需真实 bucket 验证）。"""
+        try:
+            import oss2
+
+            rule = oss2.models.LifecycleRule(f"trash-expiry-{days}", days,
+                                             prefix=f"{self.prefix}/{self.TRASH_PREFIX}".strip("/") + "/")
+            self._bucket().put_bucket_lifecycle([rule])
+            return {"ok": True, "rule": f"trash/{days}d"}
+        except Exception as exc:
+            return {"ok": False, "detail": f"{type(exc).__name__}: {exc}"}
+
 
 def _local_root_default() -> Path:
     from app.core.paths import uploads_root
@@ -196,6 +320,14 @@ def build_storage() -> BaseStorage:
     if backend in ("", "local", "disk", "nas"):
         root = (settings.storage_local_root or "").strip()
         return LocalStorage(root or _local_root_default())
+    if backend in ("fake", "fake-oss"):
+        # 本机测试用内存后端：语义与 OSS 分支一致，不产生任何外部请求
+        from app.services.storage_fake import FakeOssStorage
+
+        return FakeOssStorage(
+            bucket=settings.oss_bucket or "fake-bucket",
+            prefix=settings.oss_prefix,
+        )
     if backend in ("oss", "aliyun_oss"):
         return OssStorage(
             endpoint=settings.oss_endpoint,

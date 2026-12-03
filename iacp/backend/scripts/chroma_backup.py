@@ -81,6 +81,28 @@ def restore(in_path: str, force: bool = False) -> None:
     print(f"restore ok: {collection.count()} vectors")
 
 
+def verify(in_path: str) -> None:
+    """校验备份文件完整性：结构、校验和与 embedding 维度一致性（不写库）。"""
+    payload = json.loads(Path(in_path).read_text(encoding="utf-8"))
+    for key in ("collection", "count", "ids", "documents", "metadatas", "embeddings", "sha256"):
+        if key not in payload:
+            raise SystemExit(f"备份文件缺少字段: {key}")
+    core = {k: payload[k] for k in ("collection", "count", "ids", "documents", "metadatas", "embeddings")}
+    digest = hashlib.sha256(json.dumps(core, ensure_ascii=False).encode("utf-8")).hexdigest()
+    if payload["sha256"] != digest:
+        raise SystemExit("校验失败：sha256 与内容不符（文件可能被篡改或截断）")
+    n = len(payload["ids"])
+    if n != payload["count"]:
+        raise SystemExit(f"校验失败：ids 数量 {n} 与声明 count {payload['count']} 不符")
+    for field in ("documents", "metadatas", "embeddings"):
+        if len(payload[field]) != n:
+            raise SystemExit(f"校验失败：{field} 数量与 ids 不一致")
+    dims = {len(e) for e in payload["embeddings"] if e is not None}
+    if len(dims) > 1:
+        raise SystemExit(f"校验失败：embedding 维度不一致 {sorted(dims)}")
+    print(f"verify ok: {n} vectors, embedding dim={next(iter(dims), '?')}, sha256 match")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -89,8 +111,12 @@ if __name__ == "__main__":
     r = sub.add_parser("restore")
     r.add_argument("--in", dest="inp", required=True)
     r.add_argument("--force", action="store_true")
+    v = sub.add_parser("verify", help="校验备份文件完整性（不写库）")
+    v.add_argument("--in", dest="inp", required=True)
     args = parser.parse_args()
     if args.cmd == "backup":
         backup(args.out)
-    else:
+    elif args.cmd == "restore":
         restore(args.inp, args.force)
+    else:
+        verify(args.inp)
