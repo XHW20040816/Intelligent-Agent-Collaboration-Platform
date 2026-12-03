@@ -30,6 +30,8 @@
 
 - **意图转译五元组**：将自然语言解析为「目标 / 约束 / 资源 / 优先级 / 验证条件」结构化 JSON，并提取语义上下文（领域、术语、非功能约束、置信度）。
 - **任务编排 DAG**：将子任务构建为有向无环图，自动校验依赖合法性与环检测，按拓扑顺序调度执行。
+- **项目级文件规划**：意图解析同时生成 `project_spec`（文件树、入口点、节点文件归属），检查文件冲突与遗漏，避免多 Agent 产物无法拼接。
+- **沙箱验证与修复**：对生成项目执行编译、静态 import 检查及可选启动验证；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
 - **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信。
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_only → description_only）、自适应重试。
 - **三层知识库**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系。三层协同为意图解析与执行提供上下文增强。
@@ -64,9 +66,10 @@
 │   ├── backend/
 │   │   ├── app/
 │   │   │   ├── api/v1/              # REST + WebSocket 路由
-│   │   │   │   ├── auth.py users.py agents.py intents.py tasks.py
-│   │   │   │   ├── executions.py skills.py projects.py knowledge.py
-│   │   │   │   └── messages.py config.py websocket.py router.py
+│   │   │   │   ├── auth.py users.py roles.py audit_logs.py
+│   │   │   │   ├── agents.py intents.py tasks.py executions.py
+│   │   │   │   ├── skills.py projects.py knowledge.py messages.py
+│   │   │   │   └── config.py websocket.py router.py
 │   │   │   ├── core/                # 核心能力
 │   │   │   │   ├── intent_parser.py        # 意图解析
 │   │   │   │   ├── task_orchestrator.py    # DAG 编排
@@ -78,10 +81,13 @@
 │   │   │   │   ├── llm_wiki.py             # LLMWiki 知识整理层
 │   │   │   │   ├── ontology.py             # Ontology 业务本体层
 │   │   │   │   ├── knowledge_base.py       # 三层知识库编排器
-│   │   │   │   ├── agent_discovery.py      # 智能体注册与发现
-│   │   │   │   ├── sanitize.py             # 消息落库脱敏
+│   │   │   │   ├── agent_discovery.py      # 智能体注册与语义发现
+│   │   │   │   ├── agent_scheduler.py      # 负载/容量/心跳/成功率调度
+│   │   │   │   ├── agent_race.py           # 多 Agent 竞速与结果择优
+│   │   │   │   ├── project_manifest.py     # 项目文件清单与归属检查
+│   │   │   │   ├── sandbox.py container.py # 编译/启动验证与容器隔离
 │   │   │   │   ├── skill_loader.py llm_client.py validator.py
-│   │   │   │   ├── jwt_utils.py auth_middleware.py redis_client.py
+│   │   │   │   ├── jwt_utils.py jwt_keys.py totp.py permissions.py
 │   │   │   │   ├── concurrency.py          # 并发闸门（排队/超时/快照）
 │   │   │   │   └── paths.py                # PROJECTS_ROOT 产物根路径
 │   │   │   ├── models/              # SQLAlchemy 模型
@@ -89,7 +95,8 @@
 │   │   │   ├── services/            # 业务服务层（含 storage.py：local/OSS 双后端）
 │   │   │   └── config.py main.py
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
-│   │   ├── scripts/                 # 运维脚本（archive_to_oss.py、pg_backup.py、rotate_jwt_key.py）
+│   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
+│   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
 │   │   ├── tests/                   # 单元测试（45 个 test_*.py、401 项用例）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
@@ -115,35 +122,8 @@
 │   │   ├── cpolar/                  # 公网演示：2 条隧道模板 + 启停/探活脚本（见其 README）
 │   │   ├── aliyun/                  # 阿里云：terraform(ECS/RDS/Tair/OSS/NAS) + 生产 compose + 预检
 │   │   └── systemd/iacp-agents.service   # Agent 进程守护
-│   └── docker-compose.yml           # 本地 PostgreSQL + Redis 依赖
+│   └── docker-compose.yml           # PostgreSQL + Redis + 后端 + Nginx 前端编排
 ├── picture/                         # 页面配图资源
-├── 项目论文/                        # 论文与配图
-├── .trae/                           # Trae IDE 工程配置与技能库
-│   └── skills/                      # 内置 Skill 集合（每个子目录含 SKILL.md）
-│       ├── banner-design/                   # 横幅/Banner 设计
-│       ├── brainstorming/                   # 需求/设计头脑风暴
-│       ├── brand/                           # 品牌识别与文案
-│       ├── chinese-thesis-workbench/        # 中文本科论文标准化工作台
-│       ├── design/                          # 综合设计能力
-│       ├── design-system/                   # 设计令牌与组件规范
-│       ├── dispatching-parallel-agents/     # 并行子代理调度
-│       ├── executing-plans/                 # 执行实施计划
-│       ├── finishing-a-development-branch/  # 收尾开发分支（合并/PR）
-│       ├── karpathy-guidelines/             # 编码行为准则
-│       ├── pptxgenjs/                        # PptxGenJS 生成 PPTX 技能与示例
-│       ├── receiving-code-review/           # 接收代码评审反馈
-│       ├── requesting-code-review/          # 发起代码评审
-│       ├── slides/                          # 策略型 HTML 演示
-│       ├── subagent-driven-development/     # 子代理驱动开发
-│       ├── systematic-debugging/            # 系统化调试
-│       ├── test-driven-development/         # 测试驱动开发
-│       ├── ui-styling/                      # UI 样式（shadcn/Tailwind）
-│       ├── ui-ux-pro-max/                   # UI/UX 设计智能
-│       ├── using-git-worktrees/             # 使用 git worktree 隔离工作区
-│       ├── using-superpowers/               # 技能发现与使用
-│       ├── verification-before-completion/  # 完成前验证
-│       ├── writing-plans/                   # 编写实施计划
-│       └── writing-skills/                  # 编写/校验 Skill
 ├── .venv/                           # 项目级 Python 虚拟环境
 ```
 
@@ -153,14 +133,15 @@
 
 ### 1. 环境要求
 
-- Python 3.12+
-- Node.js 20.19+ 或 22.12+（前端构建与开发服务器要求）
+- Python 3.11+（CI 使用 3.11，Docker 镜像使用 3.12）
+- Node.js 22 LTS（推荐，与 CI 一致；Vite 最低要求为 20.19+ 或 22.12+）
 - Redis（自愈、心跳、任务状态依赖）
-- PostgreSQL（生产）或直接使用内置 SQLite（开发，`iacp.db`）
+- PostgreSQL（生产及 Compose 默认）或 SQLite（开发，`iacp.db`）
 - 可用的 LLM API Key（OpenAI 兼容或 Anthropic）
+- 可选：Docker Desktop / Docker Engine（启动依赖、全栈编排及生成代码的容器隔离验证）
 
-> 也可在 `iacp/` 下执行 `docker compose up -d` 一键启动 PostgreSQL 与 Redis；
-> 该 compose 的数据库连接串为 `postgresql+asyncpg://iacp:iacp_dev@localhost:5432/iacp`。
+> 只需本地 PostgreSQL 与 Redis 时，在 `iacp/` 下执行 `docker compose up -d postgres redis`。
+> Compose 默认数据库连接串为 `postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/iacp`，Redis 为 `redis://127.0.0.1:6379/0`；两个端口均只绑定宿主回环地址。
 
 ### 2. 安装依赖
 
@@ -173,10 +154,12 @@ pip install -r requirements.txt
 
 ### 3. 配置环境变量（`iacp/backend/.env`）
 
+先复制模板：`Copy-Item .env.example .env`（PowerShell），再按下述说明填写。完整可选项以 `.env.example` 为准。
+
 ```env
 # 数据库
-DATABASE_URL=postgresql+asyncpg://iacp:iacp_dev@localhost:5432/iacp
-REDIS_URL=redis://localhost:6379/0
+DATABASE_URL=postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/iacp
+REDIS_URL=redis://127.0.0.1:6379/0
 
 # 安全
 ENCRYPTION_KEY=<Fernet 密钥，44 字符>
@@ -186,8 +169,8 @@ JWT_SECRET_KEY=<随机密钥>
 # CORS（主前端与独立 IDE 前端地址）
 CORS_ORIGINS=http://localhost:5173,http://localhost:5174
 
-# 后端意图解析模型（数据库 Agent 模型配置不可用时回退）
-# 优先级：数据库中已配置模型的 Agent > 以下后端环境变量
+# 后端意图解析专用模型
+# 同时配置 LLM_MODEL + LLM_API_KEY 时优先使用；否则回退到数据库中可用 Agent 的模型配置
 LLM_PROVIDER=openai
 LLM_API_KEY=
 LLM_MODEL=
@@ -210,7 +193,7 @@ BOOTSTRAP_ADMIN_TOKEN=
 ```
 
 > 生产/答辩环境建议使用锁定依赖安装：`pip install -r requirements.lock.txt`。
-> 数据库结构只由 Alembic 管理，首次部署或换库后必须执行 `alembic upgrade head`（当前 head：`e5f6a7b8c9d0`）；应用启动时只会检查表是否齐全，不再自动建表。
+> 数据库结构只由 Alembic 管理，首次部署或换库后必须执行 `alembic upgrade head`（当前 head：`b2c3d4e5f6a8`）；应用启动时会检查关键表、列及迁移版本，不会自动建表。
 
 生成 Fernet 密钥：
 
@@ -218,7 +201,7 @@ BOOTSTRAP_ADMIN_TOKEN=
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-后端意图解析优先使用数据库中配置了模型的 Agent 配置；数据库配置均不可用时，回退到上述 `LLM_PROVIDER`、`LLM_API_KEY`、`LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_FORMAT` 后端环境变量。该配置只用于后端意图解析，不会替代 Agent 执行模型配置。
+后端意图解析在同时配置 `LLM_MODEL` 与 `LLM_API_KEY` 时固定使用该专用模型；否则从数据库中选择有模型配置的可用 Agent（在线/忙碌优先，再按注册时间）。`LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_API_FORMAT` 用于补全该专用模型配置。环境变量只负责后端意图解析，不会替代 Agent 执行模型配置。
 
 Agent 执行侧必须通过进程环境变量选择模型提供商（也可由 `launch_agents.py` 从 `backend/.env` 读取后注入子进程）：
 
@@ -239,6 +222,7 @@ ANTHROPIC_MAX_TOKENS=8192
 ```bash
 cd iacp/backend
 alembic upgrade head
+python scripts/seed_skills.py       # 全新环境导入 backend/skills；幂等，可重复执行
 uvicorn app.main:app --reload --port 8010
 ```
 
@@ -267,12 +251,14 @@ npm ci
 npm run dev
 ```
 
-两套前端需分别启动。主前端访问 `http://localhost:5173`；独立 IDE 的访问端口以其 `vite.config.ts` 中的 `server.port` 为准。
+两套前端需分别启动。主前端访问 `http://localhost:5173`，其 `/api/v1` 开发代理默认指向 `http://localhost:8010`，可用 `VITE_BACKEND_ORIGIN` 覆盖。独立 IDE 访问 `http://localhost:5174`，但当前 `ide-frontend/vite.config.ts` 的 `/api` 代理硬编码为 `http://localhost:8000`；若后端按上述命令运行在 8010，需先把该 `target` 改为 8010（或让后端监听 8000）。
 
 ### 6. 启动智能体（按需逐个启动）
 
 ```bash
 cd iacp
+# Agent 默认连接 8000；后端按本文使用 8010 时必须显式覆盖
+$env:PLATFORM_URL="http://localhost:8010/api/v1"
 # 每个 Agent 进程需与后端配置相同的注册令牌；注册成功后会切换为专属令牌
 $env:AGENT_TOKEN="<与 backend/.env 一致>"
 $env:AGENT_TASK_TOKEN="<与 backend/.env 一致，可为空>"
@@ -291,10 +277,11 @@ python agents/plan_agent/main.py     # 8005（可选，启用规划节点）
 
 ```powershell
 cd iacp
+$env:PLATFORM_URL="http://localhost:8010/api/v1"
 python launch_agents.py
 ```
 
-`agents.json` 的 `provider` 为空时，`launch_agents.py` 会回退使用当前 shell 的 `LLM_PROVIDER`。若 `backend/.env` 缺少对应 `*_API_KEY` / `*_MODEL`，会打印警告，需在启动 Agent 的进程环境变量中补齐模型配置，或直接在 shell 中启动并注入环境变量。`launch_agents.py` 仅从 `backend/.env` 读取注册/任务令牌与 provider 模型配置，不会读取 Agent 本地 `.env`。
+`agents.json` 的 `provider` 为空时，`launch_agents.py` 会回退使用当前 shell 的 `LLM_PROVIDER`；所有 Agent 都未配置 provider 且 shell 也未设置时，启动器会直接拒绝启动。若 `backend/.env` 缺少对应 `*_API_KEY` / `*_MODEL`，会打印警告，需在进程环境变量中补齐。`launch_agents.py` 仅从 `backend/.env` 读取注册/任务令牌与 provider 模型配置，不会读取 Agent 本地 `.env`；`PLATFORM_URL` 默认是 `http://localhost:8000/api/v1`，非 8000 后端必须显式设置。
 
 若 `plan_agent` 在线，创建任务时会先执行规划节点（`plan_0`），其规划结果作为后续子任务的依赖上下文注入 DAG；未启动 `plan_agent` 时沿用内置任务编排。
 
@@ -307,7 +294,8 @@ python launch_agents.py
 | 路由 | 功能 |
 | --- | --- |
 | `health` | 健康检查（`GET /health` 与 `GET /api/v1/health`） |
-| `auth` / `users` | JWT 登录、刷新令牌、改密/管理员重置密码、MFA、用户与角色管理 |
+| `auth` / `users` | JWT 登录、刷新令牌、改密/管理员重置密码、MFA、用户管理 |
+| `roles` / `audit-logs` | 角色与权限矩阵管理、结构化审计日志查询 |
 | `agents` | 智能体注册、发现、心跳、状态查询 |
 | `intents` | 自然语言意图解析 |
 | `tasks` | 任务（DAG）创建、查询、取消 |
@@ -330,10 +318,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-当前实测口径：**45 个测试文件、401 项用例，401 通过、0 失败、0 跳过，约 45～63 秒**（Redis 已预热，耗时随 Chroma/Redis 预热波动）。
-其中自愈 17 项、结果校验 15 项、存储后端 9 项、邮件通知 11 项；安全与权限 6 项、审计与角色变更 2 项、负载调度与并行竞速 8 项；第 37 轮新增上传路由、角色越权、密码生命周期、TOTP 防重放、JWT 轮换锁、健康脱敏与静态 API_TOKEN 移除 7 项。
-`tests/test_round35_model_routing.py::test_env_config_beats_first_agent` 曾因模型名 `env-model` 未给
-`base_url` 失败，现已在该用例中显式配置 `llm_base_url`，复跑通过。
+测试规模：**45 个测试文件、401 项用例**。覆盖自愈、结果校验、存储后端、邮件通知、安全与权限、审计与角色变更、负载调度、并行竞速、上传路由、密码生命周期、TOTP 防重放、JWT 轮换及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -347,12 +332,13 @@ npm run test:coverage   # 生成 coverage/
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
 - `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 桩（antd 响应式组件在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 当前口径：**7 个测试文件、21 项用例全部通过，约 8 秒**（首轮冷启动约 98 秒，主要耗在 antd 依赖预构建）。
+- 测试规模：**7 个测试文件、21 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
   - `src/pages/__tests__/Login.test.tsx`（6 项）：登录页默认态、切注册后出现昵称与引导令牌、必填与长度校验、中英文切换与 `iacp_lang` 持久化。
   - `src/pages/__tests__/Users.test.tsx`（4 项）：用户列表渲染、管理员行禁用按钮为 disabled、禁用普通用户时二次确认后调用状态接口、关键词过滤。
   - `src/__tests__/useDraft.test.ts`（4 项）：输入 500ms 后落盘、重新挂载检测草稿且不覆盖输入、restore/discard、超 7 天过期清理。
   - `src/__tests__/tokenStore.test.ts`（4 项）：三键落盘、refresh 为空不覆盖、clear 清空、`iacp_user` 非法 JSON 容错。
-- 覆盖边界：登录/注册、用户管理、离线草稿与登录态存储契约；仪表盘、任务编排、知识库等页面尚未编写组件测试。
+  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）：首页统计、任务状态与子任务、三层知识视图的基础渲染。
+- 覆盖边界：当前以登录/注册、用户管理、离线草稿、登录态存储和核心页面基础渲染为主，复杂 DAG 交互与完整执行链路主要由 E2E 覆盖。
 
 ### 静态检查（ESLint 9）
 
@@ -364,8 +350,8 @@ npm run lint:fix
 
 - 配置在 `eslint.config.js`（flat config）：`@eslint/js` + `typescript-eslint` recommended，叠加
   `react-hooks/rules-of-hooks`（error）与 `exhaustive-deps`（warn）。
-- 当前口径：**0 error、0 warning**。警告均为存量页面的 `any` 与 `useEffect` 依赖数组，按计划渐进整改；
-  `max-warnings` 先设为 30，避免历史债一次性把流水线打红。
+- 检查范围为 `src` 与 `e2e`，`--max-warnings 30` 用于控制历史警告阈值；实际结果以当次 lint 输出为准。
+- 可一次执行 `npm run verify`，依次完成 ESLint、Vitest 与生产构建。
 
 ### 端到端测试（Playwright）
 
@@ -377,13 +363,13 @@ cd iacp/frontend && npm run e2e
 
 - 配置在 `playwright.config.ts`：默认复用本机 Chrome（CI 用 `E2E_CHANNEL=chromium` 的 Playwright 浏览器），
   `webServer` 自动拉起 5173，`retries: 0`、`workers: 1`，失败保留 trace 与截图。
-- 用例 23 条（`e2e/`），四组：
+- 用例 **24 条、7 个文件**（`e2e/`），四组：
   - 功能 9 条：登录页空表单校验、中英文切换、管理员真实登录；用户列表与角色/状态标签、关键词过滤、
-    管理员行禁用按钮置灰、禁用二次确认与取消；意图输入草稿刷新后恢复。
+    管理员行禁用按钮置灰、禁用二次确认与取消；意图输入草稿刷新后恢复；意图提交 → 任务创建 → 执行启动 → 完成态展示。
   - 国际化 2 条（`i18n.spec.ts`）：登录页切换英文后残留中文为 0；15 个路由逐页英文模式残留中文为 0。
-  - 无障碍 9 条（`a11y.spec.ts`）：8 个业务页 + 登录页，按 WCAG 2.1 A/AA 用 `@axe-core/playwright` 审计，当前 0 违规。
+  - 无障碍 9 条（`a11y.spec.ts`）：8 个业务页 + 登录页，按 WCAG 2.1 A/AA 用 `@axe-core/playwright` 审计。
   - 键盘 4 条（`keyboard.spec.ts`）：skip-link 跳转、菜单方向键、弹窗 Esc 关闭与焦点归还、纯键盘登录。
-- 当前口径：**23 passed，约 110 秒**，走真实 `/auth/login` 与 JWT 落盘，不使用接口 mock。
+- 登录与基础页面用例走真实 `/auth/login` 和 JWT 落盘；`fullchain.spec.ts` 仅对意图、任务、执行接口使用确定性桩数据，不依赖外部 LLM 与邮件通道。通过情况以当次 Playwright 输出为准。
 - Ant Design 双字按钮会渲染成“登 录 / 恢 复 / 取 消”，用例统一用正则匹配，避免空格差异导致选择器失效。
 
 ### 全站国际化（i18n）
@@ -404,7 +390,7 @@ cd iacp/frontend && npm run e2e
 
 ### 安全与权限（第 36 轮）
 
-- **登录风控**：按 `username` 连续失败 3 次后要求一次性图形验证码（`GET /api/v1/auth/captcha` 返回 Pillow 生成的 4 位 PNG，答案仅存 Redis 300 秒，单 worker 内存兜底）；按 `username`（5 次 / 300 秒）、来源 IP 与 `X-Device-Id` 设备指纹（各 10 次 / 300 秒）分别锁定，超限返回 429。
+- **登录风控**：按 `username` 连续失败 3 次后要求一次性图形验证码（`GET /api/v1/auth/captcha` 返回 Pillow 生成的 4 位 PNG，答案仅存 Redis 300 秒，单 worker 内存兜底）；按 `username`（5 次 / 300 秒）、来源 IP（20 次 / 300 秒）与 `X-Device-Id` 设备指纹（10 次 / 300 秒）分别锁定，超限返回 429。
 - **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；动态码经 Redis `SET NX EX 120` 单次消费，重复提交返回 401，存储不可用则 fail-closed 返回 503。页头“安全设置”提供绑定、关闭与登录密码修改界面。
 - **JWT 密钥环与自动轮换**：用 `JWT_KEY_RING`（JSON）或 `backend/.jwt_keys.json` 维护带 `kid` 与 `created_at` 的多把密钥；文件密钥环由每日任务在超过轮换周期时自动生成新钥并保留旧钥校验，环境变量环仍需人工替换；`python scripts/rotate_jwt_key.py` 可手工切换。
 - **认证边界**：业务接口只接受 Bearer JWT，旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
@@ -440,16 +426,26 @@ cd iacp/frontend && npm run e2e
 三条路线并存，按场景选：本机开发用 Docker Compose；答辩演示用 cpolar 内网穿透；正式部署用阿里云五件套。
 细则分别在 `iacp/deploy/cpolar/README.md` 与 `iacp/deploy/aliyun/README.md`，此处只列口径。
 
-### 1. 本地依赖（PostgreSQL + Redis）
+### 1. Docker Compose（本地依赖或全栈）
+
+仅启动 PostgreSQL 与 Redis，配合本机 Python / Node 开发：
 
 ```bash
 cd iacp
-docker compose up -d          # PG 5432 / Redis 6379
+docker compose up -d postgres redis
 docker compose ps
 ```
 
-后端默认连接串即 compose 中的 `postgresql+asyncpg://iacp:iacp_dev@localhost:5432/iacp`；Redis 不可用时
-`/health` 返回 `degraded`，断路器等链路会走降级分支，演示前务必确认 `redis=connected`。
+此时后端 `.env` 应显式配置为 `postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/iacp` 与 `redis://127.0.0.1:6379/0`。Redis 不可用时 `/health` 返回 `degraded`，断路器等链路会进入降级分支，演示前应确认 `redis=connected`。
+
+构建并启动 Compose 全栈（PostgreSQL、Redis、后端、Nginx 主前端）：
+
+```bash
+cd iacp
+docker compose up -d --build
+```
+
+默认入口为 `http://localhost`（可用 `WEB_PORT` 修改）。后端容器监听 8000，entrypoint 会先执行 Alembic 迁移再启动多 worker；宿主未映射 8010，API 由 Nginx 的 `/api` 反代。默认编排**不包含 5 个 Agent**，需要执行任务时须另行部署 Agent，并确保其 `PLATFORM_URL` 指向 Compose 入口、注册的 `AGENT_ENDPOINT` 能被 backend 容器访问；默认的 `http://localhost:8001`～`8005` 只适用于同主机进程，容器不能用它调用宿主机 Agent。公网或多人部署前必须设置持久化的 `JWT_SECRET_KEY`、`ENCRYPTION_KEY`、`BOOTSTRAP_ADMIN_TOKEN` 与 Agent 令牌。
 
 ### 2. 公网演示（cpolar，2 条隧道）
 
