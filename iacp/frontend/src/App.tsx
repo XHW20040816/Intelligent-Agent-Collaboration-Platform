@@ -168,7 +168,7 @@ function MainLayout() {
       <a className="skip-link" href="#main-content">
         {t('header.skip')}
       </a>
-      <Sider width={232} breakpoint="lg" collapsedWidth="0" className="app-sider">
+      <Sider width={232} breakpoint="lg" collapsedWidth={0} className="app-sider">
         <div className="app-logo">
           <div className="app-logo-badge">
             <ArgoMark size={30} />

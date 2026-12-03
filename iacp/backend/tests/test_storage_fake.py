@@ -1,5 +1,4 @@
 """Fake OSS 后端与存储回收站语义（本机验证 OSS 分支逻辑）。"""
-import uuid
 
 import pytest
 

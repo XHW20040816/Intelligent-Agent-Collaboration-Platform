@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.execution_engine import _build_context, _parse_output, execute_task
-from app.models.task import SubTask, Task
+from app.models.task import Task
 
 
 def test_build_context_includes_multifile_outputs():

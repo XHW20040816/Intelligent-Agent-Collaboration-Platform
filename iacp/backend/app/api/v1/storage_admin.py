@@ -4,7 +4,7 @@
 在 setup_lifecycle_rule 中实现，本机验证走 fake 后端。
 """
 from fastapi import APIRouter, Body, Depends, HTTPException
-from app.api.deps import get_db, require_permission
+from app.api.deps import require_permission
 from app.services.storage import (
     StorageError,
     build_storage,

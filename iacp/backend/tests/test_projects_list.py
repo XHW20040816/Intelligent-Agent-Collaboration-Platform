@@ -2,12 +2,10 @@
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
 
-from app.api.deps import async_session, engine
+from app.api.deps import engine
 from app.core import jwt_keys, redis_client
 from app.main import app
-from app.models.user import User
 
 BASE = "http://testserver"
 
@@ -25,12 +23,8 @@ async def _dispose_engine_between_loops():
 
 
 @pytest.mark.asyncio
-async def test_projects_list_second_page_returns_200():
-    async with async_session() as db:
-        admin = (
-            await db.execute(select(User).where(User.role == "admin").limit(1))
-        ).scalars().first()
-    assert admin is not None
+async def test_projects_list_second_page_returns_200(seed_users):
+    admin, _normal = seed_users
     headers = {
         "Authorization": "Bearer "
         + jwt_keys.encode({"sub": admin.id, "type": "access", "role": admin.role})

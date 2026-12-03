@@ -1,7 +1,6 @@
 """
 执行结果验证器 — 按智能体类型的预期输出 Schema 做结构 + 类型 + 内容校验。
 """
-from typing import Any
 
 from app.core.code_index import syntax_error
 

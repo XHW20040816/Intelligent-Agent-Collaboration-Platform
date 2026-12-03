@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from datetime import datetime, timezone
 
@@ -25,7 +24,6 @@ from app.core.project_manifest import (
     conflict_files,
     file_owners,
     merge_dependency_file,
-    merge_package_json,
     merge_requirements,
     normalize_node_files,
     normalize_project_spec,
@@ -105,15 +103,15 @@ def test_merge_requirements_keeps_both_sides():
     old = "fastapi==1.0\nuvicorn\n# comment\n"
     new = "fastapi==2.0\npytest\nPyJWT\n"
     merged = merge_requirements(old, new)
-    lines = [l for l in merged.splitlines() if l and not l.startswith("#")]
+    lines = [item for item in merged.splitlines() if item and not item.startswith("#")]
     # 同名包只留一次（新版本胜出），但两边的独有依赖都在
-    assert sum(1 for l in lines if l.lower().startswith("fastapi")) == 1
+    assert sum(1 for item in lines if item.lower().startswith("fastapi")) == 1
     assert "uvicorn" in merged and "pytest" in merged and "PyJWT" in merged
 
 
 def test_merge_requirements_treats_pyjwt_and_pyjwt_dash_case_as_same():
     merged = merge_requirements("pyjwt\n", "PyJWT\n")
-    assert len([l for l in merged.splitlines() if l.strip()]) == 1
+    assert len([item for item in merged.splitlines() if item.strip()]) == 1
 
 
 def test_merge_package_json_deep_merges_dependencies():
@@ -320,7 +318,6 @@ def test_build_context_no_deps_still_declares_plan():
 
 @pytest.mark.asyncio
 async def test_save_code_to_project_is_project_level(tmp_path, monkeypatch):
-    from app.api.deps import async_session
     from app.core import execution_engine as ee
     from app.models.base import Base
     from app.models.intent import Intent

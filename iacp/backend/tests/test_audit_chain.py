@@ -62,7 +62,8 @@ async def test_chain_detects_tampering(db):
         target_id=f"p-{suffix}",
         detail={"name": "original"},
     )
-    second = await audit.record(
+    # second：链上第二条记录，用于验证首条被篡改后链条断裂判定
+    second_row = await audit.record(
         db,
         actor_id=f"tamper-{suffix}",
         actor_name="ops",
@@ -72,13 +73,14 @@ async def test_chain_detects_tampering(db):
         target_id=f"k-{suffix}",
         detail={"title": "original"},
     )
-    # 直接改库模拟篡改（绕过审计 API）
+    # 直接改库模拟篡改（绕过审计 API）：篡改的是第一条，链式校验必须检出
     await db.execute(
         update(AuditLog).where(AuditLog.id == first.id).values(detail='{"name": "tampered"}')
     )
     await db.commit()
     result = await audit_chain.verify(db, limit=1000)
     assert result["valid"] is False
+    assert second_row.hash  # 第二条记录正常盖章，断裂归因于被篡改的首条
 
     # 清理测试痕迹：回滚篡改内容让链恢复可校验
     await db.execute(

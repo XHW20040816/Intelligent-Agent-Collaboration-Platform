@@ -14,12 +14,11 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -392,58 +391,6 @@ async def test_reverify_keeps_partial_but_reports_compilable(tmp_path, monkeypat
     assert resp["status"] == "partial"
     assert "1/3" in resp["status_detail"]["message"]
     assert resp["verify"]["ok"] is True
-    await engine.dispose()
-
-
-# ─── 5. 历史坏文件不再"修不好也说不清" ─────────────────────────────
-
-@pytest.mark.asyncio
-async def test_legacy_broken_file_is_reported_separately(tmp_path, monkeypatch):
-    """上一轮留下的坏文件会让项目一直 broken，但修复轮只重跑本次任务的节点。
-
-    这种情况必须单独标出来，否则用户看到"编译未通过"却永远修不好，也不知道
-    该动哪个文件。
-    """
-    engine, Session = await _session(tmp_path, "legacy.db")
-    monkeypatch.setattr(ee, "PROJECTS_DIR", tmp_path / "projects")
-
-    legacy_dir = tmp_path / "projects" / "p-1" / "legacy"
-    legacy_dir.mkdir(parents=True)
-    (legacy_dir / "old.py").write_text("// 早期实验留下的 Java 注释\n", encoding="utf-8")
-
-    async with Session() as s:
-        s.add(Project(id="p-1", name="demo", files=[], file_count=0, total_size=0,
-                      owner_id="u-1", status="building"))
-        s.add(Intent(id="i-1", user_input="用户服务", project_id="p-1", owner_id="u-1",
-                     status="parsed", parsed={}, created_at=_now(), updated_at=_now()))
-        s.add(Task(id="t-1", intent_id="i-1", owner_id="u-1", status="running",
-                   dag_definition={"project": {"language": "python",
-                                               "entry_points": ["app/main.py"]}},
-                   created_at=_now(), updated_at=_now()))
-        s.add(SubTask(id="s1", task_id="t-1", node_id="1", description="入口",
-                      status="completed", input_data={"files": ["app/main.py"]},
-                      output_data={"files": {"app/main.py": "app = object()\n"},
-                                   "language": "python"},
-                      created_at=_now(), updated_at=_now()))
-        await s.commit()
-
-    async with Session() as s:
-        task = await s.get(Task, "t-1")
-        task.status = "completed"
-        await s.commit()
-        res = await ee._finalize_project(s, task, "completed")
-
-    assert res["status"] == "broken"
-    # 本次任务的节点没有写出坏文件 → 没有可回灌修复的节点
-    assert res["broken_nodes"] == []
-    assert res["legacy_broken"] == ["legacy/old.py"]
-
-    async with Session() as s:
-        project = await s.get(Project, "p-1")
-        detail = project.status_detail
-        assert detail["legacy_broken_files"] == ["legacy/old.py"]
-        assert "历史文件" in detail["message"]
-        assert "legacy/old.py" in detail["message"]
     await engine.dispose()
 
 

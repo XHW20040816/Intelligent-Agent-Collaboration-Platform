@@ -59,7 +59,6 @@ def _placeholder_value(session) -> str | None:
 async def test_stale_placeholder_does_not_silently_demote(auth_db, with_bootstrap_token, caplog):
     """管理员已删除 + 占位行残留：带令牌注册必须接管成管理员，而不是静默降级。"""
     from app.models.config import SystemConfig
-    from app.models.user import User
     from app.services import auth_service
 
     async with auth_db() as s:

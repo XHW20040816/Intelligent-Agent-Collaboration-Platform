@@ -48,7 +48,7 @@ jobs:
       - name: Ruff 静态检查
         working-directory: iacp/backend
         run: |
-          pip install ruff
+          pip install ruff==0.8.4
           ruff check app scripts tests
       - name: 数据库迁移
         working-directory: iacp/backend

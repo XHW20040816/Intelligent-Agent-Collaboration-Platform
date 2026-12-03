@@ -19,7 +19,7 @@ from app.models.agent import Agent
 from app.models.intent import Intent
 from app.models.project import Project
 from app.models.message import Message
-from app.core.llm_client import chat_completion_with_config, resolve_model_config, resolve_first_agent_config, ModelConfig, ApiFormat
+from app.core.llm_client import chat_completion_with_config, resolve_model_config, resolve_first_agent_config
 from app.core.ioa_protocol import create_envelope, Performative, validate_envelope
 from app.core.task_orchestrator import topological_levels
 from app.core.skill_loader import get_skills_system_prompt
@@ -37,9 +37,7 @@ from app.core.redis_client import (
     release_lock,
     publish_task_status,
     publish_subtask_status,
-    publish_subtask_stream,
     check_cancellation,
-    signal_cancel,
     clear_cancellation,
     touch_task_heartbeat,
     clear_task_heartbeat,
@@ -642,7 +640,8 @@ async def execute_task(task_id: str, preclaimed: bool = False):
         return {"error": str(e)}
 
 
-from app.core.paths import projects_root
+# 中段导入：需在模块常量求值前完成 settings 加载，且避免与 paths 的循环导入
+from app.core.paths import projects_root  # noqa: E402
 
 PROJECTS_DIR = projects_root()
 
@@ -1655,6 +1654,55 @@ async def _set_subtask_state(
     result = await db.execute(stmt, execution_options={"synchronize_session": "fetch"})
     await db.commit()
     return result.rowcount > 0
+
+
+async def stream_via_agent(
+    client: "httpx.AsyncClient",
+    endpoint: str,
+    headers: dict,
+    envelope: dict,
+    *,
+    task_id: str = "",
+    subtask_id: str = "",
+) -> dict | None:
+    """流式调用 Agent 的 /task/stream（SSE），边收增量边转发到 WS。
+
+    - 端点不存在（404/405，旧版 Agent）→ 返回 None，调用方回退普通 /task；
+    - 收到 result 事件 → 返回完整 INFORM 信封（与 /task 返回体一致）；
+    - 收到 error 事件 → 返回 REJECT 信封，交给调用方做与 /task 相同的信封解析；
+    - 其他 HTTP 错误 → 抛异常，由调用方按 Agent 不可用路径处理。
+    delta 增量经 Redis 发布到 iacp:subtask:stream，供 WS 订阅者实时展示；
+    增量只用于前端进度展示，不参与结果判定。
+    """
+    from app.core.redis_client import publish_subtask_stream
+
+    url = endpoint.rstrip("/") + "/task/stream"
+    async with client.stream("POST", url, json=envelope, headers=headers) as resp:
+        if resp.status_code in (404, 405):
+            return None
+        resp.raise_for_status()
+        event = ""
+        data_lines: list[str] = []
+        async for line in resp.aiter_lines():
+            if line.startswith("event:"):
+                event = line[len("event:"):].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line[len("data:"):].strip())
+            elif not line.strip():
+                # 空行 = SSE 事件结束
+                if data_lines:
+                    payload = "".join(data_lines)
+                    if event == "delta":
+                        try:
+                            text = json.loads(payload).get("text", "")
+                        except Exception:
+                            text = payload
+                        if text:
+                            await publish_subtask_stream(task_id, subtask_id, text)
+                    elif event in ("result", "error"):
+                        return json.loads(payload)
+                event, data_lines = "", []
+        return None
 
 
 async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dict, owner_id: str = ""):

@@ -9,12 +9,10 @@ from pathlib import Path
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
 
-from app.api.deps import async_session, engine
+from app.api.deps import engine
 from app.core import jwt_keys, redis_client
 from app.main import app
-from app.models.project import Project
 from app.models.user import User
 
 BASE = "http://testserver"
@@ -22,7 +20,6 @@ BASE = "http://testserver"
 
 @pytest_asyncio.fixture(autouse=True)
 async def _dispose_engine_between_loops():
-    from app.core.redis_client import get_redis
 
     # 进入用例前先丢弃上一个测试文件事件循环上的残留连接，
     # 否则共享 engine 的池化连接带旧 loop 的 asyncpg 协议对象，pre-ping 报错
@@ -44,11 +41,8 @@ async def _token_for(user: User) -> dict:
     }
 
 
-async def _admin_headers() -> dict:
-    async with async_session() as db:
-        admin = (
-            await db.execute(select(User).where(User.role == "admin").limit(1))
-        ).scalars().first()
+async def _admin_headers(seed_users) -> dict:
+    admin, _normal = seed_users
     assert admin is not None
     return await _token_for(admin)
 
@@ -62,7 +56,7 @@ def _cleanup_project(project_id: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_chunked_upload_zip_roundtrip(monkeypatch):
+async def test_chunked_upload_zip_roundtrip(monkeypatch, seed_users):
     """分片上传 zip → complete 自动解压建项目。"""
     import zipfile
     import io
@@ -79,7 +73,7 @@ async def test_chunked_upload_zip_roundtrip(monkeypatch):
     total_chunks = len(chunks)
     total_size = len(payload)
 
-    headers = await _admin_headers()
+    headers = await _admin_headers(seed_users)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
         init = await client.post(
@@ -122,11 +116,11 @@ async def test_chunked_upload_zip_roundtrip(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chunked_upload_sha256_mismatch_rejected():
+async def test_chunked_upload_sha256_mismatch_rejected(seed_users):
     """整文件 sha256 不一致：complete 拒绝，会话保留可续传。"""
     payload = b"mismatch-body" + b"\0" * (300 * 1024)
     chunk_size = 256 * 1024
-    headers = await _admin_headers()
+    headers = await _admin_headers(seed_users)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
         init = await client.post(
@@ -161,9 +155,9 @@ async def test_chunked_upload_sha256_mismatch_rejected():
 
 
 @pytest.mark.asyncio
-async def test_chunk_upload_cannot_resume_others_session():
+async def test_chunk_upload_cannot_resume_others_session(seed_users):
     """别人的会话统一 404，不泄露存在性。"""
-    headers = await _admin_headers()
+    headers = await _admin_headers(seed_users)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
         fake_id = str(uuid.uuid4())
@@ -176,9 +170,9 @@ async def test_chunk_upload_cannot_resume_others_session():
 
 
 @pytest.mark.asyncio
-async def test_chunk_size_inconsistent_rejected():
+async def test_chunk_size_inconsistent_rejected(seed_users):
     """分片数与总量/单片不一致时 init 直接拒绝。"""
-    headers = await _admin_headers()
+    headers = await _admin_headers(seed_users)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
         bad = await client.post(
