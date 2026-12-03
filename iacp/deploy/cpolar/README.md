@@ -1,6 +1,6 @@
 # 公网演示：cpolar 内网穿透
 
-论文 2.13 节描述的公网发布能力，在本目录落地为可复现的配置与脚本。仓库里只放**模板与脚本**，`authtoken` 一律通过环境变量注入，不写进代码库。
+本目录提供可复现的公网发布配置与脚本。仓库里只放**模板与脚本**，`authtoken` 一律通过环境变量注入，不写进代码库。
 
 > **重要口径（与本机实测一致）**：cpolar **免费套餐的隧道额度是 2 条**，因此对外只暴露 **后端 + 前端** 两个入口；`agents.json` 里的 5 个 Agent（8001–8005，含 PlanAgent）属于平台内部服务，由后端在局域网内调用，**不对外暴露**。想要 Agent 也对外，需 VIP 套餐并在 `cpolar.yml.example` 中放开注释。
 
@@ -63,9 +63,9 @@ VITE_BACKEND_ORIGIN=http://localhost:8010
 | 看本地面板 | <http://127.0.0.1:4040> |
 | 看后台隧道状态 | <https://dashboard.cpolar.com/status> |
 
-## 五、关于论文里的 `.r7.cpolar.cn`
+## 五、固定二级子域名
 
-免费套餐每次启动分配的是**随机**二级域名（形如 `34990db4.r6.cpolar.cn`），其中 `r6`/`r7` 是接入节点编号，会随账号、区域和分配结果变化。论文里固定的 `.r7.cpolar.cn` 属于**后台“预留 → 保留二级子域名”申请到的固定域名**，需要在账号里先占住名称，再在隧道下加一行：
+免费套餐每次启动分配的是**随机**二级域名（形如 `34990db4.r6.cpolar.cn`），其中 `r6`/`r7` 是接入节点编号，会随账号、区域和分配结果变化。如需固定地址，应通过后台“预留 → 保留二级子域名”申请，再在隧道下加一行：
 
 ```yaml
   iacp-backend:
@@ -75,7 +75,7 @@ VITE_BACKEND_ORIGIN=http://localhost:8010
     subdomain: r7        # 与后台保留的二级子域名一致
 ```
 
-没有做保留时，**不要**在论文里写死某个随机域名，写“由 cpolar 分配、形如 `xxxx.<节点>.cpolar.cn`”即可；答辩现场以 `public_urls.json` / 4040 面板显示的地址为准。
+没有做保留时，不要在配置或文档中写死某个随机域名，应记录为“由 cpolar 分配、形如 `xxxx.<节点>.cpolar.cn`”；实际演示以 `public_urls.json` / 4040 面板显示的地址为准。
 
 ## 六、本机实测记录（2026-12-01）
 
@@ -102,8 +102,8 @@ VITE_BACKEND_ORIGIN=http://localhost:8010
 | 地址第二天变了 | 随机域名 24 小时失效 | 申请固定二级子域名 |
 | Windows 服务占用 4040 | Web UI 端口冲突 | 在 `cpolar.yml` 加 `client_dashboard_addr: 127.0.0.1:4050` |
 
-## 八、与论文的对应关系
+## 八、配置与验证清单
 
-- 论文 2.13「cpolar 内网穿透」：对应本目录 `cpolar.yml.example`（隧道定义）、`start_tunnels.ps1` / `start_tunnels.sh`（启停）、`verify_public_urls.py`（公网可达性验证）。
-- 论文测试章的部署验证：可用 `verify_public_urls.py` 输出 + 4040 面板截图作为“隧道 online 且公网可访问”的证据。
+- `cpolar.yml.example` 提供隧道定义，`start_tunnels.ps1` / `start_tunnels.sh` 负责启停，`verify_public_urls.py` 负责公网可达性验证。
+- 可用验证脚本输出和 4040 面板截图确认隧道 online 且公网可访问。
 - `authtoken`、保留域名、套餐额度属于**部署环境凭据**，不随代码提交；复现时按第二节自行建立。

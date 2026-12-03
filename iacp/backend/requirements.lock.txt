@@ -1,4 +1,4 @@
-# 由 `pip freeze` 生成，用于答辩/复现环境精确安装：
+# 由 `pip freeze` 生成，用于生产/复现环境精确安装：
 #   pip install -r requirements.lock.txt
 # 如需变更依赖，请同步更新 requirements.txt 后重新生成本文件。
 aiohappyeyeballs==2.6.2

@@ -3,7 +3,7 @@ region      = "cn-beijing"
 zone_id     = "cn-beijing-h"        # aliyun ecs DescribeZones 查可用区
 nas_zone_id = "cn-beijing-h"
 
-instance_type = "ecs.c7.xlarge"     # 4C8G；毕设演示可用 ecs.e-c1m2.xlarge 降本
+instance_type = "ecs.c7.xlarge"     # 4C8G；演示环境可用 ecs.e-c1m2.xlarge 降本
 ssh_key_name  = "iacp-key"          # 先在控制台导入密钥对
 
 # RDS PostgreSQL 规格：必须与地域实际可售规格一致（terraforom plan 会校验）

@@ -61,7 +61,7 @@
 ## 三、目录结构
 
 ```text
-毕设(最终版)/
+Intelligent-Agent-Collaboration-Platform/
 ├── iacp/                            # 平台核心：后端服务 + 智能体微服务
 │   ├── backend/
 │   │   ├── app/
@@ -192,7 +192,7 @@ AGENT_TASK_TOKEN=<随机字符串>
 BOOTSTRAP_ADMIN_TOKEN=
 ```
 
-> 生产/答辩环境建议使用锁定依赖安装：`pip install -r requirements.lock.txt`。
+> 生产与复现环境建议使用锁定依赖安装：`pip install -r requirements.lock.txt`。
 > 数据库结构只由 Alembic 管理，首次部署或换库后必须执行 `alembic upgrade head`（当前 head：`b2c3d4e5f6a8`）；应用启动时会检查关键表、列及迁移版本，不会自动建表。
 
 生成 Fernet 密钥：
@@ -423,7 +423,7 @@ cd iacp/frontend && npm run e2e
 
 ## 七、部署与公网演示
 
-三条路线并存，按场景选：本机开发用 Docker Compose；答辩演示用 cpolar 内网穿透；正式部署用阿里云五件套。
+三条路线并存，按场景选：本机开发用 Docker Compose；公网演示用 cpolar 内网穿透；正式部署用阿里云五件套。
 细则分别在 `iacp/deploy/cpolar/README.md` 与 `iacp/deploy/aliyun/README.md`，此处只列口径。
 
 ### 1. Docker Compose（本地依赖或全栈）
@@ -490,7 +490,7 @@ OSS_PREFIX=iacp/
 
 ## 八、说明
 
-- 本项目为毕业设计成果，后端默认数据库为 PostgreSQL，开发环境亦可使用内置 SQLite（`iacp/backend/iacp.db`）。
+- 后端默认数据库为 PostgreSQL，开发环境亦可使用内置 SQLite（`iacp/backend/iacp.db`）。
 - RAG 模型默认通过 `HF_ENDPOINT=https://hf-mirror.com` 镜像加速下载，海外部署可覆盖该环境变量。
 - 知识库三层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表。
 - 主前端默认运行于 `http://localhost:5173`，独立 IDE 默认运行于 `http://localhost:5174`（均以各自 Vite 配置为准），后端 CORS 已包含这两个开发地址。

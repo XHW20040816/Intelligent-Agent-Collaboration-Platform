@@ -271,7 +271,7 @@ def write_pytest_report(pt):
     for f, r in pt["by_file"].items():
         lines.append(f"    {f:<22}: 通过 {r['passed']} / 失败 {r['failed']} / 跳过 {r['skipped']}")
     if pt["failed_cases"]:
-        lines += ["", "【失败用例（真实记录，反映实现与论文设计的差异）】"]
+        lines += ["", "【失败用例（真实记录，反映实现与预期设计的差异）】"]
         for name, msg in pt["failed_cases"]:
             lines.append(f"    - {name}: {msg}")
     lines.append("=" * 56)

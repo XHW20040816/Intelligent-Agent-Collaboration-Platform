@@ -26,7 +26,7 @@ variable "instance_name" {
 
 variable "instance_type" {
   type        = string
-  description = "ECS 规格；4C8G 可用 ecs.c7.xlarge（按量付费更适合毕设）"
+  description = "ECS 规格；4C8G 可用 ecs.c7.xlarge（按量付费更适合演示验证）"
   default     = "ecs.c7.xlarge"
 }
 
