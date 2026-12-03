@@ -2008,6 +2008,22 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
                         f"[Race] {agent_type}: {race_result.passed_count}/{len(race_agents)} 通过，"
                         f"winner={race_result.winner_id[:8]} conflict={race_result.conflict}"
                     )
+                    # 文件级冲突留痕：胜出者内容保留，冲突事件入库供人工裁决
+                    if race_result.file_conflicts:
+                        from app.models.race_conflict import RaceConflict
+
+                        for conflict in race_result.file_conflicts:
+                            db.add(RaceConflict(
+                                task_id=subtask.task_id,
+                                subtask_id=subtask.id,
+                                agent_type=agent_type,
+                                path=conflict.get("path", "")[:400],
+                                winner_agent_id=conflict.get("winner_agent_id", ""),
+                                other_agent_id=conflict.get("other_agent_id", ""),
+                                resolution=conflict.get("resolution", "winner"),
+                                detail={"candidates": [a.id for a in race_agents]},
+                            ))
+                        await db.commit()
             except Exception as race_exc:
                 logger.warning(f"[Race] 竞速失败，回退串行自愈链路: {race_exc}")
                 race_result = None

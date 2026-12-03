@@ -48,9 +48,11 @@ async def _heartbeat_loop(platform_url: str, agent_id: str, interval: int) -> No
         consecutive_failures = 0
         while True:
             try:
+                # 心跳携带运行期版本，供调度器做版本协商过滤
                 resp = await client.post(
                     f"{platform_url}/agents/{agent_id}/heartbeat",
                     headers=agent_auth_headers(),
+                    json={"runtime_version": _env("AGENT_RUNTIME_VERSION", "1.0.0")},
                 )
                 # 旧实现忽略 HTTP 状态：401/404/500 都被当成心跳成功，
                 # 后端会以"超时"误判 Agent 离线，而 Agent 自己毫无察觉。

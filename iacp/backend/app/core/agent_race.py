@@ -35,6 +35,8 @@ class RaceResult:
     candidates: list[RaceCandidate] = field(default_factory=list)
     passed_count: int = 0
     conflict: bool = False
+    # 同一路径在不同候选中内容不同：不再静默用胜出者覆盖，逐条记录供人工裁决
+    file_conflicts: list[dict] = field(default_factory=list)
 
 
 def _signature(output: dict | None) -> str:
@@ -44,15 +46,17 @@ def _signature(output: dict | None) -> str:
     return text.strip()
 
 
-def _merge_outputs(best: RaceCandidate, winners: list[RaceCandidate]) -> dict:
+def _merge_outputs(best: RaceCandidate, winners: list[RaceCandidate]) -> tuple[dict, list[dict]]:
     """在择优基础上做结构化合并：保留胜出正文，合并互不冲突的附属产物。
 
-    正文（code/content/tests）是同一份实现的不同版本，不能拼接；files 按路径
-    合并，冲突路径采用胜出者；warnings / notes 去重合并。
+    正文（code/content/tests）是同一份实现的不同版本，不能拼接；files 按
+    路径合并——冲突路径保留胜出者内容，但记录一条冲突事件（谁与谁不一致），
+    由上层持久化到 race_conflicts 表供人工裁决。warnings / notes 去重合并。
     """
     merged = dict(best.output or {})
     merged_files = dict(merged.get("files") or {}) if isinstance(merged.get("files"), dict) else {}
     merged_notes: list[str] = list(merged.get("warnings") or []) if isinstance(merged.get("warnings"), list) else []
+    conflicts: list[dict] = []
     for candidate in winners:
         if candidate is best or not candidate.output:
             continue
@@ -60,7 +64,16 @@ def _merge_outputs(best: RaceCandidate, winners: list[RaceCandidate]) -> dict:
         files = output.get("files")
         if isinstance(files, dict):
             for path, content in files.items():
-                merged_files.setdefault(path, content)
+                existing = merged_files.get(path)
+                if existing is not None and existing != content:
+                    conflicts.append({
+                        "path": path,
+                        "winner_agent_id": best.agent_id,
+                        "other_agent_id": candidate.agent_id,
+                        "resolution": "winner",
+                    })
+                else:
+                    merged_files.setdefault(path, content)
         warnings = output.get("warnings")
         if isinstance(warnings, list):
             for item in warnings:
@@ -70,7 +83,7 @@ def _merge_outputs(best: RaceCandidate, winners: list[RaceCandidate]) -> dict:
         merged["files"] = merged_files
     if merged_notes:
         merged["warnings"] = merged_notes
-    return merged
+    return merged, conflicts
 
 
 async def run_race(
@@ -116,10 +129,12 @@ async def run_race(
         key=lambda r: (r.warnings, len(_signature(r.output))),
     )[0]
     signatures = {_signature(r.output) for r in winners}
+    merged, file_conflicts = _merge_outputs(best, winners)
     return RaceResult(
-        output=_merge_outputs(best, winners),
+        output=merged,
         winner_id=best.agent_id,
         candidates=results,
         passed_count=len(winners),
         conflict=len(signatures) > 1,
+        file_conflicts=file_conflicts,
     )

@@ -192,6 +192,23 @@ async def _orphan_watchdog_loop() -> None:
             logger.error(f"[Watchdog] 孤儿任务回收失败: {e}")
 
 
+async def _autoscaler_loop() -> None:
+    """周期性按队列深度评估扩缩容：恢复/暂停空闲 Agent 实例。"""
+    from app.api.deps import async_session
+    from app.services.autoscaler import evaluate
+
+    interval = max(30, settings.autoscaler_interval_seconds)
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            async with async_session() as session:
+                await evaluate(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"[Autoscaler] 扩缩容评估失败: {e}")
+
+
 async def _jwt_rotation_loop() -> None:
     """每天检查一次文件密钥环，active key 到期后自动轮换。"""
     from app.core import jwt_keys
@@ -305,6 +322,11 @@ async def lifespan(app: FastAPI):
         from app.core.role_sync import role_sync_loop
 
         role_syncer = asyncio.create_task(role_sync_loop())
+
+        # 扩缩容看门狗：按队列深度自动暂停/恢复 Agent 实例
+        autoscaler_loop = None
+        if settings.autoscaler_enabled:
+            autoscaler_loop = asyncio.create_task(_autoscaler_loop())
     else:
         watchdog = None
         registry = None
@@ -312,11 +334,12 @@ async def lifespan(app: FastAPI):
         jwt_rotator = None
         role_syncer = None
         perm_syncer = None
+        autoscaler_loop = None
 
     try:
         yield
     finally:
-        bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator, role_syncer, perm_syncer) if t is not None]
+        bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator, role_syncer, perm_syncer, autoscaler_loop) if t is not None]
         for bg in bg_tasks:
             bg.cancel()
         if bg_tasks:

@@ -27,10 +27,6 @@ class PathRule(Base, TimestampMixin):
     permission = Column(String(80), nullable=False, default="")
     enabled = Column(Boolean, nullable=False, default=True)
 
-    __table_args__ = (
-        Index("ix_path_rules_prefix", "prefix"),
-    )
-
 
 class ProjectAcl(Base, TimestampMixin):
     """项目资源级授权：把单个项目授权给指定用户或角色。

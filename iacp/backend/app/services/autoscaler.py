@@ -1,0 +1,96 @@
+"""按队列深度自动扩缩容 Agent 实例。
+
+机制：
+- 看门狗周期统计排队中的子任务数（queue depth）；
+- 深度超过 scale_up_threshold → 把 paused 的同类型 Agent 恢复 online（扩容）；
+- 深度低于 scale_down_threshold 且 Agent 空闲超过 idle_minutes → 暂停为
+  paused（缩容）：心跳保持、调度器跳过，不销毁进程，扩容时立即恢复；
+- 动作事件写入 Redis 列表（TTL 保留），供运维接口/前端查看。
+
+ paused 是调度器感知的"软下线"：单机部署下自动拉起/杀掉 Agent 进程
+不属于后端职责，由 compose/systemd 层按 desired 状态执行。
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from loguru import logger
+from sqlalchemy import select, func
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
+from app.core.redis_client import get_redis
+from app.models.agent import Agent
+from app.schemas.agent import AgentStatus
+from app.models.task import SubTask
+
+EVENTS_KEY = "autoscaler:events"
+EVENTS_TTL = 7 * 86400
+
+
+async def queue_depth(db: AsyncSession) -> int:
+    """排队中的子任务数（pending + queued，尚未分发的部分）。"""
+    result = await db.execute(
+        select(func.count()).select_from(SubTask).where(
+            SubTask.status.in_(["pending", "queued"])
+        )
+    )
+    return int(result.scalar_one())
+
+
+async def _record_event(event: dict) -> None:
+    import json
+    import time
+
+    try:
+        r = await get_redis()
+        event["ts"] = time.time()
+        await r.lpush(EVENTS_KEY, json.dumps(event, ensure_ascii=False))
+        await r.ltrim(EVENTS_KEY, 0, 199)
+        await r.expire(EVENTS_KEY, EVENTS_TTL)
+    except Exception as exc:
+        logger.debug(f"[Autoscaler] 事件写入失败: {exc}")
+
+
+async def evaluate(db: AsyncSession) -> dict:
+    """执行一轮评估并落地扩缩容动作，返回摘要。"""
+    depth = await queue_depth(db)
+    actions: list[dict] = []
+    if depth >= settings.autoscaler_scale_up_threshold:
+        # 扩容：恢复 paused 的 Agent
+        paused = (
+            await db.execute(
+                select(Agent).where(Agent.status == "paused")
+            )
+        ).scalars().all()
+        for agent in paused[: max(1, depth // max(1, settings.autoscaler_scale_up_threshold))]:
+            agent.status = AgentStatus.ONLINE.value
+            actions.append({"action": "scale_up", "agent_id": agent.id, "queue_depth": depth})
+        if actions:
+            await db.commit()
+            logger.warning(f"[Autoscaler] 队列积压 {depth}，已恢复 {len(actions)} 个暂停实例")
+    elif depth <= settings.autoscaler_scale_down_threshold:
+        # 缩容：空闲超时的 online 实例暂停（每轮至多 1 个，避免振荡）
+        idle_before = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+            minutes=settings.autoscaler_idle_minutes
+        )
+        idle = (
+            await db.execute(
+                select(Agent)
+                .where(
+                    Agent.status == AgentStatus.ONLINE.value,
+                    Agent.last_heartbeat < idle_before,
+                )
+                .order_by(Agent.last_heartbeat.asc())  # 最空闲的先暂停
+                .limit(1)
+            )
+        ).scalars().first()
+        if idle is not None:
+            idle.status = AgentStatus.PAUSED.value
+            actions.append({"action": "scale_down", "agent_id": idle.id, "queue_depth": depth})
+            await db.commit()
+            logger.info(f"[Autoscaler] 低负载（深度 {depth}），暂停空闲实例 {idle.id[:8]}")
+    if actions:
+        for action in actions:
+            await _record_event(action)
+    return {"queue_depth": depth, "actions": actions}
