@@ -4,7 +4,8 @@
 组件:
 - CircuitBreaker: 基于 Redis 的断路器，三种状态 CLOSED → OPEN → HALF_OPEN
 - AgentFailover: 同类型 Agent 故障转移
-- DegradationStrategy: 任务降级 (full_cycle → code_only → description_only)
+- DegradationStrategy: 任务降级 (full_cycle → code_agent → LLM 纯文本兜底，
+  见 DEGRADATION_CHAIN；None 表示不走 Agent 协议、直接由 LLM 纯文本执行)
 - AdaptiveRetry: 自适应参数调整 (降低温度、简化 prompt)
 """
 from __future__ import annotations

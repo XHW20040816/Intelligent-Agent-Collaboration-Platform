@@ -33,7 +33,7 @@
 - **项目级文件规划**：意图解析同时生成 `project_spec`（文件树、入口点、节点文件归属），检查文件冲突与遗漏，避免多 Agent 产物无法拼接。
 - **沙箱验证与修复**：对生成项目执行编译、静态 import 检查及可选启动验证；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
 - **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信。
-- **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_only → description_only）、自适应重试。
+- **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **三层知识库**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系。三层协同为意图解析与执行提供上下文增强。
 - **多模型支持**：智能体侧支持 OpenAI 兼容 与 Anthropic Messages 两种 API 格式，可按提供商配置不同模型。
 
@@ -52,7 +52,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 66 个测试文件、509 项用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
+| 测试 | pytest + pytest-asyncio（后端 66 个测试文件、510 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -97,7 +97,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（61 个 test_*.py、460 项用例）
+│   │   ├── tests/                   # 单元测试（66 个 test_*.py，510 条用例：509 通过 + 1 环境条件跳过）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -320,7 +320,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-测试规模：**66 个测试文件、509 项用例**（另有 1 项环境条件跳过项）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）。
+测试规模：**66 个测试文件、510 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）。
 
 ### 前端组件测试（Vitest + Testing Library）
 

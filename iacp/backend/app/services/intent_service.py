@@ -72,7 +72,7 @@ async def create_intent(
 
 async def _mark_intent_failed(intent_id: str, reason: str) -> None:
     """用独立会话把意图标记为失败，避免请求协程取消后会话不可用。"""
-    from app.api.deps import async_session
+    from app.db import async_session
 
     try:
         async with async_session() as session:
@@ -93,8 +93,8 @@ async def fail_stale_parsing_intents(max_age_minutes: int = 10) -> int:
     多 worker 启动时每个进程都会执行这段，用 Redis 锁串行化，
     避免重复标记（虽然结果幂等，但会产生无谓的写竞争）。
     """
-    from app.api.deps import async_session
     from app.core.redis_client import acquire_lock, release_lock
+    from app.db import async_session
 
     lock_name = "intent:stale-parsing-recovery"
     lock_token = await acquire_lock(lock_name, ttl_seconds=120, retry_times=0)

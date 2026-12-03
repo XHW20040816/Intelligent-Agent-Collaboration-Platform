@@ -7,10 +7,24 @@
 from __future__ import annotations
 
 from loguru import logger
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import permissions
 from app.core.redis_client import get_pubsub_redis, get_redis
+from app.db import async_session
 
 CHANNEL = "iacp:roles:changed"
+
+
+async def load_roles(db: AsyncSession) -> None:
+    """从数据库加载自定义角色并应用到进程内权限注册表。"""
+    from app.models.role import Role
+
+    rows = (await db.execute(select(Role))).scalars().all()
+    permissions.apply_custom_roles(
+        [{"name": r.name, "label": r.label, "permissions": r.permissions} for r in rows]
+    )
 
 
 async def publish_roles_changed() -> None:
@@ -22,7 +36,7 @@ async def publish_roles_changed() -> None:
 
 
 async def role_sync_loop() -> None:
-    """常驻订阅：收到 reload 后调用 roles.load_roles 重载进程缓存。"""
+    """常驻订阅：收到 reload 后调用 load_roles 重载进程缓存。"""
     while True:
         pubsub = None
         try:
@@ -32,9 +46,6 @@ async def role_sync_loop() -> None:
             async for message in pubsub.listen():
                 if message.get("type") != "message":
                     continue
-                from app.api.deps import async_session
-                from app.api.v1.roles import load_roles
-
                 try:
                     async with async_session() as db:
                         await load_roles(db)

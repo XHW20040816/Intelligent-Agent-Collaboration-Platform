@@ -52,7 +52,7 @@ async def message_stats(
     是阈值没生效。看这几个数就知道是哪种。
     """
     if session_factory is None:
-        from app.api.deps import async_session as session_factory
+        from app.db import async_session as session_factory
 
     days = settings.message_retention_days if retention_days is None else retention_days
     keep = settings.message_max_per_session if max_per_session is None else max_per_session
@@ -115,7 +115,7 @@ async def purge_messages(
     dry_run=True 时只统计不删除（用于验证阈值是否真的生效）。
     """
     if session_factory is None:
-        from app.api.deps import async_session as session_factory
+        from app.db import async_session as session_factory
 
     days = settings.message_retention_days if retention_days is None else retention_days
     keep = settings.message_max_per_session if max_per_session is None else max_per_session
@@ -265,7 +265,7 @@ async def purge_stale_upload_sessions(
     from app.models.upload_session import UploadSession
 
     if session_factory is None:
-        from app.api.deps import async_session as session_factory
+        from app.db import async_session as session_factory
 
     hours = settings.upload_session_ttl_hours if ttl_hours is None else ttl_hours
     stats = {"removed_sessions": 0, "removed_chunk_dirs": 0, "dry_run": dry_run}

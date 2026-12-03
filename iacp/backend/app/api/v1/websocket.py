@@ -12,7 +12,6 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from loguru import logger
 from sqlalchemy import select
 
-from app.api.deps import async_session
 from app.core import jwt_keys
 from app.core.redis_client import (
     CHANNEL_SUBTASK_STATUS,
@@ -20,6 +19,7 @@ from app.core.redis_client import (
     CHANNEL_TASK_STATUS,
     subscribe_channel,
 )
+from app.db import async_session
 from app.models.task import Task
 
 router = APIRouter(tags=["websocket"])

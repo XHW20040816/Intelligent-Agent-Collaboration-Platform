@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>第一性原理与设计巧思分析 · IACP 深度项目分析</title>
+<style>
+:root{
+  --bg:#f3f5f4; --surface:#ffffff; --surface-subtle:#f7f8f7;
+  --ink:#17201c; --muted:#68736d; --line:#dfe4e1; --line-strong:#cbd3ce;
+  --green:#156b4a; --green-dark:#0e5238; --green-soft:#e7f2ec;
+  --red:#b83b35; --red-soft:#f8e9e7; --amber:#9a6418; --amber-soft:#f8eedc;
+  --blue:#356a91; --blue-soft:#e7eff5;
+  --code-bg:#0f1a16; --code-ink:#d9e6df;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Code","JetBrains Mono",Menlo,Consolas,monospace;
+  font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--ink); background:var(--bg);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;line-height:1.7;font-size:15px}
+a{color:var(--green);text-decoration:none}
+a:hover{text-decoration:underline}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh}
+/* ---------- 侧边 TOC ---------- */
+.toc{position:sticky;top:0;height:100vh;overflow-y:auto;background:#17231e;color:#edf4f0;padding:22px 16px;border-right:1px solid #25362e}
+.toc .brand{display:flex;align-items:center;gap:11px;padding:0 6px 22px}
+.toc .brand-mark{display:grid;place-items:center;width:38px;height:38px;background:#e7f2ec;color:var(--green-dark);font-weight:800;border-radius:8px;font-size:12px;letter-spacing:.5px}
+.toc .brand strong{display:block;font-size:14px}
+.toc .brand span{display:block;margin-top:2px;color:#97a89f;font-size:11px}
+.toc nav{display:grid;gap:2px}
+.toc a{display:block;padding:7px 10px;border-radius:6px;color:#aebdb5;font-size:13px;border-left:2px solid transparent;transition:.15s}
+.toc a:hover{color:#fff;background:rgba(255,255,255,.06);text-decoration:none}
+.toc a.active{color:#fff;background:#274337;border-left-color:#4fbf8d}
+.toc a.l2{padding-left:24px;font-size:12.5px;color:#8fa29a}
+.toc .toc-label{padding:14px 10px 6px;font-size:10.5px;letter-spacing:1.5px;color:#6f8379;text-transform:uppercase}
+main{min-width:0}
+/* ---------- Hero ---------- */
+.hero{background:linear-gradient(135deg,#0e5238 0%,#14573f 45%,#1d3b30 100%);color:#edf4f0;padding:56px 0 44px}
+.hero .wrap{max-width:940px;margin:0 auto;padding:0 32px}
+.hero .kicker{display:inline-flex;align-items:center;gap:8px;font-size:12px;letter-spacing:2px;color:#9dcdb6;text-transform:uppercase;font-weight:600}
+.hero .kicker::before{content:"";width:26px;height:2px;background:#4fbf8d}
+.hero h1{margin:14px 0 10px;font-size:32px;line-height:1.25}
+.hero p{margin:0;color:#b9c9c1;max-width:74ch;font-size:15px}
+.hero .meta{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+.hero .chip{display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);padding:6px 12px;border-radius:999px;font-size:12px;color:#d8e5de}
+.hero .chip b{color:#fff;font-weight:600}
+.hero .conclusion{margin-top:24px;padding:16px 18px;border-radius:10px;background:rgba(255,255,255,.07);border-left:3px solid #4fbf8d;font-size:14px;color:#cfe0d7}
+/* ---------- 正文 ---------- */
+.content{max-width:940px;margin:0 auto;padding:48px 32px 90px}
+section{margin-top:52px}
+section:first-child{margin-top:0}
+h2{font-size:24px;margin:0 0 6px;display:flex;align-items:center;gap:12px}
+h2 .sec-no{font-size:13px;font-weight:700;color:#fff;background:var(--green);width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none}
+h3{font-size:17.5px;margin:34px 0 10px;color:#14352a}
+h4{font-size:15px;margin:22px 0 8px;color:#0e5238}
+p{margin:10px 0;color:#2c3731}
+.lead{border-left:3px solid var(--green);padding:10px 16px;background:var(--green-soft);border-radius:0 8px 8px 0;font-size:14.5px;color:#173b2d;margin:14px 0}
+/* ---------- 代码框 ---------- */
+.codebox{margin:16px 0;border-radius:10px;overflow:hidden;border:1px solid #1c2d25;background:var(--code-bg);box-shadow:0 6px 18px rgba(20,40,32,.12)}
+.codebox .bar{display:flex;align-items:center;gap:8px;padding:8px 14px;background:#14221c;border-bottom:1px solid #22352c;color:#7f9a8e;font-size:11.5px}
+.codebox .bar .dot{width:9px;height:9px;border-radius:50%}
+.codebox .bar .dot:nth-child(1){background:#f0635c}.codebox .bar .dot:nth-child(2){background:#e2b25c}.codebox .bar .dot:nth-child(3){background:#5fc98a}
+.codebox .bar .fname{margin-left:6px;font-family:var(--mono);color:#9fb6ab}
+.codebox pre{margin:0;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.65;color:var(--code-ink)}
+.codebox pre code{font-family:inherit;background:none;color:inherit;padding:0}
+.tok-c{color:#6d8a7e;font-style:italic}
+.tok-s{color:#e6c97a}
+.tok-k{color:#7fd6a8;font-weight:600}
+.tok-n{color:#86c5e8}
+.tok-f{color:#d9a7f0}
+.tok-p{color:#c88fd8}
+/* ---------- 表格 ---------- */
+table{width:100%;border-collapse:collapse;margin:16px 0;font-size:13.5px;background:var(--surface);border-radius:10px;overflow:hidden;box-shadow:0 2px 10px rgba(28,41,34,.06)}
+th{background:#eef3f0;color:#24402f;text-align:left;padding:10px 14px;font-size:12.5px;letter-spacing:.3px;border-bottom:1px solid var(--line)}
+td{padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:none}
+td code,li code,p code{font-family:var(--mono);font-size:12px;background:#e9efec;border:1px solid #dbe2de;border-radius:5px;padding:1.5px 6px;color:#0e5238}
+/* ---------- 卡片 / Callout ---------- */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:16px 0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 2px 10px rgba(28,41,34,.05)}
+.card h4{margin:0 0 8px}
+.card p{margin:6px 0;font-size:13.5px}
+.card .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.5px;padding:3px 9px;border-radius:999px;margin-bottom:8px}
+.callout{border-radius:10px;padding:14px 18px;margin:16px 0;font-size:14px;border:1px solid}
+.callout.info{background:var(--blue-soft);border-color:#c9dbe8;color:#234a66}
+.callout.warn{background:var(--amber-soft);border-color:#e8d9b8;color:#6d4712}
+.callout.ok{background:var(--green-soft);border-color:#c4e0d1;color:#14543a}
+.callout.red{background:var(--red-soft);border-color:#ecc9c6;color:#7c2b27}
+.callout .t{font-weight:700;display:block;margin-bottom:4px}
+/* ---------- 分层图 ---------- */
+.layers{display:grid;gap:0;margin:20px 0;border:1px solid var(--line-strong);border-radius:14px;overflow:hidden;background:var(--surface)}
+.layer{padding:16px 20px;border-top:1px solid var(--line)}
+.layer:first-child{border-top:none}
+.layer .lname{font-weight:700;font-size:15px;display:flex;align-items:center;gap:10px}
+.layer .lname .badge{font-size:10.5px;font-weight:800;letter-spacing:1px;padding:3px 8px;border-radius:6px}
+.layer .ldesc{font-size:13px;color:var(--muted);margin-top:4px}
+.layer .lfiles{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.layer .lfiles span{font-family:var(--mono);font-size:11.5px;background:#f0f3f1;border:1px solid var(--line);border-radius:6px;padding:3px 8px;color:#33453c}
+.l-base{background:#e7f2ec}.l-domain{background:#fff}.l-agent{background:#e7eff5}
+.badge-base{background:#c4e0d1;color:#14543a}.badge-domain{background:#e8d9b8;color:#6d4712}.badge-agent{background:#c9dbe8;color:#234a66}
+/* ---------- 流程图 ---------- */
+.flow{display:grid;gap:10px;margin:18px 0}
+.flow .step{display:grid;grid-template-columns:46px 1fr auto;gap:14px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.flow .idx{width:46px;height:46px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:16px;color:#fff}
+.flow .step .st{font-weight:700;font-size:14px}
+.flow .step .sd{font-size:12.8px;color:var(--muted)}
+.flow .side{font-family:var(--mono);font-size:11px;color:#3f5249;background:#eef2ef;border-radius:7px;padding:4px 9px;white-space:nowrap}
+.flow .join{text-align:center;color:var(--green);font-weight:700;font-size:13px;letter-spacing:3px}
+/* ---------- 时间线 ---------- */
+.master-tl{position:relative;margin:24px 0;padding-left:34px}
+.master-tl::before{content:"";position:absolute;left:13px;top:8px;bottom:8px;width:3px;background:linear-gradient(#156b4a,#356a91)}
+.master-tl .mt{position:relative;margin:0 0 14px}
+.master-tl .mt .dot{position:absolute;left:-32px;top:8px;width:15px;height:15px;border-radius:50%;background:#fff;border:3px solid var(--green)}
+.master-tl .mt .ph{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.master-tl .mt .ph .badge{font-size:11px;font-weight:800;letter-spacing:1px;padding:3px 10px;border-radius:6px}
+.master-tl .mt .ph .date{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.master-tl .mt .ph .commit{font-family:var(--mono);font-size:11.5px;color:#4a5c53;background:#eef2ef;border-radius:6px;padding:2px 8px}
+.master-tl .mt .ph .title{font-weight:700;font-size:15px}
+.master-tl .mt .desc{font-size:13px;color:#3a4a42;margin-top:3px}
+.b-a{background:#e7f2ec;color:#14543a}.b-b{background:#dcefe4;color:#14543a}.b-c{background:#f8eedc;color:#6d4712}
+.b-d{background:#f3e8c9;color:#6d4712}.b-e{background:#e7eff5;color:#234a66}.b-f{background:#e8d9b8;color:#6d4712}
+.b-g{background:#c9dbe8;color:#234a66}.b-h{background:#d9c9e8;color:#4a2a66}
+/* ---------- 巧思可折叠卡 ---------- */
+.clever{display:grid;gap:14px;margin:14px 0}
+.cv{background:var(--surface);border:1px solid var(--line);border-radius:13px;overflow:hidden;box-shadow:0 2px 10px rgba(28,41,34,.05)}
+.cv .cv-h{display:grid;grid-template-columns:44px 1fr auto;gap:14px;align-items:center;padding:13px 18px;background:#fafbfa;border-bottom:1px solid var(--line);cursor:pointer;user-select:none}
+.cv .cv-n{width:44px;height:44px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:15px;color:#fff}
+.cv .cv-t{font-weight:800;font-size:14.5px;line-height:1.4}
+.cv .cv-f{font-family:var(--mono);font-size:11px;color:var(--muted);background:#eef2ef;border-radius:6px;padding:2px 8px;white-space:nowrap}
+.cv .cv-b{display:none;padding:6px 18px 16px}
+.cv.open .cv-b{display:block}
+.cv .cv-b p{font-size:13.6px;color:#33423b}
+.cv .cv-b .why{margin-top:10px;padding:10px 14px;border-radius:9px;background:var(--green-soft);border-left:3px solid var(--green);font-size:13px;color:#173b2d}
+.cv .toggle{color:var(--muted);font-size:18px;transition:.2s}
+.cv.open .toggle{transform:rotate(45deg)}
+/* ---------- 双栏 / 列表 / 响应式 ---------- */
+.dual{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0}
+.check li{margin:6px 0;list-style:none;padding-left:28px;position:relative}
+.check li::before{content:"✓";position:absolute;left:2px;top:0;color:var(--green);font-weight:800}
+@media(max-width:860px){
+  .layout{grid-template-columns:1fr}
+  .toc{display:none}
+  .hero h1{font-size:25px}
+  .dual{grid-template-columns:1fr}
+  .cv .cv-h{grid-template-columns:40px 1fr}
+  .cv .cv-f{display:none}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="toc">
+    <div class="brand">
+      <div class="brand-mark">IACP</div>
+      <div><strong>第一性原理与设计巧思分析</strong><span>深度项目分析 · 2026-12-03</span></div>
+    </div>
+    <nav id="tocNav"></nav>
+  </aside>
+  <main>
+    <header class="hero">
+      <div class="wrap">
+        <div class="kicker">First Principles · 第一性原理与设计巧思</div>
+        <h1>让不可靠的 LLM，可靠地操作系统化业务</h1>
+        <p>回到不可再分的基本事实，再推导哪些设计是必然——以及代码里那些"看起来过度设计"的机制到底防住了什么。</p>
+        <div class="meta">
+          <span class="chip">根本问题 <b>LLM 概率输出 → 确定性业务</b></span>
+          <span class="chip">巧思 <b>13 项 / 7 层</b></span>
+          <span class="chip">方法 <b>第一性原理 + 逐层深挖</b></span>
+          <span class="chip">日期 <b>2026-12-03</b></span>
+        </div>
+        <div class="conclusion"><b>结论先行：</b>系统面对三条不可再分的基本事实——LLM 输出不可信、分布式状态会不一致、外部依赖随时会挂。沙箱、自愈、并发、审计、安全边界的一系列"过度设计"都是这三条事实的直接后果。诚实记录一处文档与实现不符：降级链文档写 description_only，实现是 LLM 纯文本兜底。</div>
+      </div>
+    </header>
+
+    <div class="content">
+
+      <section id="s1">
+        <h2><span class="sec-no">1</span>根本问题与四条基本事实</h2>
+        <div class="callout red"><span class="t">根本问题</span>不可靠的 LLM 要在没有人实时兜底的情况下，可靠地完成有副作用的软件工程任务（写文件、起进程、多人协作、留审计）。LLM 的本质是概率生成——IACP 的全部架构重量，都是为了把这种概率性"驯化"成确定性业务结果。</div>
+        <div class="grid2">
+          <div class="card"><span class="tag" style="background:var(--red-soft);color:var(--red)">F1</span><h4>LLM 输出不可信，必须由外部约束兜底</h4><p><b>推翻的表面答案：</b>"提示词写好就能拿到干净 JSON/正确代码"。现实：会输出 markdown 围栏 JSON、重复 node_id、两子任务写同一文件、把 @技能名 当任务抄写。证据 <code>intent_parser.py:72-95,98-132,187-198</code></p></div>
+          <div class="card"><span class="tag" style="background:var(--blue-soft);color:var(--blue)">F2</span><h4>分布式状态会不一致，须用原子操作+流水推导</h4><p><b>推翻的表面答案：</b>"用内存计数/锁就够了"。现实：多 worker、崩溃、并发重试使内存状态失真；必须 Redis Lua 原子改态、可过期租约、条件 UPDATE、prev_hash 链。证据 <code>self_healing.py:112-149</code>、<code>audit_chain.py:27-46</code></p></div>
+          <div class="card"><span class="tag" style="background:var(--amber-soft);color:var(--amber)">F3</span><h4>外部依赖随时会挂，失败方向按业务语义选择</h4><p><b>推翻的表面答案：</b>"依赖挂了统一报错/统一放行"。现实：安全扫描挂了必须拒绝（fail-closed），限流挂了必须放行（fail-open），知识库挂了当无上下文继续。证据 <code>virus_scan.py:42-55</code>、<code>self_healing.py:147-149</code></p></div>
+          <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">F4</span><h4>未经验证 ≠ 验证通过，失败要如实上报</h4><p><b>推翻的表面答案：</b>"returncode=0 就是成功、跳过检查就是没问题"。现实：没做的检查标记 degraded，声明服务却退出的判失败，链上日志要能事后检测篡改。证据 <code>sandbox.py:1184-1222,818-890</code></p></div>
+        </div>
+      </section>
+
+      <section id="s2">
+        <h2><span class="sec-no">2</span>巧思全景（点击展开 · 按层）</h2>
+        <p class="lead">共 13 项巧思，覆盖自愈、沙箱、并发、审计、安全边界、调度、存储 7 层。每项含代码证据与"为什么必然"。</p>
+
+        <h3>自愈容错层</h3>
+        <div class="clever">
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">1</span><span class="cv-t">Lua 原子改态 + generation 令牌防过期探测覆盖</span><span class="cv-f">self_healing.py:112-219</span><span class="toggle">+</span></div><div class="cv-b"><p>断路器状态唯一来源是 Redis（多进程共享）；acquire_request 用 Lua 原子改态，record_success/failure 用 probe_token 防止过期探测结果覆盖新状态。</p><div class="why"><b>为什么必然：</b>服务 F2——并发重试时旧探测成功可能把已重新熔断的 Agent 误判恢复，必须用原子操作+版本令牌推导。</div></div></div>
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">2</span><span class="cv-t">降级链 ["code_agent", None]：LLM 纯文本兜底</span><span class="cv-f">self_healing.py:248-268</span><span class="toggle">+</span></div><div class="cv-b"><p>所有 Agent 全挂时降级为直接调用 LLM 输出纯文本，任务不至于完全失败。⚠ 实测：docstring :7 与 README.md:36 写 description_only，实际 DEGRADATION_CHAIN 无此级。</p><div class="why"><b>为什么必然：</b>服务 F3——外部依赖全挂时仍要优雅降级，至少有产出。</div></div></div>
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">3</span><span class="cv-t">自适应重试：降温度 + 简化 prompt 但不截断描述</span><span class="cv-f">self_healing.py:275-339</span><span class="toggle">+</span></div><div class="cv-b"><p>temp=min(0.3+attempt*0.15, 0.9)；simplify_prompt 只追加指令不截断输入。</p><div class="why"><b>为什么必然：</b>服务 F1——简化 prompt 时粗暴截断会把任务描述切掉，越重试越离谱，重试策略本身不能引入新信息丢失。</div></div></div>
+        </div>
+
+        <h3>沙箱与验证层</h3>
+        <div class="clever">
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">4</span><span class="cv-t">环境变量白名单：生成代码即使执行也拿不到密钥</span><span class="cv-f">sandbox.py:255-281</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/sandbox.py:259-263</span></div><pre><code data-lang="python">_ENV_ALLOWLIST = (
+    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
+    "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
+    "LANG", "LC_ALL", "HOME", "USERPROFILE",
+)
+# 刻意不含 DATABASE_URL / OPENAI_API_KEY / JWT_SECRET_KEY / AGENT_TOKEN</code></pre></div><div class="why"><b>为什么必然：</b>服务 F1+F3——LLM 输出不可信且执行不可逆，必须从环境层面做能力剥夺（capability deprivation）。</div></div></div>
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">5</span><span class="cv-t">verified / degraded / skipped 三态如实记录</span><span class="cv-f">sandbox.py:93-161,1184-1222</span><span class="toggle">+</span></div><div class="cv-b"><p>目录不存在、关闭、语言不支持、动态 import 无法静态解析均记 degraded，不做 run 记 degraded；全阶段 ok 才 ok（:1350-1355）。</p><div class="why"><b>为什么必然：</b>服务 F4——把"没验证"当"通过"是假阳性交付。</div></div></div>
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">6</span><span class="cv-t">启动判据不迷信 returncode</span><span class="cv-f">sandbox.py:818-890</span><span class="toggle">+</span></div><div class="cv-b"><p>超时仍存活=成功、声明服务却退出=失败、无启动块=degraded；JS 侧同理（:958-1019）。</p><div class="why"><b>为什么必然：</b>服务 F4——表面信号（退出码）不足以证明业务事实（服务在跑），需多重判据。</div></div></div>
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">7</span><span class="cv-t">严格模式下容器不可用即拒绝执行</span><span class="cv-f">sandbox.py:436-443 / container.py</span><span class="toggle">+</span></div><div class="cv-b"><p>SANDBOX_DOCKER_ISOLATION=on 时容器启动/attach 失败直接拒绝，不退回非隔离执行。</p><div class="why"><b>为什么必然：</b>服务 F3——安全边界必须 fail-closed，不能静默降级。</div></div></div>
+        </div>
+
+        <h3>并发与状态层</h3>
+        <div class="clever">
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">8</span><span class="cv-t">Redis 租约有序集替代 INCR/DECR 计数器</span><span class="cv-f">concurrency.py:192-312</span><span class="toggle">+</span></div><div class="cv-b"><p>Lua ZREMRANGEBYSCORE/ZADD 实现可过期租约；Redis 不可用 yield False 降级，degraded+=1，丢租约告警。注释说明比 INCR/DECR 安全。</p><div class="why"><b>为什么必然：</b>服务 F2——进程崩溃后 INCR 计数永不归还，配额泄漏会让所有任务卡死，必须用可过期租约推导。</div></div></div>
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">9</span><span class="cv-t">asyncio.shield 防漏 release</span><span class="cv-f">concurrency.py:95-159</span><span class="toggle">+</span></div><div class="cv-b"><p>acquire 用 shield(pending) 分片等待 + on_wait 心跳，超时抛 ConcurrencyWaitTimeout；finally 处理取消/唤醒竞争避免漏 release。</p><div class="why"><b>为什么必然：</b>服务 F2——等待 Semaphore 时被取消，release 可能误放别人的槽位或漏放，闸门计数必须精确配对。</div></div></div>
+        </div>
+
+        <h3>审计与可追溯层</h3>
+        <div class="clever">
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">10</span><span class="cv-t">审计哈希链 + purge 锚点</span><span class="cv-f">audit_chain.py:27-156</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/services/audit_chain.py:45-46</span></div><pre><code data-lang="python">def compute_hash(prev_hash: str, row: AuditLog) -&gt; str:
+    return hashlib.sha256(f"{prev_hash}|{_canonical(row)}".encode("utf-8")).hexdigest()</code></pre></div><p>verify 按 prev_hash 指针重放（不按 created_at，避免归档打乱顺序），hash mismatch 报 broken_at；purge 只从链头截断并把新锚点落 system_config。</p><div class="why"><b>为什么必然：</b>服务 F2+F4——审计是状态流水，事后可验证依赖哈希链；保留期清理不能破坏链可验证性。</div></div></div>
+        </div>
+
+        <h3>安全边界与可解释性层</h3>
+        <div class="clever">
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">11</span><span class="cv-t">失败方向按业务语义分流（fail-closed / fail-open）</span><span class="cv-f">多文件</span><span class="toggle">+</span></div><div class="cv-b"><table><thead><tr><th>组件</th><th>方向</th><th>证据</th></tr></thead><tbody><tr><td>病毒扫描</td><td>fail-closed→503 拒绝</td><td>virus_scan.py:42-55</td></tr><tr><td>设备风险</td><td>fail-closed→high/100</td><td>device_risk.py:75-77</td></tr><tr><td>断路器</td><td>fail-open→按 CLOSED 放行</td><td>self_healing.py:147-149</td></tr><tr><td>并发闸门</td><td>fail-open→yield False</td><td>concurrency.py:269-275</td></tr><tr><td>知识库</td><td>降级为空</td><td>knowledge_base.py:58-82</td></tr></tbody></table><div class="why"><b>为什么必然：</b>服务 F3——失败方向不是技术问题而是业务语义：安全相关 fail-closed，可用性相关 fail-open。</div></div></div>
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">12</span><span class="cv-t">结构化错误 + 显式触发词</span><span class="cv-f">skill_loader / validator</span><span class="toggle">+</span></div><div class="cv-b"><p>resolve_triggers 返回 (matched, unknown)（skill_loader.py:134-157）；上游失败给出 blocked 列表 + error_message（execution_engine.py:536-545）；ValidationResult(passed/errors/warnings)（validator.py:42-74）。实测：app/ 中无 blocked_reasons 字段。</p><div class="why"><b>为什么必然：</b>服务 F1——关键词猜技能会把无关 prompt 塞进上下文且不可解释，LLM 行为必须可预期。</div></div></div>
+        </div>
+
+        <h3>调度与存储层</h3>
+        <div class="clever">
+          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">13</span><span class="cv-t">竞速择优 + Beta 平滑 + 软删除回收站</span><span class="cv-f">agent_race.py / storage.py</span><span class="toggle">+</span></div><div class="cv-b"><p>竞速：多 Agent 并行，按 (warnings, signature_len) 排序取最优（agent_race.py:127-130）；成功率 Beta 平滑 (s+α)/(n+α+β)，attempts=0 不参与（agent_metrics.py:19-23,43-60）。存储：本地 trash/+manifest.json{purge_at}，OSS copy+delete+生命周期（storage.py:128-180,257-294）。</p><div class="why"><b>为什么必然：</b>服务 F1+F2+F4——不可靠输出需多源校验+平滑统计；不可逆操作必须留恢复窗口。</div></div></div>
+        </div>
+      </section>
+
+      <section id="s3">
+        <h2><span class="sec-no">3</span>巧思 → 基本事实映射闭环</h2>
+        <table>
+          <thead><tr><th>巧思</th><th>层</th><th>基本事实</th></tr></thead>
+          <tbody>
+            <tr><td>1 Lua 原子改态+generation 令牌</td><td>自愈</td><td>F2</td></tr>
+            <tr><td>2 降级链 LLM 兜底</td><td>自愈</td><td>F3</td></tr>
+            <tr><td>3 自适应重试不截断描述</td><td>自愈</td><td>F1</td></tr>
+            <tr><td>4 环境变量白名单</td><td>沙箱</td><td>F1, F3</td></tr>
+            <tr><td>5 verified/degraded 三态</td><td>沙箱</td><td>F4</td></tr>
+            <tr><td>6 启动判据不迷信 returncode</td><td>沙箱</td><td>F4</td></tr>
+            <tr><td>7 严格模式容器 fail-closed</td><td>沙箱</td><td>F3</td></tr>
+            <tr><td>8 租约有序集</td><td>并发</td><td>F2</td></tr>
+            <tr><td>9 shield 防漏 release</td><td>并发</td><td>F2</td></tr>
+            <tr><td>10 审计哈希链+锚点</td><td>审计</td><td>F2, F4</td></tr>
+            <tr><td>11 失败方向语义分流</td><td>安全边界</td><td>F3</td></tr>
+            <tr><td>12 结构化错误+显式触发词</td><td>可解释性</td><td>F1</td></tr>
+            <tr><td>13 竞速择优+Beta 平滑+回收站</td><td>调度/存储</td><td>F1, F2, F4</td></tr>
+          </tbody>
+        </table>
+        <div class="callout ok"><span class="t">闭环成立</span>13 项巧思全部可映射到至少一条基本事实，覆盖 7 层（要求 ≥8 项 / ≥3 层，满足）。每一处"看起来多余"的防御，背后都对应一条不可回避的事实。</div>
+      </section>
+
+      <section id="s4">
+        <h2><span class="sec-no">4</span>诚实边界与代价</h2>
+        <div class="callout warn"><span class="t">1. 文档与实现不符（实测）</span>self_healing.py:7 与 README.md:36 均写降级链含 description_only，实际 DEGRADATION_CHAIN 是 ["code_agent", None]（LLM 纯文本），无 description_only 这一级。建议统一文档。</div>
+        <div class="callout warn"><span class="t">2. KMS 抽象未落地</span>core/kms.py 定义 KMSProvider Protocol，但 git grep 仅命中 kms.py 自身，jwt_keys.py 未接入——"可插拔 KMS"是预留插槽而非运行链路。</div>
+        <div class="callout warn"><span class="t">3. 字段口径不一致</span>app/ 中无 blocked_reasons 字段（仅技能 SKILL.md 有 blocked_reason）；代码中对应的是 blocked 列表与结构化 code。无显式"ID 不复用"策略，UUID 天然不复用。</div>
+        <div class="callout red"><span class="t">4. 代价：执行引擎巨型化</span>execution_engine.py 2516 行，_execute_subtask 单函数逾 500 行且嵌套多个闭包——巧思集中在此，维护成本也集中在此。</div>
+      </section>
+
+      <section id="s5">
+        <h2><span class="sec-no">5</span>综合结论</h2>
+        <div class="callout ok"><span class="t">设计品质</span>IACP 的巧思有共同特征：从第一性原理推导设计的一致性。沙箱白名单对应"LLM 不可信"，租约对应"分布式状态会乱"，哈希链对应"日志要能自证清白"，fail-closed/fail-open 分流对应"失败方向是业务决策"。这是项目最值得肯定的工程品质。收尾时需修正文档口径（description_only）与未落地的 KMS 插槽——都不影响当前功能，但会误导后来者。</div>
+        <footer style="margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <span>第一性原理与设计巧思分析 · 生成于 analysis/IACP第一性原理与设计巧思分析.md</span>
+          <span>互链：<a href="IACP架构实现分析.html">架构实现</a> · <a href="IACP基础层与领域模型演化分析.html">演化分析</a></span>
+        </footer>
+      </section>
+
+    </div>
+
+  </main>
+</div>
+<script>
+/* ---------- 目录生成 + scrollspy ---------- */
+(function(){
+  var nav = document.getElementById('tocNav');
+  var sections = document.querySelectorAll('section[id]');
+  var html = '<div class="toc-label">目录</div>';
+  sections.forEach(function(s){
+    var no = s.querySelector('.sec-no');
+    var t = s.querySelector('h2');
+    if(!t) return;
+    var label = (no ? no.textContent + ' · ' : '') + t.textContent.replace(no ? no.textContent : '', '').trim();
+    html += '<a href="#' + s.id + '" data-target="' + s.id + '">' + label + '</a>';
+    s.querySelectorAll('h3').forEach(function(h3){
+      var id = s.id + '-' + h3.textContent.replace(/\s+/g,'').slice(0,8);
+      h3.id = id;
+      html += '<a class="l2" href="#' + id + '" data-target="' + id + '">' + h3.textContent + '</a>';
+    });
+  });
+  nav.innerHTML = html;
+  var links = nav.querySelectorAll('a');
+  var map = {};
+  links.forEach(function(a){ map[a.dataset.target] = a; });
+  var targets = [];
+  document.querySelectorAll('h2[id],h3[id],section[id]').forEach(function(el){ if(el.id) targets.push(el); });
+  window.addEventListener('scroll', function(){
+    var pos = window.scrollY + 90, current = null;
+    for(var i=0;i<targets.length;i++){
+      if(targets[i].offsetTop <= pos) current = targets[i];
+    }
+    links.forEach(function(a){ a.classList.remove('active'); });
+    if(current && map[current.id]) map[current.id].classList.add('active');
+  }, {passive:true});
+})();
+
+/* ---------- 巧思卡展开 ---------- */
+(function(){
+  document.querySelectorAll('.cv .cv-h').forEach(function(header){
+    header.addEventListener('click', function(){
+      header.parentElement.classList.toggle('open');
+    });
+  });
+})();
+
+/* ---------- 轻量代码高亮（Python / YAML） ---------- */
+(function(){
+  var KEYWORDS = new Set(("def class return import from if elif else for in not and or raise with try except lambda "+
+    "yield pass break continue global nonlocal del assert async await is None True False self super").split(' '));
+  var YAML_KEYS = new Set(("schema name version description objects relations functions actions properties type required "+
+    "from to ref runtime implementation model property_definitions object_types relation_types interaction_policies "+
+    "presentation_tools available_on context_input requires confirmation handler icon inputs effects summary params "+
+    "status details role code amount period date datetime string number boolean json money open mutable source "+
+    "id_field config database kind display_name type_policy mutability data_source instructions acyclic from_types "+
+    "to_types default message create_object update_object delete_object create_relation update_relation delete_relation").split(' '));
+  function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function colorize(code, lang){
+    var out = '', i = 0, n = code.length;
+    var isYaml = lang === 'yaml';
+    while(i < n){
+      var c = code[i];
+      if(c === '#' && (i === 0 || code[i-1] === '\n')){
+        var j = code.indexOf('\n', i); if(j === -1) j = n;
+        out += '<span class="tok-c">' + esc(code.slice(i, j)) + '</span>'; i = j; continue;
+      }
+      if(c === '"' || c === "'"){
+        var q = c, j = i + 1;
+        while(j < n){ if(code[j] === q){ j++; break; } if(code[j] === '\\') j++; j++; }
+        out += '<span class="tok-s">' + esc(code.slice(i, j)) + '</span>'; i = j; continue;
+      }
+      if(/[0-9]/.test(c) || (c === '-' && /[0-9]/.test(code[i+1]||''))){
+        var j = i; while(j < n && /[0-9.\-]/.test(code[j])) j++;
+        out += '<span class="tok-n">' + esc(code.slice(i, j)) + '</span>'; i = j; continue;
+      }
+      if(/[A-Za-z_\u4e00-\u9fa5]/.test(c)){
+        var j = i; while(j < n && /[A-Za-z0-9_\u4e00-\u9fa5]/.test(code[j])) j++;
+        var word = code.slice(i, j);
+        var next = code[j] || '';
+        if(isYaml && next === ':' && YAML_KEYS.has(word)) out += '<span class="tok-k">' + esc(word) + '</span>';
+        else if(!isYaml && KEYWORDS.has(word)) out += '<span class="tok-k">' + esc(word) + '</span>';
+        else if(/^[A-Z]/.test(word)) out += '<span class="tok-f">' + esc(word) + '</span>';
+        else out += esc(word);
+        i = j; continue;
+      }
+      if(c === '(' || c === ')' || c === '[' || c === ']' || c === '{' || c === '}'){
+        out += '<span class="tok-p">' + c + '</span>'; i++; continue;
+      }
+      out += esc(c); i++;
+    }
+    return out;
+  }
+  document.querySelectorAll('pre code[data-lang]').forEach(function(el){
+    el.innerHTML = colorize(el.textContent, el.dataset.lang);
+  });
+})();
+</script>
+</body>
+</html>

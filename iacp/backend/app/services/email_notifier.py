@@ -137,7 +137,7 @@ async def _log_delivery(
     try:
         from sqlalchemy import select as _select  # noqa: F401
 
-        from app.api.deps import async_session
+        from app.db import async_session
         from app.models.email_delivery import EmailDeliveryLog
 
         async with async_session() as session:

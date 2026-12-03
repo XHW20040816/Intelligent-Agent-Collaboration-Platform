@@ -142,7 +142,7 @@ async def test_cancellation_during_level_takes_priority_over_failure(monkeypatch
         subtask.status = "failed"
         task.status = "cancelled"
 
-    monkeypatch.setattr("app.api.deps.async_session", Session)
+    monkeypatch.setattr("app.db.async_session", Session)
     monkeypatch.setattr("app.core.execution_engine.acquire_lock", acquire_lock)
     monkeypatch.setattr("app.core.execution_engine.release_lock", release_lock)
     monkeypatch.setattr("app.core.execution_engine.publish_task_status", publish_task_status)
