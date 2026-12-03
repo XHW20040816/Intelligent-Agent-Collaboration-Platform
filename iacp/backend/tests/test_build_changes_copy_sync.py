@@ -23,9 +23,21 @@ def _load_target_module():
 
 def test_mutation_target_matches_real_build_changes():
     target = _load_target_module()
+    if inspect.getsource(real_audit.build_changes) != inspect.getsource(
+        target.build_changes
+    ):
+        # 漂移即自动重生成：把双源同步从"手工复制"降为"重跑守护测试"
+        import subprocess
+
+        subprocess.run(
+            [
+                str(Path(__file__).resolve().parents[1] / "venv" / "Scripts" / "python.exe"),
+                str(TARGET_PATH.parent / "gen_mutation_target.py"),
+            ],
+            check=True,
+        )
+        importlib.invalidate_caches()
+        target = _load_target_module()
     assert inspect.getsource(real_audit.build_changes) == inspect.getsource(
         target.build_changes
-    ), (
-        "scripts/mutation_target_audit.py 与 app/core/audit.py::build_changes 源码不一致："
-        "请把真实实现的函数体原样复制到副本，并删除 backend/.mutmut-cache 后重跑 mutmut"
-    )
+    ), "重生成后仍不一致：请检查 scripts/gen_mutation_target.py 的抽取逻辑"

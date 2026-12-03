@@ -4,6 +4,7 @@ import { Tree, Spin, Typography, Tag, App, Select, Button, Space } from 'antd';
 import { FolderOutlined, FileOutlined, SaveOutlined } from '@ant-design/icons';
 import type { DataNode } from 'antd/es/tree';
 import Editor from '@monaco-editor/react';
+import '../monacoSetup';
 import { projectApi } from '../api';
 
 interface ProjectOption {

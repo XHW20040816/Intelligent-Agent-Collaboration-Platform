@@ -307,15 +307,31 @@ async def purge_stale_upload_sessions(
     return stats
 
 
+_LAST_UPLOAD_GC = {"monotonic": 0.0}
+
+
 async def run_upload_gc() -> dict:
-    """周期性上传 GC 入口：Redis 锁保证多 worker 下只有一个进程动手。"""
+    """周期性上传 GC 入口：Redis 锁保证多 worker 下只有一个进程动手。
+
+    实际节奏由本函数按 settings.upload_gc_interval 自行限频（外部循环
+    以 message_cleanup_interval 为节拍驱动）：距上次尝试不足间隔时直接
+    返回，这样 upload_gc_interval 才是真实的 GC 周期，而不是只决定锁 TTL。
+    """
+    import time
+
     if not settings.upload_gc_enabled:
+        return {}
+
+    interval = max(60, settings.upload_gc_interval)
+    now = time.monotonic()
+    if now - _LAST_UPLOAD_GC["monotonic"] < interval:
         return {}
 
     from app.core.redis_client import acquire_lock, release_lock
 
-    interval = max(60, settings.upload_gc_interval)
     token = await acquire_lock(UPLOAD_GC_LOCK, ttl_seconds=interval, retry_times=0)
+    # 无论锁是否拿到（拿不到说明别的 worker 刚做过），都推进节拍
+    _LAST_UPLOAD_GC["monotonic"] = now
     if token is None:
         return {}
 

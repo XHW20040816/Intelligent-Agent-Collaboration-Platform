@@ -153,3 +153,56 @@ async def test_ontology_concept_create_audited(admin_ctx):
     detail = json.loads(row.detail)
     assert detail["name"] == concept_name
     assert row.actor_role == "admin"
+
+
+@pytest.mark.asyncio
+async def test_knowledge_clear_admin_only(admin_ctx):
+    """普通用户清空全库证据层必须 403，管理员放行且留痕。"""
+    admin, _project, _headers = admin_ctx
+    async with async_session() as db:
+        normal = (
+            await db.execute(
+                select(User).where(User.role != "admin", User.status == "active").limit(1)
+            )
+        ).scalars().first()
+    assert normal is not None
+    normal_headers = {
+        "Authorization": "Bearer "
+        + jwt_keys.encode({"sub": normal.id, "type": "access", "role": normal.role})
+    }
+    admin_headers = {
+        "Authorization": "Bearer "
+        + jwt_keys.encode({"sub": admin.id, "type": "access", "role": "admin"})
+    }
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        # 403 前后 evidence 留痕行数不变（历史运行可能已有留痕，不能用"无行"口径）
+        from sqlalchemy import func
+
+        async with async_session() as db:
+            before = (
+                await db.execute(
+                    select(func.count()).select_from(AuditLog).where(
+                        AuditLog.target_type == "knowledge",
+                        AuditLog.target_id == "evidence",
+                    )
+                )
+            ).scalar_one()
+        resp = await client.post("/api/v1/knowledge/clear", headers=normal_headers)
+        assert resp.status_code == 403, f"普通用户不应能清空全库: {resp.text}"
+        async with async_session() as db:
+            after = (
+                await db.execute(
+                    select(func.count()).select_from(AuditLog).where(
+                        AuditLog.target_type == "knowledge",
+                        AuditLog.target_id == "evidence",
+                    )
+                )
+            ).scalar_one()
+        assert after == before, "被拒绝的清空不应留痕（无破坏发生）"
+
+        resp = await client.post("/api/v1/knowledge/clear", headers=admin_headers)
+        assert resp.status_code == 200, resp.text
+    row = await _latest_audit("knowledge", "evidence")
+    assert row is not None and row.action == "POST knowledge.clear"
+    assert row.actor_role == "admin"

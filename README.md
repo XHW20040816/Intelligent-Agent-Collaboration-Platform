@@ -52,7 +52,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 61 个测试文件、460 项用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 8 个测试文件、25 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
+| 测试 | pytest + pytest-asyncio（后端 62 个测试文件、493 项用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -320,7 +320,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-测试规模：**61 个测试文件、460 项用例**。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。
+测试规模：**62 个测试文件、493 项用例**。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -334,14 +334,23 @@ npm run test:coverage   # 生成 coverage/
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
 - `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 桩（antd 响应式组件在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 测试规模：**8 个测试文件、25 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
+- 测试规模：**9 个测试文件、28 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
   - `src/pages/__tests__/Login.test.tsx`（6 项）：登录页默认态、切注册后出现昵称与引导令牌、必填与长度校验、中英文切换与 `iacp_lang` 持久化。
   - `src/pages/__tests__/Users.test.tsx`（4 项）：用户列表渲染、管理员行禁用按钮为 disabled、禁用普通用户时二次确认后调用状态接口、关键词过滤。
   - `src/__tests__/useDraft.test.ts`（4 项）：输入 500ms 后落盘、重新挂载检测草稿且不覆盖输入、restore/discard、超 7 天过期清理。
   - `src/__tests__/tokenStore.test.ts`（4 项）：三键落盘、refresh 为空不覆盖、clear 清空、`iacp_user` 非法 JSON 容错。
-  - `src/__tests__/uploader.test.ts`（4 项）：分片上传通道的 init/分片/complete 契约、单片 sha256 头、断点续传跳过已收分片、会话失效后重新 init。
+  - `src/__tests__/uploader.test.ts`（5 项）：分片上传通道的 init/分片/complete 契约、单片 sha256 头、整文件 sha256 声明、断点续传跳过已收分片、会话失效后重新 init、signal 中止不发分片且保留续传记录。
+  - `src/__tests__/i18nRuntime.test.ts`（2 项）：MutationObserver 变更根去重合并为单次 rAF 扫描、仅扫描变更根而非全量 body。
   - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）：首页统计、任务状态与子任务、三层知识视图的基础渲染。
 - 覆盖边界：当前以登录/注册、用户管理、离线草稿、登录态存储和核心页面基础渲染为主，复杂 DAG 交互与完整执行链路主要由 E2E 覆盖。
+
+### 首屏加载与分包
+
+Vite 构建通过 manualChunks + 路由懒加载控制首屏体积：入口 chunk 约 210KB，
+首屏必需资源约 1.56MB（index + antd + react-vendor + vendor）；Monaco 编辑器
+（3.8MB + 语言 worker）与流程图画布（@xyflow，graph 124KB）拆为独立 chunk，
+仅在进入对应路由（`/ide`、`/tasks`）时按需加载。口径详见
+`iacp/backend/docs/perf_baseline.md`（注意区分"入口 chunk"与"首屏总下载量"）。
 
 ### 静态检查（ESLint 9）
 
@@ -403,11 +412,11 @@ cd iacp/frontend && npm run e2e
 - **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；动态码经 Redis `SET NX EX 120` 单次消费，重复提交返回 401，存储不可用则 fail-closed 返回 503；支持一次性恢复码（遗失验证器时可自救），页头“安全设置”提供绑定、关闭、恢复码管理与登录密码修改界面。
 - **JWT 密钥环与自动轮换**：用 `JWT_KEY_RING`（JSON）或 `backend/.jwt_keys.json` 维护带 `kid` 与 `created_at` 的多把密钥；文件密钥环由每日任务在超过轮换周期时自动生成新钥并保留旧钥校验，环境变量环仍需人工替换；密钥来源抽象为可插拔 KMS 接口（文件 / 环境变量两种内置实现）；`python scripts/rotate_jwt_key.py` 可手工切换。
 - **认证边界**：业务接口只接受 Bearer JWT，旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
-- **结构化审计**：`audit_logs` 表记录操作人、动作、目标、详情、结果状态、IP 与 request_id；用户状态/角色、Agent 配置与运行模式变更额外保存字段级 before/after（敏感字段脱敏），审计链带哈希链字段（逐条链式摘要，可检测篡改）并支持保留期清理任务，`GET /api/v1/audit-logs` 需 `audit:read` 权限。
+- **结构化审计**：`audit_logs` 表记录操作人、动作、目标、详情、结果状态、IP 与 request_id；用户状态/角色、Agent 配置、运行模式变更保存字段级 before/after（敏感字段脱敏），业务对象同样留痕——项目改名（name diff）/删除/所有权转让/ACL 授予与撤销、知识条目删除、本体概念注册、知识整理产出与证据层清空均写入审计链；审计链带哈希链字段（逐条链式摘要，可检测篡改）并支持保留期清理任务，`GET /api/v1/audit-logs` 需 `audit:read` 权限；知识库证据层清空为全库破坏性操作，仅限管理员调用。
 - **角色权限矩阵**：内置 `admin` / `ops_admin` / `biz_admin` / `user` 四类角色；`/api/v1/roles` 的角色增删改与用户角色分配仅 `admin` 可操作，管理员不能修改自己的角色，避免业务管理员自助提权；自定义角色写操作通过 Redis 频道 `iacp:roles:changed` 广播，各 worker 收到后重载进程缓存；`GET /api/v1/users/me` 返回 `permissions`，前端据此控制菜单，用户管理页可在全部可分配角色间调整并撤销 refresh token。
 - **动态权限注册表与 ACL**：权限点与「路径 → 权限」映射已从代码常量迁入数据库，管理员可通过 `/api/v1/admin/permissions`、`/api/v1/admin/path-rules` 在线增删改（Redis 失效广播，无需重启）；项目支持资源级 ACL（`/api/v1/projects/{id}/acl`）：授权指定用户读写、临时授权（带过期时间）、所有权转让，前端提供权限管理页面。
 - **密码生命周期**：注册与改密要求至少 8 位、同时含字母和数字、UTF-8 不超过 72 字节；`POST /api/v1/auth/change-password` 校验旧密码并撤销全部 refresh token；管理员可通过 `POST /api/v1/users/{user_id}/reset-password` 生成 `Tmp` 前缀临时密码，同样强制下线。
-- **上传安全**：项目上传与 ZIP 解压统一做扩展名白名单（拒绝 exe 等可执行类型）；解压前做嵌套压缩包深度与可执行文件魔数检测（内容级递归防护）；配置 `CLAMAV_HOST` 后经 INSTREAM 协议调用 ClamAV，检出恶意内容返回 400，扫描器不可用返回 503（fail-closed），`backend/scripts/clamav_update.sh` 负责病毒库更新；超大文件走 `/api/v1/uploads` 分片通道，同样过白名单、单片 sha256、总量与病毒三重校验。
+- **上传安全**：项目上传与 ZIP 解压统一做扩展名白名单（拒绝 exe 等可执行类型）；解压前做嵌套压缩包深度与可执行文件魔数检测（内容级递归防护）；配置 `CLAMAV_HOST` 后经 INSTREAM 协议调用 ClamAV，检出恶意内容返回 400，扫描器不可用返回 503（fail-closed），`backend/scripts/clamav_update.sh` 负责病毒库更新；超大文件走 `/api/v1/uploads` 分片通道，同样过白名单、单片 sha256、整文件 sha256 与总量/病毒校验，支持断点续传、取消后重选同文件续传与多文件顺序分片队列；超时未完成的分片会话与孤儿分片目录由维护循环按 `UPLOAD_SESSION_TTL_HOURS`（默认 24h）周期回收。
 - **产物回收站**：项目删除进入回收站（本地 / OSS / 内存后端一致支持），管理员可 `restore` / `purge`；`storage.py` 归档语义保持不变。
 - **调度与竞速**：`rank_candidates` 在 FAISS 语义分上叠加负载、容量、心跳陈旧惩罚、运行版本协商与 7 天在线成功率（Redis 计数，Beta 先验平滑避免低样本抖动）；`AGENT_RACE_ENABLED=true` 时同一子任务由多个 Agent 并行执行，按通过票数与警告数择优，并对互不冲突的 `files` 做结构化合并，同文件冲突写入冲突台账（`/api/v1/executions` 相关接口）供人工裁决；队列深度看板可自动恢复或暂停闲置 Agent 实例；无共识回退串行自愈。
 - **备份**：`python scripts/chroma_backup.py backup --out backups/chroma.json` 导出向量与文档，`restore` 校验 SHA-256 后分批 upsert（默认拒绝覆盖已有集合，`--force` 才覆盖同 id），`verify` 子命令校验备份文件完整性；`python scripts/pg_backup.py backup` 调用 `pg_dump` 生成 gzip 逻辑备份，`list` 查看、`restore <文件> --yes` 恢复，默认保留 7 天；`docker-compose.yml` 内置 `backup` 服务可定时执行上述脚本。Windows 下自动回退到 `C:\Program Files\PostgreSQL\17\bin\pg_dump.exe`。
