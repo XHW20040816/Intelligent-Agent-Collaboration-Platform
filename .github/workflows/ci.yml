@@ -44,16 +44,23 @@ jobs:
           cache-dependency-path: iacp/backend/requirements.txt
       - name: 安装后端依赖
         working-directory: iacp/backend
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt pytest-cov
+      - name: Ruff 静态检查
+        working-directory: iacp/backend
+        run: |
+          pip install ruff
+          ruff check app scripts tests
       - name: 数据库迁移
         working-directory: iacp/backend
         run: python -m alembic upgrade head
       - name: 导入技能库
         working-directory: iacp/backend
         run: python scripts/seed_skills.py
-      - name: 单元测试
+      - name: 单元测试（含覆盖率门禁）
         working-directory: iacp/backend
-        run: python -m pytest tests -q
+        run: >-
+          python -m pytest tests --cov=app --cov-report=term
+          --cov-report=xml:coverage.xml --cov-fail-under=${{ vars.COV_FAIL_UNDER || 55 }}
 
   frontend:
     name: 前端 lint / 组件测试 / 构建

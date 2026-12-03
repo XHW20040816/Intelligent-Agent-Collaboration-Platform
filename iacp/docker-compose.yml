@@ -109,9 +109,46 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  # 数据保障：定时备份 PostgreSQL 与 ChromaDB（默认每日 03:00）
+  # 产物落在 backups 卷；恢复演练：pg_backup.py restore / chroma_backup.py restore
+  backup:
+    image: iacp-backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://postgres:postgres@postgres:5432/iacp}
+    volumes:
+      - uploads:/app/uploads
+      - chroma:/app/chroma
+      - backups:/app/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        mkdir -p /app/backups
+        while true; do
+          # 睡到下一个 03:00（本地时区）
+          now=$$(date +%s); target=$$(date -d "today 03:00" +%s)
+          if [ "$$target" -le "$$now" ]; then target=$$(date -d "tomorrow 03:00" +%s); fi
+          sleep $$((target - now))
+          echo "[backup] $$(date) 开始备份"
+          cd /app
+          python scripts/pg_backup.py backup || echo "[backup] pg 备份失败（脚本自带 7 天保留清理）"
+          python scripts/chroma_backup.py backup --out backups/chroma-$$(date +%Y%m%d).json || echo "[backup] chroma 备份失败"
+          python scripts/chroma_backup.py verify --in backups/chroma-$$(date +%Y%m%d).json || echo "[backup] chroma 备份校验失败"
+          # chroma 备份保留最近 14 份（pg 由脚本按 PG_BACKUP_KEEP_DAYS 自清理）
+          ls -1t backups/chroma-*.json 2>/dev/null | tail -n +15 | xargs -r rm -f
+        done
+    restart: unless-stopped
+
 volumes:
   pgdata:
   redisdata:
   uploads:
   chroma:
   backend_logs:
+  backups:

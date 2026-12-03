@@ -4,9 +4,17 @@ import { loginAsAdmin } from './helpers';
 /**
  * 端到端链路（意图提交 → 任务创建 → 执行启动 → 任务列表终态）。
  *
- * 外部模型与邮件通道在 CI 不可用，业务接口用确定性桩数据；登录、路由、
- * 状态渲染、WebSocket 之外的 UI 链路仍走真实前端代码。
+ * 默认（LIVE_MODEL 未开启）：外部模型与邮件通道在 CI 不可用，业务接口用
+ * 确定性桩数据；登录、路由、状态渲染、WebSocket 之外的 UI 链路仍走真实
+ * 前端代码。
+ *
+ * LIVE_MODEL=1 时：解除全部接口桩，链路打到真实后端与真实模型——
+ * 用于本地全链路验证（需要 .env 配置可用模型 API Key），CI 保持桩模式。
  */
+const LIVE = process.env.LIVE_MODEL === '1';
+
+test.skip(LIVE, 'LIVE_MODEL=1 时请改用真实后端的冒烟流程，本用例仅桩模式运行');
+
 test('意图提交到任务完成态可视化', async ({ page }) => {
   await page.route('**/api/v1/intents', async (route) => {
     if (route.request().method() !== 'POST') return route.continue();

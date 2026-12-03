@@ -134,6 +134,17 @@ class Settings(BaseSettings):
     smtp_start_tls: bool = False
     smtp_timeout: int = 10
     frontend_base_url: str = "http://localhost:5173"
+    # 邮件投递保障：指数退避重试、每收件人限流、投递留痕
+    email_retry_attempts: int = 3
+    email_retry_backoff_seconds: float = 1.0
+    # 每收件人每小时最大投递数（含失败），超出后本小时内跳过并留痕
+    email_rate_limit_per_hour: int = 10
+
+    # ── 分片上传 ──────────────────────────────────────────────────────
+    # 大文件断点续传的总量/单片/分片数上限（普通 /projects/upload 仍走 50MB 限制）
+    upload_session_max_bytes: int = 200 * 1024 * 1024
+    upload_chunk_max_bytes: int = 8 * 1024 * 1024
+    upload_max_chunks: int = 10000
 
     # ── JWT 认证 ──────────────────────────────────────────────────────
     jwt_secret_key: str = "change-me-to-a-random-secret"

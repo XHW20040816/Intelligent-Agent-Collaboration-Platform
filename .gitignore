@@ -44,3 +44,6 @@ Thumbs.db
 iacp/backend/backups/
 iacp/frontend/test-results/
 iacp/frontend/playwright-report/
+iacp/frontend/coverage/
+iacp/backend/coverage.json
+.coverage
