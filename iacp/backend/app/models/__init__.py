@@ -11,3 +11,5 @@ from app.models.refresh_token import RefreshToken
 from app.models.knowledge import KnowledgeArticle
 from app.models.ontology import OntologyConcept
 from app.models.audit_log import AuditLog
+from app.models.device_trust import DeviceTrust
+from app.models.recovery_code import RecoveryCode

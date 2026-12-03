@@ -63,6 +63,13 @@ async def record(
         ip=ip,
         request_id=request_id,
     )
+    # 哈希链必须在 flush 前盖戳；失败不阻断业务审计主流程
+    try:
+        from app.services.audit_chain import seal
+
+        await seal(db, row)
+    except Exception as exc:
+        logger.warning(f"[Audit] 计算链式哈希失败: {exc}")
     db.add(row)
     if commit:
         await db.commit()

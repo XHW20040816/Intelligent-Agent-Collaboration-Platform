@@ -7,6 +7,7 @@ class AuditLog(Base, TimestampMixin):
 
     与 messages（IoA 协议审计）分开：这里回答“谁在什么时候改了哪个对象”，
     记录 actor、动作、资源、结果码与来源 IP，支持按 actor/资源类型检索。
+    prev_hash/hash 组成哈希链：任何一条历史记录被篡改都能被 verify 检出。
     """
     __tablename__ = "audit_logs"
     actor_id = Column(String(64), nullable=False, default="", index=True)
@@ -19,6 +20,8 @@ class AuditLog(Base, TimestampMixin):
     status_code = Column(Integer, nullable=False, default=200)
     ip = Column(String(64), nullable=False, default="")
     request_id = Column(String(64), nullable=False, default="")
+    prev_hash = Column(String(64), nullable=False, default="")
+    hash = Column(String(64), nullable=False, default="")
 
     __table_args__ = (
         Index("ix_audit_actor_created", "actor_id", "created_at"),

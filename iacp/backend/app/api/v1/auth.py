@@ -3,7 +3,10 @@ import hashlib
 from fastapi import APIRouter, Body, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, require_user
-from app.schemas.auth import RegisterRequest, LoginRequest, RefreshRequest, PasswordChange
+from app.schemas.auth import (
+    RegisterRequest, LoginRequest, RefreshRequest, PasswordChange,
+    RecoveryLoginRequest,
+)
 from app.services import auth_service
 from app.core.captcha import create_captcha
 
@@ -70,7 +73,7 @@ async def register(
 
 @router.post("/login")
 async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    """登录，返回 access_token + refresh_token；高风险时要求验证码。"""
+    """登录，返回 access_token + refresh_token；高风险时要求验证码或 MFA。"""
     return await auth_service.login(
         db,
         data.username,
@@ -80,6 +83,54 @@ async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends
         captcha_id=data.captcha_id,
         captcha_answer=data.captcha_answer,
         mfa_code=data.mfa_code,
+        recovery_code=data.recovery_code,
+    )
+
+
+@router.post("/recovery-codes")
+async def generate_recovery_codes(
+    user: dict = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """生成（或再生成）TOTP 恢复码：明文仅本次响应返回一次。
+
+    再生成会使全部未用旧码作废。验证器丢失时用恢复码登录：
+    POST /auth/totp/recovery。
+    """
+    from app.services import recovery_code
+
+    codes = await recovery_code.generate(db, user["id"])
+    return {"codes": codes, "count": len(codes)}
+
+
+@router.get("/recovery-codes/status")
+async def recovery_codes_status(
+    user: dict = Depends(require_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """当前账户剩余可用恢复码数量（不返回明文）。"""
+    from app.services import recovery_code
+
+    return await recovery_code.list_status(db, user["id"])
+
+
+@router.post("/totp/recovery")
+async def totp_recovery_login(
+    data: RecoveryLoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """验证器丢失时的备用登录：用户名 + 密码 + 一次性恢复码。
+
+    共享普通登录的全部风控（IP 封禁/限流/分级挑战），恢复码消费后作废。
+    """
+    return await auth_service.recover_login(
+        db,
+        data.username,
+        data.password,
+        data.recovery_code,
+        client_id=_client_ip(request),
+        device_id=_device_id(request),
     )
 
 

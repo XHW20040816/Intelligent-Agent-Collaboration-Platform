@@ -46,6 +46,15 @@ class LoginRequest(BaseModel):
     captcha_answer: str = Field(default="", max_length=16)
     # 已启用 TOTP 的账户在密码校验通过后需要第二步验证码
     mfa_code: str = Field(default="", max_length=8)
+    # 验证器丢失时的备用因子，与 mfa_code 二选一
+    recovery_code: str = Field(default="", max_length=16)
+
+
+class RecoveryLoginRequest(BaseModel):
+    """验证器丢失后的恢复登录：用户名 + 密码 + 一次性恢复码。"""
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+    recovery_code: str = Field(..., min_length=1, max_length=16)
 
 
 class RefreshRequest(BaseModel):

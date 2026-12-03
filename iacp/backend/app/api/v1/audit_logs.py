@@ -19,3 +19,38 @@ async def list_audit_logs(
 ):
     """管理员/运维管理员查看结构化审计日志。"""
     return await audit.list_logs(db, page, page_size, action, target_type, actor_id)
+
+
+@router.get("/chain/verify")
+async def verify_audit_chain(
+    limit: int = Query(1000, ge=1, le=10000),
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_permission("audit:read")),
+):
+    """重放审计日志哈希链，检测历史记录是否被篡改。"""
+    from app.services import audit_chain
+
+    return await audit_chain.verify(db, limit)
+
+
+@router.post("/purge")
+async def purge_audit_logs(
+    days: int = Query(..., ge=1, le=3650),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("audit:read")),
+):
+    """按保留期清理审计日志（仅从链头截断），并刷新校验锚点。"""
+    from app.core import audit
+    from app.services import audit_chain
+
+    result = await audit_chain.purge_old(db, days)
+    await audit.record(
+        db,
+        actor_id=str(user.get("id") or ""),
+        actor_name=str(user.get("username") or ""),
+        actor_role=str(user.get("role") or ""),
+        action="audit purge",
+        target_type="audit_logs",
+        detail=result,
+    )
+    return result
