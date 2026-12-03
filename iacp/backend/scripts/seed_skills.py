@@ -1,4 +1,4 @@
-"""把仓库内 `.trae/skills/*/SKILL.md` 导入 skill_configs 表。
+"""把仓库内 `backend/skills/*/SKILL.md` 导入 skill_configs 表。
 
 用于 CI 与全新环境：后端启动后技能库本来就是空表，集成测试里
 `load_enabled_skills` 会断言"库非空"，没有这一步会直接失败。
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.api.deps import async_session, engine  # noqa: E402
 from app.models.skill import SkillConfig  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[3] / ".trae" / "skills"
+ROOT = Path(__file__).resolve().parents[1] / "skills"
 FRONTMATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n", re.DOTALL)
 
 
