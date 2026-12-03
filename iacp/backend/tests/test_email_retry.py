@@ -20,6 +20,9 @@ async def _dispose_engine_between_loops():
     redis_client._pool = None
     redis_client._pubsub_pool = None
     redis_client._pubsub = None
+    # 测试前也 dispose：丢弃上个测试遗留的旧事件循环连接，否则 _log_delivery
+    # 复用旧循环连接会抛 greenlet 错被静默吞掉，投递留痕写入随机失败。
+    await engine.dispose()
     yield
     await engine.dispose()
     redis_client._pool = None
