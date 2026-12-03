@@ -1,12 +1,14 @@
 import os
-
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-from sqlalchemy import text
 from typing import Optional
-from fastapi import Request, HTTPException
+
+from fastapi import HTTPException, Request
 from loguru import logger
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
 from app.config import settings
 from app.core.redis_client import redis_health_check
+
 
 # 连接池显式配置：
 # - pool_pre_ping：云数据库/中间件会掐掉空闲连接，不探活的话空闲一段时间后的

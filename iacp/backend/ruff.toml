@@ -1,0 +1,19 @@
+# ── Ruff 静态检查配置（显式化，不再依赖工具默认值）────────────────────
+# CI 与本地均锁定 ruff==0.8.4（见 .github/workflows/ci.yml 与 requirements.lock），
+# 本文件保证"跑哪些规则"同样可预期，避免"规则集随工具版本漂移"。
+
+target-version = "py312"
+# 仅作记录：当前启用集不含 E501（行超长），与 0.8.4 默认行为一致
+line-length = 120
+exclude = ["venv", ".venv", "logs", "uploads"]
+
+[lint]
+# E4/E7/E9 = pycodestyle 子集（缩进、比较、运行时语法），F = pyflakes
+# （未用导入/未定义名/格式化串问题），与 ruff 默认集一致；
+# I = import 排序，W = 尾随空白等空白类问题 —— 新增的两类零争议规则，
+# 全部支持 --fix 自动修复。
+select = ["E4", "E7", "E9", "F", "I", "W"]
+
+[lint.per-file-ignores]
+# 测试文件允许更宽松的断言风格
+"tests/*" = ["E402"]

@@ -1,11 +1,11 @@
 """用户服务 — 用户查询、创建、状态管理。"""
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update
 from fastapi import HTTPException
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.user import User
-from app.models.refresh_token import RefreshToken
 from app.core.time_utils import iso_utc
+from app.models.refresh_token import RefreshToken
+from app.models.user import User
 
 
 async def list_users(db: AsyncSession, page: int = 1, page_size: int = 20) -> dict:

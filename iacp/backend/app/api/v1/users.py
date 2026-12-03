@@ -2,9 +2,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin, require_permission, require_user
-from app.services import auth_service, user_service
-from app.schemas.user import UserRoleUpdate, UserStatusUpdate, NotificationEmailUpdate
 from app.core.permissions import permissions_for_role
+from app.schemas.user import NotificationEmailUpdate, UserRoleUpdate, UserStatusUpdate
+from app.services import auth_service, user_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 

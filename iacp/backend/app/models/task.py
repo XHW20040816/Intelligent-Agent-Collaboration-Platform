@@ -1,5 +1,6 @@
-from sqlalchemy import Column, String, JSON, ForeignKey, DateTime
+from sqlalchemy import JSON, Column, DateTime, ForeignKey, String
 from sqlalchemy.orm import relationship
+
 from app.models.base import Base, TimestampMixin
 
 

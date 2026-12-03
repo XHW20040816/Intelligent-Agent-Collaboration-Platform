@@ -31,7 +31,6 @@ from app.core.project_manifest import (
     validate_project_files,
 )
 
-
 # ─── 1. 路径规范化：模型给的路径必须先收敛 ──────────────────────────
 
 def test_normalize_rel_path():

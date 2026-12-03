@@ -1,11 +1,13 @@
 import re
+
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.deps import get_db
 from app.models.skill import SkillConfig
-from app.schemas.skill import SkillConfigCreate, SkillConfigUpdate, SkillConfigResponse
+from app.schemas.skill import SkillConfigCreate, SkillConfigResponse, SkillConfigUpdate
 from app.services import skill_service
 
 router = APIRouter(prefix="/skills", tags=["skills"])

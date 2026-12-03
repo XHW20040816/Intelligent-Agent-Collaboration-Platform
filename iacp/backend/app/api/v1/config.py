@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.api.deps import get_db
-from app.services.config_service import get_mode, set_mode
 from app.services.agent_service import activate_all_agents
+from app.services.config_service import get_mode, set_mode
 
 router = APIRouter(prefix="/config", tags=["config"])
 

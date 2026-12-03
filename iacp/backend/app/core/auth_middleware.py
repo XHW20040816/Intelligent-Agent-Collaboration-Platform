@@ -24,11 +24,10 @@ API 认证中间件 — Bearer JWT 鉴权。
       不依赖 token 内的角色快照
 """
 import jwt
+from fastapi import Request
 from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
-from fastapi import Request
-
 
 PUBLIC_PATHS = {
     "/health", "/api/v1/health", "/docs", "/openapi.json", "/favicon.ico",
@@ -103,6 +102,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             # 按 sub 查库：账号被禁用/角色被降级后立即生效，
             # 不再依赖 JWT 里的 role 快照（原实现只解 JWT，15 分钟内权限无法撤销）。
             from sqlalchemy import select
+
             from app.api.deps import async_session
             from app.models.user import User
             try:
@@ -135,7 +135,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             }
 
             # 角色-权限矩阵（配置化）：按路径/方法映射所需权限点
-            from app.core.permissions import required_permission, has_permission
+            from app.core.permissions import has_permission, required_permission
             from app.services.permission_registry import ensure_loaded
 
             # 规则缓存 TTL/失效通知兜底：借用当前会话按需重载

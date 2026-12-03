@@ -4,7 +4,6 @@
 
 from app.core.code_index import syntax_error
 
-
 # ─── 各智能体预期输出 Schema ──────────────────────────────────────
 
 EXPECTED_SCHEMAS: dict[str, dict[str, type | tuple]] = {

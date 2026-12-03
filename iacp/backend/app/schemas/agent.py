@@ -1,10 +1,11 @@
+import base64
 import hashlib
 import secrets
-import base64
-from pydantic import BaseModel, Field, field_validator, field_serializer
-from enum import Enum
 from datetime import datetime
+from enum import Enum
 from typing import Optional
+
+from pydantic import BaseModel, Field, field_serializer, field_validator
 
 
 class AgentStatus(str, Enum):
@@ -31,6 +32,7 @@ def _get_cipher():
         RuntimeError: ENCRYPTION_KEY 未配置或无效
     """
     from cryptography.fernet import Fernet
+
     from app.config import settings
 
     key = (settings.encryption_key or "").strip()

@@ -1,29 +1,29 @@
-import os
 import asyncio
 import mimetypes
-import zipfile
-import uuid
+import os
 import shutil
+import uuid
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from loguru import logger
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, require_user, can_access_owned, owner_query_filter
+from app.api.deps import can_access_owned, get_db, owner_query_filter, require_user
 from app.core.audit import record, record_change
-from app.models.project import Project
-from app.core.virus_scan import scan_bytes, ScannerUnavailable, VirusFound
-from app.models.intent import Intent
-from app.schemas.project import ProjectResponse, ProjectRename
-from app.core.time_utils import iso_utc
-from app.core.submit_limits import check_submit_quota
-from app.core.redis_client import acquire_lock, release_lock
 from app.core.paths import projects_root
+from app.core.redis_client import acquire_lock, release_lock
+from app.core.submit_limits import check_submit_quota
+from app.core.time_utils import iso_utc
+from app.core.virus_scan import ScannerUnavailable, VirusFound, scan_bytes
+from app.models.intent import Intent
+from app.models.project import Project
+from app.schemas.project import ProjectRename, ProjectResponse
 
 # 产物目录可被 PROJECTS_ROOT 覆盖（云上指向 NAS 挂载点）
 PROJECTS_DIR = projects_root()
@@ -737,6 +737,7 @@ async def grant_project_acl(
     if not can_access_owned(project.owner_id, user):
         raise HTTPException(status_code=403, detail="仅所有者或管理员可以管理授权")
     from datetime import datetime
+
     from app.services import project_acl
 
     expires = None

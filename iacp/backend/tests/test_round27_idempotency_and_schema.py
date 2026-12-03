@@ -38,8 +38,13 @@ async def intent_db(tmp_path):
 
 
 def test_expected_migration_matches_alembic_head():
-    """启动自检的期望版本必须跟着迁移走，否则每次启动都是假告警。"""
-    from app.main import EXPECTED_MIGRATION
+    """启动自检动态解析 alembic head：解析结果必须与手工解析的迁移链 head 一致。
+
+    旧实现是手写 EXPECTED_MIGRATION 常量，新增迁移忘了同步就假告警；
+    现改为 _alembic_head() 运行时解析，这里用独立正则解析做交叉验证，
+    同时守护"迁移链单 head"这一约束。
+    """
+    from app.main import _alembic_head
 
     versions = Path(__file__).resolve().parent.parent / "migrations" / "versions"
     revisions: dict[str, str | None] = {}
@@ -58,7 +63,7 @@ def test_expected_migration_matches_alembic_head():
     parents = {down for down in revisions.values() if down}
     heads = [rev for rev in revisions if rev not in parents]
     assert len(heads) == 1, f"迁移链存在多个 head: {heads}"
-    assert EXPECTED_MIGRATION == heads[0]
+    assert _alembic_head() == heads[0]
 
 
 def test_required_columns_cover_project_state():
@@ -72,8 +77,8 @@ def test_required_columns_cover_project_state():
 @pytest.mark.asyncio
 async def test_request_key_is_persisted(intent_db):
     """幂等键必须真正落库，进程重启后仍可查到。"""
-    from app.services.intent_service import create_intent
     import app.services.intent_service as service
+    from app.services.intent_service import create_intent
 
     async def fake_parse(*args, **kwargs):
         return {"intent_type": "build", "subtasks": []}

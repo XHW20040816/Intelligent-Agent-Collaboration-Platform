@@ -25,13 +25,13 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from loguru import logger
 from pydantic import BaseModel, Field
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
+from app.config import settings
 from app.core.paths import uploads_root
 from app.core.time_utils import iso_utc
-from app.config import settings
 from app.models.upload_session import UploadSession
 
 router = APIRouter(prefix="/uploads", tags=["uploads"])
@@ -222,11 +222,11 @@ def _assemble(session: UploadSession) -> Path:
 async def complete_upload(session_id: str, request: Request, db: AsyncSession = Depends(get_db)):
     from app.api.v1.projects import (
         PROJECTS_DIR,
+        _check_archive_member,
         _extract_zip_to_dir,
         _safe_project_path,
-        _check_archive_member,
     )
-    from app.core.virus_scan import scan_file, ScannerUnavailable, VirusFound
+    from app.core.virus_scan import ScannerUnavailable, VirusFound, scan_file
     from app.models.project import Project
 
     user = require_user(request)

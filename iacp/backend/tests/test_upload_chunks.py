@@ -58,8 +58,8 @@ def _cleanup_project(project_id: str) -> None:
 @pytest.mark.asyncio
 async def test_chunked_upload_zip_roundtrip(monkeypatch, seed_users):
     """分片上传 zip → complete 自动解压建项目。"""
-    import zipfile
     import io
+    import zipfile
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:

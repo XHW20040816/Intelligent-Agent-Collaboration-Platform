@@ -6,7 +6,6 @@ from app.core import intent_parser
 from app.core.intent_parser import parse_intent
 from app.core.llm_client import ApiFormat, ModelConfig
 
-
 TEST_CASES = [
     ("帮我用 Python 写一个用户登录接口", "code_generation"),
     ("审查这段 Java 代码的安全性", "code_review"),

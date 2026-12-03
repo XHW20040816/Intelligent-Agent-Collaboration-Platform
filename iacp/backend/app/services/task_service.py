@@ -1,13 +1,16 @@
 import asyncio
 import copy
+
 from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 from loguru import logger
-from app.models.task import Task as TaskModel, SubTask
-from app.models.intent import Intent
-from app.models.agent import Agent
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.task_orchestrator import build_dag, validate_dag
+from app.models.agent import Agent
+from app.models.intent import Intent
+from app.models.task import SubTask
+from app.models.task import Task as TaskModel
 
 
 async def create_task_from_intent(
@@ -160,8 +163,8 @@ async def _match_best_agent(
         )
         if best_score > 0.3:
             # 语义分为主，叠加实时负载：避免把新子任务继续压给 busy 实例
-            from app.core.agent_scheduler import rank_candidates
             from app.core.agent_metrics import success_rates
+            from app.core.agent_scheduler import rank_candidates
 
             rates = await success_rates([c.id for c in candidates])
             sorted_candidates = rank_candidates(candidates, scored_ids, success_rates=rates)

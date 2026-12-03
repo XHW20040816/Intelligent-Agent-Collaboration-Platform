@@ -94,6 +94,7 @@ async def test_no_action_in_steady_state(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_queue_depth_counts_pending(db):
     from sqlalchemy import select
+
     from app.models.task import Task
 
     existing = (

@@ -15,8 +15,6 @@ import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-
-
 # ─── 1. 连接池 ────────────────────────────────────────────────────────
 
 def test_db_engine_uses_sane_pool_settings(monkeypatch):

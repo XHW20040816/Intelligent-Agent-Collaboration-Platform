@@ -6,8 +6,8 @@
 """
 from __future__ import annotations
 
-from app.core.redis_client import get_redis
 from app.config import settings
+from app.core.redis_client import get_redis
 
 BAN_KEY_PREFIX = "ipban:"
 FAIL_KEY_PREFIX = "ipban:fail:"

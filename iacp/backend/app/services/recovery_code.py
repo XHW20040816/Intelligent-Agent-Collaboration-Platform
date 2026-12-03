@@ -11,9 +11,9 @@ import hashlib
 import secrets
 from datetime import datetime, timezone
 
+from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from fastapi import HTTPException
 
 from app.models.recovery_code import RecoveryCode
 

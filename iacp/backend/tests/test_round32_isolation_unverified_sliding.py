@@ -11,15 +11,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
 from app.config import settings
 from app.core import container as container_mod
-from app.core import redis_client
+from app.core import redis_client, submit_limits
 from app.core import sandbox as sandbox_mod
-from app.core import submit_limits
 from app.core.sandbox import _static_import_check, verify_project
-from fastapi import HTTPException
-
 
 # ─── 1. 容器隔离 ─────────────────────────────────────────────────────
 

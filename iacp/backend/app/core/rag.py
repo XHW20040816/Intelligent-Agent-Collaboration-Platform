@@ -16,12 +16,14 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+
 # 默认使用国内镜像加速；海外部署时设置环境变量 HF_ENDPOINT= 覆盖
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
-from sentence_transformers import SentenceTransformer
 import chromadb
 from chromadb.config import Settings
+from sentence_transformers import SentenceTransformer
+
 from app.core.embedding import get_embedding_model
 
 # ─── 模型与客户端 (懒加载单例) ────────────────────────────────────────

@@ -1,15 +1,17 @@
 import json
+
 from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
+
 from app.core.knowledge_base import get_context_for_intent
-from app.core.skill_loader import get_skills_system_prompt, strip_skill_triggers
+from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
 from app.core.project_manifest import (
     conflict_files,
     normalize_node_files,
     normalize_project_spec,
     undecided_files,
 )
+from app.core.skill_loader import get_skills_system_prompt, strip_skill_triggers
 from app.schemas.intent import IntentType
 
 # 有效的 intent_type 值集合，用于校验和回退

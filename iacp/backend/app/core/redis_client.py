@@ -28,7 +28,7 @@ from typing import AsyncIterator
 import redis.asyncio as aioredis
 from loguru import logger
 
-from app.config import settings, get_worker_count
+from app.config import get_worker_count, settings
 
 # Redis 不可用时的进程内降级状态，仅限单 worker 使用
 _fallback_locks: dict[str, float] = {}

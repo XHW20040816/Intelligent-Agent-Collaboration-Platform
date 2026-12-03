@@ -1,4 +1,5 @@
 from sqlalchemy import Column, String
+
 from app.models.base import Base
 
 

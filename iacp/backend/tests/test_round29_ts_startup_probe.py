@@ -13,7 +13,6 @@ import pytest
 from app.core import sandbox as sandbox_mod
 from app.core.sandbox import _find_js_entry, _run_node_probe
 
-
 EXPRESS_SERVER = (
     "const http = require('http');\n"
     "const server = http.createServer((req, res) => res.end('ok'));\n"

@@ -286,6 +286,7 @@ async def test_resume_rejects_completed_task(tmp_path):
     否则用户会对着一个已经跑完的任务反复点续跑。
     """
     from fastapi import HTTPException
+
     from app.api.v1 import executions as ex
 
     engine, Session = await _session(tmp_path, "resume2.db")
@@ -307,6 +308,7 @@ async def test_resume_rejects_completed_task(tmp_path):
 async def test_resume_is_owner_scoped(tmp_path):
     """别人的任务不能续跑（续跑等于让服务器花这个人的钱跑生成）。"""
     from fastapi import HTTPException
+
     from app.api.v1 import executions as ex
 
     engine, Session = await _session(tmp_path, "resume3.db")

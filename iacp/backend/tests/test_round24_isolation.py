@@ -331,6 +331,7 @@ async def test_resume_repairs_only_broken_nodes(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_resume_completed_but_healthy_is_rejected(tmp_path):
     from fastapi import HTTPException
+
     from app.api.v1 import executions as ex
 
     engine, Session = await _session(tmp_path, "healthy.db")
@@ -356,6 +357,7 @@ async def test_resume_completed_but_healthy_is_rejected(tmp_path):
 async def test_resume_broken_with_only_legacy_files_is_rejected(tmp_path):
     """坏文件不是本任务产出的，重跑也修不到，必须说清楚而不是白跑一轮。"""
     from fastapi import HTTPException
+
     from app.api.v1 import executions as ex
 
     engine, Session = await _session(tmp_path, "legacy.db")

@@ -7,20 +7,20 @@ WebSocket 端点 — 实时推送任务和子任务状态变更。
 import asyncio
 import time
 
+import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from loguru import logger
 from sqlalchemy import select
-import jwt
 
 from app.api.deps import async_session
 from app.core import jwt_keys
-from app.models.task import Task
 from app.core.redis_client import (
-    subscribe_channel,
-    CHANNEL_TASK_STATUS,
     CHANNEL_SUBTASK_STATUS,
     CHANNEL_SUBTASK_STREAM,
+    CHANNEL_TASK_STATUS,
+    subscribe_channel,
 )
+from app.models.task import Task
 
 router = APIRouter(tags=["websocket"])
 

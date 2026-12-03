@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.redis_client import rate_limit_count, RateLimitBackendUnavailable
+from app.core.redis_client import RateLimitBackendUnavailable, rate_limit_count
 from app.models.device_trust import DeviceTrust
 
 

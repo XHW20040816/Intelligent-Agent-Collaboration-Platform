@@ -1,28 +1,30 @@
-from contextlib import asynccontextmanager
 import asyncio
+import os
+import traceback
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from loguru import logger
+from sqlalchemy import func, inspect, select, text
+
+from app.api.deps import async_session, check_system_health, engine
 from app.api.v1.router import api_router
-from app.api.deps import engine, async_session, check_system_health
-from app.config import settings, get_worker_count
+from app.config import get_worker_count, settings
+from app.core.auth_middleware import BearerAuthMiddleware
 from app.core.redis_client import (
     close_redis,
     redis_health_check,
     refresh_worker_registry,
-    unregister_worker,
     task_heartbeat_alive,
+    unregister_worker,
 )
-from app.core.auth_middleware import BearerAuthMiddleware
 from app.models.task import Task
 from app.services.agent_service import schedule_discovery_index_rebuild
 from app.services.intent_service import fail_stale_parsing_intents
 from app.services.maintenance import run_message_cleanup
-from sqlalchemy import inspect, select, text, func
-from loguru import logger
-from datetime import datetime, timezone, timedelta
-import traceback
-
 
 REQUIRED_TABLES = {"agents", "projects", "intents", "tasks", "subtasks", "messages"}
 # 关键列用于识别“表存在但结构过旧”的库
@@ -35,9 +37,25 @@ REQUIRED_COLUMNS = {
     "tasks": {"owner_id"},
     "knowledge_articles": {"owner_id"},
 }
-# 必须与 alembic head 一致。之前写死成上一版的 c3d4...，库明明已经是 d4e5...，
-# 每次启动都报"版本不匹配"的假警告；反过来库真的落后时又只 warning 不拦。
-EXPECTED_MIGRATION = "f2a3b4c5d6e0"
+# 必须与 alembic head 一致——不再手写迁移号，而是启动时从迁移脚本目录动态
+# 解析 head（新增迁移后自动跟随，不会出现"常量停在上一版"的假告警）。
+# 解析失败（目录异常/多 head）时返回 None，_check_schema 会降级为只做列检查。
+def _alembic_head() -> str | None:
+    """从 migrations 目录解析当前迁移链的 head 版本号。
+
+    注意：ScriptDirectory 需要传 migrations 根目录（内部约定到 <dir>/versions
+    下扫描迁移文件），传 versions 本身会得到空结果。
+    """
+    from alembic.script import ScriptDirectory
+
+    migrations_dir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", "migrations")
+    )
+    try:
+        heads = ScriptDirectory(migrations_dir).get_heads()
+    except Exception:
+        return None
+    return heads[0] if len(heads) == 1 else None
 
 
 async def _check_schema() -> bool:
@@ -85,12 +103,18 @@ async def _check_schema() -> bool:
         )
         return False
 
-    if version != EXPECTED_MIGRATION:
+    expected = _alembic_head()
+    if expected is None:
+        logger.warning(
+            "[Startup] 无法解析 alembic head（迁移目录缺失或多 head），"
+            "跳过版本比对，仅保留列结构检查"
+        )
+    elif version != expected:
         # fail fast：结构不匹配时带病启动，比直接退出危险得多——接口会以一种
         # 看起来像业务错误的方式（500/字段缺失）持续失败，排查成本高得多。
         logger.error(
             f"[Startup] 迁移版本不匹配：当前 {version or '未记录'}，"
-            f"期望 {EXPECTED_MIGRATION}。请执行 alembic upgrade head"
+            f"期望 {expected}。请执行 alembic upgrade head"
         )
         return False
     return True
@@ -298,8 +322,8 @@ async def lifespan(app: FastAPI):
 
         # 自定义角色从数据库加载到进程内权限缓存
         try:
-            from app.api.v1.roles import load_roles
             from app.api.deps import async_session
+            from app.api.v1.roles import load_roles
 
             async with async_session() as session:
                 await load_roles(session)
@@ -311,7 +335,9 @@ async def lifespan(app: FastAPI):
         try:
             from app.api.deps import async_session
             from app.services.permission_registry import (
-                seed_builtin_points, ensure_loaded, subscribe_invalidation,
+                ensure_loaded,
+                seed_builtin_points,
+                subscribe_invalidation,
             )
 
             async with async_session() as session:
