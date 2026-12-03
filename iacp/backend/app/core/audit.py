@@ -92,7 +92,7 @@ async def record_background(
 ) -> None:
     """独立会话写入，供中间件在响应后异步调用；失败只记 warning。"""
     try:
-        from app.api.deps import async_session
+        from app.db import async_session
 
         async with async_session() as session:
             await record(

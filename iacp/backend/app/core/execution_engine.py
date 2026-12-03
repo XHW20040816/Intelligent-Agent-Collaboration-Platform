@@ -281,7 +281,7 @@ async def _fail_task(task_id: str, reason: str) -> None:
       会永久停在 running，前端一直转圈；
     - Agent：被打断的执行走不到 _release_busy_agent()，会永久停在 busy。
     """
-    from app.api.deps import async_session
+    from app.db import async_session
     try:
         async with async_session() as db:
             result = await db.execute(select(TaskModel).where(TaskModel.id == task_id))
@@ -336,7 +336,7 @@ async def _fail_subtask_on_gate_timeout(subtask_id: str, reason: str) -> None:
     不用「静默放弃」是因为节点一直停在 waiting 会让整个任务卡在 running，
     前端看起来就是"卡住了"；明确失败至少能定位到是系统繁忙。
     """
-    from app.api.deps import async_session
+    from app.db import async_session
 
     try:
         async with async_session() as session:
@@ -370,7 +370,7 @@ async def _execute_subtask_isolated(task_id: str, subtask_id: str, owner_id: str
     进入前先拿并发槽位：排队中的子任务不持有数据库连接，否则连接池会先被
     排队者吃光，闸门就形同虚设。
     """
-    from app.api.deps import async_session
+    from app.db import async_session
 
     try:
         # 排队期间续任务心跳：一层 8 个节点抢 2 个槽位时，排队可能持续几分钟，
@@ -420,7 +420,7 @@ async def execute_task(task_id: str, preclaimed: bool = False):
     "只有 pending 才能启动" 校验，否则刚认领的任务会被自己拒掉。
     防重仍然只由 task:exec:{id} 执行锁保证。
     """
-    from app.api.deps import async_session
+    from app.db import async_session
 
     try:
         async with async_session() as db:
@@ -1172,7 +1172,7 @@ async def _flush_subtask_output(task_id: str, subtask_id: str) -> None:
     这是"部分落盘"的入口：只要某个节点产出了合格代码，它在磁盘上就已经存在，
     后面任何节点挂掉都不会把它带走。
     """
-    from app.api.deps import async_session
+    from app.db import async_session
 
     try:
         async with async_session() as db:
@@ -1206,7 +1206,7 @@ async def _settle_aborted_project(task_id: str) -> dict:
     一个节点都没完成时直接返回：没有产物可保，不应该在项目页留下一个空的
     "半成品"。
     """
-    from app.api.deps import async_session
+    from app.db import async_session
 
     try:
         async with async_session() as db:
@@ -2183,7 +2183,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
             await db.rollback()
         except Exception:
             pass
-        from app.api.deps import async_session
+        from app.db import async_session
 
         async with async_session() as session:
             st = (

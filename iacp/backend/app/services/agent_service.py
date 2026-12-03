@@ -37,7 +37,7 @@ async def rebuild_discovery_index(db: AsyncSession) -> None:
 
 async def _rebuild_discovery_index_worker() -> None:
     """后台任务：使用独立 session 重建索引，避免请求内同步等待。"""
-    from app.api.deps import async_session
+    from app.db import async_session
     global _rebuild_task, _rebuild_pending
     try:
         while True:

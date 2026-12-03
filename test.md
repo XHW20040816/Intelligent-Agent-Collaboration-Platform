@@ -7,7 +7,7 @@
 
 | 层级 | 框架 | 规模 | 运行入口 |
 | --- | --- | --- | --- |
-| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 66 个测试模块，**509 passed / 1 skipped** | `iacp/backend` 下 `python -m pytest tests` |
+| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 66 个测试模块，510 条收集（**509 passed / 1 skipped**） | `iacp/backend` 下 `python -m pytest tests` |
 | 前端组件测试 | Vitest + Testing Library | 9 个测试文件 | `iacp/frontend` 下 `npm test` |
 | 前端静态检查 | ESLint / Prettier / lint-staged | 全量源码 | `npm run lint` |
 | 端到端测试（E2E） | Playwright | 8 个 spec，**26 条用例** | `iacp/frontend` 下 `npm run e2e` |

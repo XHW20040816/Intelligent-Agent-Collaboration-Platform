@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from sqlalchemy import func, inspect, select, text
 
-from app.api.deps import async_session, check_system_health, engine
+from app.api.deps import check_system_health
 from app.api.v1.router import api_router
 from app.config import get_worker_count, settings
 from app.core.auth_middleware import BearerAuthMiddleware
@@ -21,6 +21,7 @@ from app.core.redis_client import (
     task_heartbeat_alive,
     unregister_worker,
 )
+from app.db import async_session, engine
 from app.models.task import Task
 from app.services.agent_service import schedule_discovery_index_rebuild
 from app.services.intent_service import fail_stale_parsing_intents
@@ -218,7 +219,7 @@ async def _orphan_watchdog_loop() -> None:
 
 async def _autoscaler_loop() -> None:
     """周期性按队列深度评估扩缩容：恢复/暂停空闲 Agent 实例。"""
-    from app.api.deps import async_session
+    from app.db import async_session
     from app.services.autoscaler import evaluate
 
     interval = max(30, settings.autoscaler_interval_seconds)
@@ -322,8 +323,8 @@ async def lifespan(app: FastAPI):
 
         # 自定义角色从数据库加载到进程内权限缓存
         try:
-            from app.api.deps import async_session
             from app.api.v1.roles import load_roles
+            from app.db import async_session
 
             async with async_session() as session:
                 await load_roles(session)
@@ -333,7 +334,7 @@ async def lifespan(app: FastAPI):
         # 权限点 seed（幂等）+ 路径规则缓存预热 + pubsub 失效订阅
         perm_syncer = None
         try:
-            from app.api.deps import async_session
+            from app.db import async_session
             from app.services.permission_registry import (
                 ensure_loaded,
                 seed_builtin_points,

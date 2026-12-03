@@ -1,40 +1,11 @@
-import os
 from typing import Optional
 
 from fastapi import HTTPException, Request
 from loguru import logger
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.config import settings
 from app.core.redis_client import redis_health_check
-
-
-# 连接池显式配置：
-# - pool_pre_ping：云数据库/中间件会掐掉空闲连接，不探活的话空闲一段时间后的
-#   第一个请求会直接抛 InterfaceError/ConnectionDoesNotExist（500）；
-# - pool_recycle：避免连接寿命超过服务端 wait_timeout 后被单向关闭；
-# - pool_timeout：池耗尽时快速失败，而不是让请求线程无限挂起。
-# SQLite（测试/本地）不支持这些池参数，只在网络型数据库上启用。
-def _build_engine_kwargs(url: str) -> dict:
-    kwargs: dict = {"echo": False}
-    if url.startswith("sqlite"):
-        return kwargs
-    kwargs.update(
-        # 默认 8+12=20/worker；4 worker 共 80，低于 PostgreSQL 默认 max_connections=100
-        pool_size=int(os.environ.get("DB_POOL_SIZE", "8")),
-        max_overflow=int(os.environ.get("DB_MAX_OVERFLOW", "12")),
-        pool_timeout=float(os.environ.get("DB_POOL_TIMEOUT", "30")),
-        pool_recycle=int(os.environ.get("DB_POOL_RECYCLE", "1800")),
-        pool_pre_ping=True,
-    )
-    return kwargs
-
-
-engine = create_async_engine(
-    settings.database_url, **_build_engine_kwargs(settings.database_url)
-)
-async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+from app.db import async_session, engine  # noqa: F401 — 历史导入面（tests/scripts）兼容 re-export
 
 
 async def get_db():

@@ -103,7 +103,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             # 不再依赖 JWT 里的 role 快照（原实现只解 JWT，15 分钟内权限无法撤销）。
             from sqlalchemy import select
 
-            from app.api.deps import async_session
+            from app.db import async_session
             from app.models.user import User
             try:
                 async with async_session() as session:

@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>架构实现分析 · IACP 深度项目分析</title>
+<style>
+:root{
+  --bg:#f3f5f4; --surface:#ffffff; --surface-subtle:#f7f8f7;
+  --ink:#17201c; --muted:#68736d; --line:#dfe4e1; --line-strong:#cbd3ce;
+  --green:#156b4a; --green-dark:#0e5238; --green-soft:#e7f2ec;
+  --red:#b83b35; --red-soft:#f8e9e7; --amber:#9a6418; --amber-soft:#f8eedc;
+  --blue:#356a91; --blue-soft:#e7eff5;
+  --code-bg:#0f1a16; --code-ink:#d9e6df;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Code","JetBrains Mono",Menlo,Consolas,monospace;
+  font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:var(--ink); background:var(--bg);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;line-height:1.7;font-size:15px}
+a{color:var(--green);text-decoration:none}
+a:hover{text-decoration:underline}
+.layout{display:grid;grid-template-columns:250px minmax(0,1fr);min-height:100vh}
+/* ---------- 侧边 TOC ---------- */
+.toc{position:sticky;top:0;height:100vh;overflow-y:auto;background:#17231e;color:#edf4f0;padding:22px 16px;border-right:1px solid #25362e}
+.toc .brand{display:flex;align-items:center;gap:11px;padding:0 6px 22px}
+.toc .brand-mark{display:grid;place-items:center;width:38px;height:38px;background:#e7f2ec;color:var(--green-dark);font-weight:800;border-radius:8px;font-size:12px;letter-spacing:.5px}
+.toc .brand strong{display:block;font-size:14px}
+.toc .brand span{display:block;margin-top:2px;color:#97a89f;font-size:11px}
+.toc nav{display:grid;gap:2px}
+.toc a{display:block;padding:7px 10px;border-radius:6px;color:#aebdb5;font-size:13px;border-left:2px solid transparent;transition:.15s}
+.toc a:hover{color:#fff;background:rgba(255,255,255,.06);text-decoration:none}
+.toc a.active{color:#fff;background:#274337;border-left-color:#4fbf8d}
+.toc a.l2{padding-left:24px;font-size:12.5px;color:#8fa29a}
+.toc .toc-label{padding:14px 10px 6px;font-size:10.5px;letter-spacing:1.5px;color:#6f8379;text-transform:uppercase}
+main{min-width:0}
+/* ---------- Hero ---------- */
+.hero{background:linear-gradient(135deg,#0e5238 0%,#14573f 45%,#1d3b30 100%);color:#edf4f0;padding:56px 0 44px}
+.hero .wrap{max-width:940px;margin:0 auto;padding:0 32px}
+.hero .kicker{display:inline-flex;align-items:center;gap:8px;font-size:12px;letter-spacing:2px;color:#9dcdb6;text-transform:uppercase;font-weight:600}
+.hero .kicker::before{content:"";width:26px;height:2px;background:#4fbf8d}
+.hero h1{margin:14px 0 10px;font-size:32px;line-height:1.25}
+.hero p{margin:0;color:#b9c9c1;max-width:74ch;font-size:15px}
+.hero .meta{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+.hero .chip{display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);padding:6px 12px;border-radius:999px;font-size:12px;color:#d8e5de}
+.hero .chip b{color:#fff;font-weight:600}
+.hero .conclusion{margin-top:24px;padding:16px 18px;border-radius:10px;background:rgba(255,255,255,.07);border-left:3px solid #4fbf8d;font-size:14px;color:#cfe0d7}
+/* ---------- 正文 ---------- */
+.content{max-width:940px;margin:0 auto;padding:48px 32px 90px}
+section{margin-top:52px}
+section:first-child{margin-top:0}
+h2{font-size:24px;margin:0 0 6px;display:flex;align-items:center;gap:12px}
+h2 .sec-no{font-size:13px;font-weight:700;color:#fff;background:var(--green);width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none}
+h3{font-size:17.5px;margin:34px 0 10px;color:#14352a}
+h4{font-size:15px;margin:22px 0 8px;color:#0e5238}
+p{margin:10px 0;color:#2c3731}
+.lead{border-left:3px solid var(--green);padding:10px 16px;background:var(--green-soft);border-radius:0 8px 8px 0;font-size:14.5px;color:#173b2d;margin:14px 0}
+/* ---------- 代码框 ---------- */
+.codebox{margin:16px 0;border-radius:10px;overflow:hidden;border:1px solid #1c2d25;background:var(--code-bg);box-shadow:0 6px 18px rgba(20,40,32,.12)}
+.codebox .bar{display:flex;align-items:center;gap:8px;padding:8px 14px;background:#14221c;border-bottom:1px solid #22352c;color:#7f9a8e;font-size:11.5px}
+.codebox .bar .dot{width:9px;height:9px;border-radius:50%}
+.codebox .bar .dot:nth-child(1){background:#f0635c}.codebox .bar .dot:nth-child(2){background:#e2b25c}.codebox .bar .dot:nth-child(3){background:#5fc98a}
+.codebox .bar .fname{margin-left:6px;font-family:var(--mono);color:#9fb6ab}
+.codebox pre{margin:0;padding:16px 18px;overflow-x:auto;font-family:var(--mono);font-size:12.8px;line-height:1.65;color:var(--code-ink)}
+.codebox pre code{font-family:inherit;background:none;color:inherit;padding:0}
+.tok-c{color:#6d8a7e;font-style:italic}
+.tok-s{color:#e6c97a}
+.tok-k{color:#7fd6a8;font-weight:600}
+.tok-n{color:#86c5e8}
+.tok-f{color:#d9a7f0}
+.tok-p{color:#c88fd8}
+/* ---------- 表格 ---------- */
+table{width:100%;border-collapse:collapse;margin:16px 0;font-size:13.5px;background:var(--surface);border-radius:10px;overflow:hidden;box-shadow:0 2px 10px rgba(28,41,34,.06)}
+th{background:#eef3f0;color:#24402f;text-align:left;padding:10px 14px;font-size:12.5px;letter-spacing:.3px;border-bottom:1px solid var(--line)}
+td{padding:10px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:none}
+td code,li code,p code{font-family:var(--mono);font-size:12px;background:#e9efec;border:1px solid #dbe2de;border-radius:5px;padding:1.5px 6px;color:#0e5238}
+/* ---------- 卡片 / Callout ---------- */
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin:16px 0}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:0 2px 10px rgba(28,41,34,.05)}
+.card h4{margin:0 0 8px}
+.card p{margin:6px 0;font-size:13.5px}
+.card .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.5px;padding:3px 9px;border-radius:999px;margin-bottom:8px}
+.callout{border-radius:10px;padding:14px 18px;margin:16px 0;font-size:14px;border:1px solid}
+.callout.info{background:var(--blue-soft);border-color:#c9dbe8;color:#234a66}
+.callout.warn{background:var(--amber-soft);border-color:#e8d9b8;color:#6d4712}
+.callout.ok{background:var(--green-soft);border-color:#c4e0d1;color:#14543a}
+.callout.red{background:var(--red-soft);border-color:#ecc9c6;color:#7c2b27}
+.callout .t{font-weight:700;display:block;margin-bottom:4px}
+/* ---------- 分层图 ---------- */
+.layers{display:grid;gap:0;margin:20px 0;border:1px solid var(--line-strong);border-radius:14px;overflow:hidden;background:var(--surface)}
+.layer{padding:16px 20px;border-top:1px solid var(--line)}
+.layer:first-child{border-top:none}
+.layer .lname{font-weight:700;font-size:15px;display:flex;align-items:center;gap:10px}
+.layer .lname .badge{font-size:10.5px;font-weight:800;letter-spacing:1px;padding:3px 8px;border-radius:6px}
+.layer .ldesc{font-size:13px;color:var(--muted);margin-top:4px}
+.layer .lfiles{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.layer .lfiles span{font-family:var(--mono);font-size:11.5px;background:#f0f3f1;border:1px solid var(--line);border-radius:6px;padding:3px 8px;color:#33453c}
+.l-base{background:#e7f2ec}.l-domain{background:#fff}.l-agent{background:#e7eff5}
+.badge-base{background:#c4e0d1;color:#14543a}.badge-domain{background:#e8d9b8;color:#6d4712}.badge-agent{background:#c9dbe8;color:#234a66}
+/* ---------- 流程图 ---------- */
+.flow{display:grid;gap:10px;margin:18px 0}
+.flow .step{display:grid;grid-template-columns:46px 1fr auto;gap:14px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+.flow .idx{width:46px;height:46px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:16px;color:#fff}
+.flow .step .st{font-weight:700;font-size:14px}
+.flow .step .sd{font-size:12.8px;color:var(--muted)}
+.flow .side{font-family:var(--mono);font-size:11px;color:#3f5249;background:#eef2ef;border-radius:7px;padding:4px 9px;white-space:nowrap}
+.flow .join{text-align:center;color:var(--green);font-weight:700;font-size:13px;letter-spacing:3px}
+/* ---------- 时间线 ---------- */
+.master-tl{position:relative;margin:24px 0;padding-left:34px}
+.master-tl::before{content:"";position:absolute;left:13px;top:8px;bottom:8px;width:3px;background:linear-gradient(#156b4a,#356a91)}
+.master-tl .mt{position:relative;margin:0 0 14px}
+.master-tl .mt .dot{position:absolute;left:-32px;top:8px;width:15px;height:15px;border-radius:50%;background:#fff;border:3px solid var(--green)}
+.master-tl .mt .ph{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.master-tl .mt .ph .badge{font-size:11px;font-weight:800;letter-spacing:1px;padding:3px 10px;border-radius:6px}
+.master-tl .mt .ph .date{font-family:var(--mono);font-size:12px;color:var(--muted)}
+.master-tl .mt .ph .commit{font-family:var(--mono);font-size:11.5px;color:#4a5c53;background:#eef2ef;border-radius:6px;padding:2px 8px}
+.master-tl .mt .ph .title{font-weight:700;font-size:15px}
+.master-tl .mt .desc{font-size:13px;color:#3a4a42;margin-top:3px}
+.b-a{background:#e7f2ec;color:#14543a}.b-b{background:#dcefe4;color:#14543a}.b-c{background:#f8eedc;color:#6d4712}
+.b-d{background:#f3e8c9;color:#6d4712}.b-e{background:#e7eff5;color:#234a66}.b-f{background:#e8d9b8;color:#6d4712}
+.b-g{background:#c9dbe8;color:#234a66}.b-h{background:#d9c9e8;color:#4a2a66}
+/* ---------- 巧思可折叠卡 ---------- */
+.clever{display:grid;gap:14px;margin:14px 0}
+.cv{background:var(--surface);border:1px solid var(--line);border-radius:13px;overflow:hidden;box-shadow:0 2px 10px rgba(28,41,34,.05)}
+.cv .cv-h{display:grid;grid-template-columns:44px 1fr auto;gap:14px;align-items:center;padding:13px 18px;background:#fafbfa;border-bottom:1px solid var(--line);cursor:pointer;user-select:none}
+.cv .cv-n{width:44px;height:44px;border-radius:11px;display:grid;place-items:center;font-weight:800;font-size:15px;color:#fff}
+.cv .cv-t{font-weight:800;font-size:14.5px;line-height:1.4}
+.cv .cv-f{font-family:var(--mono);font-size:11px;color:var(--muted);background:#eef2ef;border-radius:6px;padding:2px 8px;white-space:nowrap}
+.cv .cv-b{display:none;padding:6px 18px 16px}
+.cv.open .cv-b{display:block}
+.cv .cv-b p{font-size:13.6px;color:#33423b}
+.cv .cv-b .why{margin-top:10px;padding:10px 14px;border-radius:9px;background:var(--green-soft);border-left:3px solid var(--green);font-size:13px;color:#173b2d}
+.cv .toggle{color:var(--muted);font-size:18px;transition:.2s}
+.cv.open .toggle{transform:rotate(45deg)}
+/* ---------- 双栏 / 列表 / 响应式 ---------- */
+.dual{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:16px 0}
+.check li{margin:6px 0;list-style:none;padding-left:28px;position:relative}
+.check li::before{content:"✓";position:absolute;left:2px;top:0;color:var(--green);font-weight:800}
+@media(max-width:860px){
+  .layout{grid-template-columns:1fr}
+  .toc{display:none}
+  .hero h1{font-size:25px}
+  .dual{grid-template-columns:1fr}
+  .cv .cv-h{grid-template-columns:40px 1fr}
+  .cv .cv-f{display:none}
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="toc">
+    <div class="brand">
+      <div class="brand-mark">IACP</div>
+      <div><strong>架构实现分析</strong><span>深度项目分析 · 2026-12-03</span></div>
+    </div>
+    <nav id="tocNav"></nav>
+  </aside>
+  <main>
+    <header class="hero">
+      <div class="wrap">
+        <div class="kicker">Architecture · 架构实现分析</div>
+        <h1>IACP 多智能体协同编程系统：分层、数据流与守护体系</h1>
+        <p>回答一个问题：代码是怎么组织的、为什么这么组织、一次自然语言请求如何穿过四层变成可运行的项目。</p>
+        <div class="meta">
+          <span class="chip">分析对象 <b>IACP 毕设（最终版）</b></span>
+          <span class="chip">后端规模 <b>app 116 py / core 41</b></span>
+          <span class="chip">方法 <b>逐层归类 + 全链路追踪</b></span>
+          <span class="chip">日期 <b>2026-12-03</b></span>
+        </div>
+        <div class="conclusion"><b>结论先行：</b>四层分层（路由→用例→核心→数据）服务于"把不可靠 LLM 输出驯化成可信工程产物"。核心竞争力是多层守护且不谎报通过；主要技术债是 core→api 反向依赖与 execution_engine 单文件 2516 行的巨型化。</div>
+      </div>
+    </header>
+
+    <div class="content">
+
+      <section id="s1">
+        <h2><span class="sec-no">1</span>仓库总览与分层</h2>
+        <p class="lead">这是一个 FastAPI 单体后端 + 5 个独立 Agent 微服务 + 双前端的分层系统。后端以四层组织，主链路是"自然语言意图 → 意图解析 → DAG 编排 → 拓扑分层并发执行 → Agent/IoA 调用 → 校验 + 沙箱 → 落库 + 知识沉淀"。</p>
+        <div class="layers">
+          <div class="layer l-base">
+            <div class="lname"><span class="badge badge-base">路由层</span>app/api/v1</div>
+            <div class="ldesc">HTTP 路由 / 鉴权 / 响应组装，17 个子路由统一注册</div>
+            <div class="lfiles"><span>intents.py</span><span>tasks.py</span><span>executions.py</span><span>projects.py (805 行)</span><span>router.py</span></div>
+          </div>
+          <div class="layer l-domain">
+            <div class="lname"><span class="badge badge-domain">用例层</span>app/services</div>
+            <div class="ldesc">业务用例 / 事务边界 / 外部集成（存储、审计、邮件、风险）</div>
+            <div class="lfiles"><span>intent_service.py</span><span>task_service.py</span><span>storage.py</span><span>audit_chain.py</span><span>device_risk.py</span></div>
+          </div>
+          <div class="layer l-domain">
+            <div class="lname"><span class="badge badge-domain">核心层</span>app/core · 41 文件</div>
+            <div class="ldesc">领域算法与守护：意图/DAG/执行/自愈/沙箱/校验/并发/三层知识库</div>
+            <div class="lfiles"><span>intent_parser.py</span><span>execution_engine.py (2516)</span><span>self_healing.py</span><span>sandbox.py (1362)</span><span>validator.py</span></div>
+          </div>
+          <div class="layer l-agent">
+            <div class="lname"><span class="badge badge-agent">数据/契约层</span>app/models + app/schemas</div>
+            <div class="ldesc">SQLAlchemy 模型 + Pydantic 契约（DAGNode/DAGEdge/TaskDAG）</div>
+            <div class="lfiles"><span>base.py</span><span>intent.py</span><span>task.py</span><span>project.py</span><span>schemas/task.py</span></div>
+          </div>
+        </div>
+        <table>
+          <thead><tr><th>维度</th><th>实测值</th><th>证据</th></tr></thead>
+          <tbody>
+            <tr><td>后端 Python</td><td>app 116 个（core 41）</td><td><code>find app -name '*.py'</code> 计数</td></tr>
+            <tr><td>后端测试</td><td>66 个 test_*.py</td><td><code>find tests -name 'test_*.py'</code></td></tr>
+            <tr><td>前端 TS/TSX</td><td>42 个（主前端 src）</td><td><code>find frontend/src -name '*.ts*'</code></td></tr>
+            <tr><td>Agent 微服务</td><td>5 个（code/test/review/doc/plan）</td><td><code>README.md:111-115</code></td></tr>
+            <tr><td>Git 提交</td><td>36 次，11-27 ~ 12-03</td><td><code>git log --oneline --all | wc -l</code></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="s2">
+        <h2><span class="sec-no">2</span>各层职责表（逐文件归类）</h2>
+        <table>
+          <thead><tr><th>层</th><th>代表文件</th><th>职责与关键点</th></tr></thead>
+          <tbody>
+            <tr><td>路由</td><td><code>api/v1/intents.py:22-30</code></td><td>APIRouter(prefix="/intents") + submit_intent，Depends(get_db) + require_user (:29)</td></tr>
+            <tr><td>路由</td><td><code>api/v1/executions.py:71-123</code></td><td>执行启停/续跑/取消，原子认领 :94-99</td></tr>
+            <tr><td>用例</td><td><code>services/intent_service.py:36-69</code></td><td>落 Intent(status=parsing) → parse_intent → 写回 parsed</td></tr>
+            <tr><td>用例</td><td><code>services/task_service.py:54-99</code></td><td>build_dag :54、validate_dag :57、写 Task/SubTask :62-99</td></tr>
+            <tr><td>核心</td><td><code>core/intent_parser.py:135-218</code></td><td>意图解析五元组 + 项目文件规划</td></tr>
+            <tr><td>核心</td><td><code>core/task_orchestrator.py:4-74</code></td><td>build_dag / validate_dag / _has_cycle(DFS) / topological_levels(Kahn)</td></tr>
+            <tr><td>核心</td><td><code>core/execution_engine.py:415-643</code></td><td>执行引擎中枢：锁 / 心跳 / 拓扑调度 / 自愈 / 落库</td></tr>
+            <tr><td>核心</td><td><code>core/knowledge_base.py:53-119</code></td><td>三层知识库编排，query 三层各自独立降级 :58-82</td></tr>
+            <tr><td>数据</td><td><code>models/project.py:6-23</code></td><td>项目模型 + status 状态机（building/ready/broken）</td></tr>
+          </tbody>
+        </table>
+        <div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/task_orchestrator.py:55-74 · 拓扑分层</span></div><pre><code data-lang="python">def topological_levels(nodes):
+    in_degree = {n.node_id: len(n.dependencies) for n in nodes}
+    adj_map = {n.node_id: [] for n in nodes}
+    for n in nodes:
+        for dep in n.dependencies:
+            adj_map[dep].append(n.node_id)
+    levels = []
+    remaining = dict(in_degree)
+    while remaining:
+        level = [nid for nid, deg in remaining.items() if deg == 0]
+        if not level:
+            raise ValueError("DAG contains a cycle")
+        levels.append(level)
+        for nid in level:
+            del remaining[nid]
+            for nb in adj_map.get(nid, []):
+                if nb in remaining:
+                    remaining[nb] -= 1
+    return levels</code></pre></div>
+      </section>
+
+      <section id="s3">
+        <h2><span class="sec-no">3</span>层间结合机制</h2>
+        <div class="grid2">
+          <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">全局装配</span><h4>app/main.py</h4><p>:393 创建 FastAPI；:396-403 CORS/BearerAuth 中间件；:416 include_router(prefix="/api/v1")；:276-383 lifespan 编排启动检查、多 worker 注册、孤儿恢复、后台 loop、退出清理。</p></div>
+          <div class="card"><span class="tag" style="background:var(--blue-soft);color:var(--blue)">路由注册</span><h4>app/api/v1/router.py</h4><p>:3-21 导入 17 个子路由，:31-48 逐一 include_router。新增业务域只需"写一个路由文件 + 注册一行"。</p></div>
+          <div class="card"><span class="tag" style="background:var(--amber-soft);color:var(--amber)">依赖注入</span><h4>app/api/deps.py</h4><p>:34-37 engine/async_session，:40-42 get_db yield session，:81-137 鉴权。路由统一 Depends(get_db)，控制器不自建连接。</p></div>
+          <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">声明解耦</span><h4>skill_loader / ioa_protocol</h4><p>技能用显式 @技能名（skill_loader.py:4-10），resolve_triggers 返回 (matched, unknown)；IoA 定义 9 种 Performative + 统一信封（ioa_protocol.py:16-59）。</p></div>
+        </div>
+      </section>
+
+      <section id="s4">
+        <h2><span class="sec-no">4</span>一次完整数据流：自然语言 → 可运行项目</h2>
+        <div class="flow">
+          <div class="step"><span class="idx" style="background:var(--green)">1</span><div><div class="st">POST /api/v1/intents</div><div class="sd">幂等键校验 :36-53 → 落 Intent(status=parsing)</div></div><span class="side">intents.py:25-45</span></div>
+          <div class="join">▼</div>
+          <div class="step"><span class="idx" style="background:var(--green)">2</span><div><div class="st">parse_intent 意图解析</div><div class="sd">剥离技能触发词 → 三层知识上下文 → LLM → JSON 提取/归一 → 文件归属冲突检测</div></div><span class="side">intent_parser.py:135-218</span></div>
+          <div class="join">▼</div>
+          <div class="step"><span class="idx" style="background:var(--amber)">3</span><div><div class="st">POST /api/v1/tasks → build_dag</div><div class="sd">构造 DAG 节点/边，validate_dag 校验依赖存在性与无环，写 Task/SubTask</div></div><span class="side">task_service.py:54-99</span></div>
+          <div class="join">▼</div>
+          <div class="step"><span class="idx" style="background:var(--amber)">4</span><div><div class="st">POST /executions/{id}/start</div><div class="sd">pending→running 条件 UPDATE 原子认领，只允许一个请求成功</div></div><span class="side">executions.py:94-99</span></div>
+          <div class="join">▼</div>
+          <div class="step"><span class="idx" style="background:var(--blue)">5</span><div><div class="st">execute_task 编排执行</div><div class="sd">Redis 执行锁 :441-449、心跳 :457、topological_levels :471、层内 asyncio.gather :510-512</div></div><span class="side">execution_engine.py:415-643</span></div>
+          <div class="join">▼</div>
+          <div class="step"><span class="idx" style="background:var(--blue)">6</span><div><div class="st">_execute_subtask → Agent 调用</div><div class="sd">上下文构建 :2233 → IoA 信封 :1841 → POST /task :1894 → 结果校验 :2120 → 自愈 :2086 → LLM 兜底 :1924</div></div><span class="side">execution_engine.py:1711-2227</span></div>
+          <div class="join">▼</div>
+          <div class="step"><span class="idx" style="background:var(--green)">7</span><div><div class="st">结果落库 + 项目收敛 + 知识沉淀</div><div class="sd">_flush_subtask_output :2161 → _persist_planned 写文件 :1093-1139 → _finalize_project 沙箱验证 :1294 → 证据索引 :2165</div></div><span class="side">execution_engine.py</span></div>
+        </div>
+        <div class="callout ok"><span class="t">关键设计（实测）</span>① 执行锁 TTL = task_timeout + 300 故意大于任务超时，避免长任务期间锁过期被误判孤儿（:441-449）；② 层内子任务各自独立 session，规避 AsyncSession 并发 IllegalStateChange（:509-512）；③ 调几十秒 LLM 前显式 commit 结束只读事务，防止并发占满 DB 池（intent_parser.py:172-179）。</div>
+      </section>
+
+      <section id="s5">
+        <h2><span class="sec-no">5</span>校验与守护体系（三层，不谎报通过）</h2>
+        <table>
+          <thead><tr><th>层</th><th>文件</th><th>守什么</th></tr></thead>
+          <tbody>
+            <tr><td>1 · 结果契约</td><td><code>validator.py:79-180</code></td><td>结构/类型/内容三层；EXPECTED_SCHEMAS :9-35、语法检查 :122；返回 ValidationResult(passed/errors/warnings)</td></tr>
+            <tr><td>2 · 项目规划</td><td><code>project_manifest.py:25-248</code></td><td>spec 归一、文件归属冲突/无人负责检测、跨文件 import / 入口 / 语法</td></tr>
+            <tr><td>3 · 沙箱验证</td><td><code>sandbox.py:1174-1362</code></td><td>四级 compile/import/typecheck/run，资源限制，容器隔离；如实记录未执行/降级项 :1208-1222；全阶段 ok 才 ok :1350-1355</td></tr>
+          </tbody>
+        </table>
+        <div class="callout info"><span class="t">补充守护</span>并发闸门 concurrency.py:95-168（本地 Semaphore + shield 防漏 release）、:220-319（Redis 租约）、:369-418（三级 slot + /health snapshot）；启动 schema fail-fast main.py:61-120；孤儿任务心跳判活 main.py:148-188。</div>
+      </section>
+
+      <section id="s6">
+        <h2><span class="sec-no">6</span>分层依赖方向：实测存在越界</h2>
+        <p>期望依赖单向流动（路由 → 用例 → 核心 → 数据），实测存在 core → api 的反向依赖：</p>
+        <table>
+          <thead><tr><th>越界</th><th>证据</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>core → api.v1.roles</td><td><code>core/role_sync.py:35-36</code></td><td>函数体内 from app.api.deps import async_session + from app.api.v1.roles import load_roles（最明确越界）</td></tr>
+            <tr><td>core → api.deps</td><td><code>execution_engine.py:423,1175,2186</code> 等</td><td>session 工厂放在 API 层，core 不得不反向引用</td></tr>
+            <tr><td>services → api.deps</td><td><code>intent_service.py:75,96</code>、<code>email_notifier.py:140</code></td><td>用例层同样依赖 API 层 session</td></tr>
+            <tr><td>未见</td><td>models → api/core/services Grep 无匹配</td><td>数据层保持干净</td></tr>
+          </tbody>
+        </table>
+        <div class="callout warn"><span class="t">推断（非实测）</span>session 工厂放在 API 层是历史选择，导致 core 无法完全脱离 FastAPI 独立复用/测试。修正方向：把 async_session 下沉到 app/db.py，再让 api/core/services 共同依赖它。</div>
+      </section>
+
+      <section id="s7">
+        <h2><span class="sec-no">7</span>架构评估：优势 vs 代价</h2>
+        <div class="dual">
+          <div class="card"><h4 style="color:var(--green)">✓ 优势</h4>
+            <p><b>1. 统一装配 + DI</b>：main.py:393-416 + deps.py:34-42，路由统一 Depends(get_db)（intents.py:29）。推断：测试替换与事务边界清晰。</p>
+            <p><b>2. 多层守护不谎报通过</b>：validator.py:79-180、sandbox.py:1208-1222/1350-1355、execution_engine.py:2119-2129 区分未验证/降级/真通过。推断：防 LLM 生成代码的假阳性交付。</p>
+            <p><b>3. 并发与自愈恢复</b>：concurrency.py:11-24 两级闸门 + execution_engine.py:378-382 槽位 + main.py:148-188 孤儿心跳回收，支撑多 worker。</p>
+          </div>
+          <div class="card"><h4 style="color:var(--red)">△ 代价</h4>
+            <p><b>1. 反向依赖</b>：role_sync.py:35-36 等（见第 6 节）。推断：core 不可独立复用，分层不纯。</p>
+            <p><b>2. 执行引擎巨型化</b>：execution_engine.py 2516 行，_execute_subtask :1711-2227 单函数逾 500 行且嵌套多闭包，大量条件 UPDATE（:1606-1659 等）。推断：维护测试成本高。</p>
+            <p><b>3. 请求内同步 LLM</b>：intents.py:33-35 注明 120s×2 重试、前端 180s 超时，需 DB 幂等键兜底。推断：链路延迟与状态补偿复杂度上升。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="s8">
+        <h2><span class="sec-no">8</span>结论</h2>
+        <div class="callout ok"><span class="t">架构命题</span>IACP 的分层、DAG 编排、IoA 协议、三层知识库都服务于一个清晰命题：让不可靠的 LLM 输出，通过分层守护变成可信的软件工程产物。当前最值得关注的技术债是 core→api 反向依赖与执行引擎巨型化——不影响功能正确性，但持续抬高维护成本。</div>
+        <footer style="margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <span>架构实现分析 · 生成于 analysis/IACP架构实现分析.md</span>
+          <span>互链：<a href="IACP基础层与领域模型演化分析.html">演化分析</a> · <a href="IACP第一性原理与设计巧思分析.html">第一性原理与巧思</a></span>
+        </footer>
+      </section>
+
+    </div>
+
+  </main>
+</div>
+<script>
+/* ---------- 目录生成 + scrollspy ---------- */
+(function(){
+  var nav = document.getElementById('tocNav');
+  var sections = document.querySelectorAll('section[id]');
+  var html = '<div class="toc-label">目录</div>';
+  sections.forEach(function(s){
+    var no = s.querySelector('.sec-no');
+    var t = s.querySelector('h2');
+    if(!t) return;
+    var label = (no ? no.textContent + ' · ' : '') + t.textContent.replace(no ? no.textContent : '', '').trim();
+    html += '<a href="#' + s.id + '" data-target="' + s.id + '">' + label + '</a>';
+    s.querySelectorAll('h3').forEach(function(h3){
+      var id = s.id + '-' + h3.textContent.replace(/\s+/g,'').slice(0,8);
+      h3.id = id;
+      html += '<a class="l2" href="#' + id + '" data-target="' + id + '">' + h3.textContent + '</a>';
+    });
+  });
+  nav.innerHTML = html;
+  var links = nav.querySelectorAll('a');
+  var map = {};
+  links.forEach(function(a){ map[a.dataset.target] = a; });
+  var targets = [];
+  document.querySelectorAll('h2[id],h3[id],section[id]').forEach(function(el){ if(el.id) targets.push(el); });
+  window.addEventListener('scroll', function(){
+    var pos = window.scrollY + 90, current = null;
+    for(var i=0;i<targets.length;i++){
+      if(targets[i].offsetTop <= pos) current = targets[i];
+    }
+    links.forEach(function(a){ a.classList.remove('active'); });
+    if(current && map[current.id]) map[current.id].classList.add('active');
+  }, {passive:true});
+})();
+
+/* ---------- 巧思卡展开 ---------- */
+(function(){
+  document.querySelectorAll('.cv .cv-h').forEach(function(header){
+    header.addEventListener('click', function(){
+      header.parentElement.classList.toggle('open');
+    });
+  });
+})();
+
+/* ---------- 轻量代码高亮（Python / YAML） ---------- */
+(function(){
+  var KEYWORDS = new Set(("def class return import from if elif else for in not and or raise with try except lambda "+
+    "yield pass break continue global nonlocal del assert async await is None True False self super").split(' '));
+  var YAML_KEYS = new Set(("schema name version description objects relations functions actions properties type required "+
+    "from to ref runtime implementation model property_definitions object_types relation_types interaction_policies "+
+    "presentation_tools available_on context_input requires confirmation handler icon inputs effects summary params "+
+    "status details role code amount period date datetime string number boolean json money open mutable source "+
+    "id_field config database kind display_name type_policy mutability data_source instructions acyclic from_types "+
+    "to_types default message create_object update_object delete_object create_relation update_relation delete_relation").split(' '));
+  function esc(s){ return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function colorize(code, lang){
+    var out = '', i = 0, n = code.length;
+    var isYaml = lang === 'yaml';
+    while(i < n){
+      var c = code[i];
+      if(c === '#' && (i === 0 || code[i-1] === '\n')){
+        var j = code.indexOf('\n', i); if(j === -1) j = n;
+        out += '<span class="tok-c">' + esc(code.slice(i, j)) + '</span>'; i = j; continue;
+      }
+      if(c === '"' || c === "'"){
+        var q = c, j = i + 1;
+        while(j < n){ if(code[j] === q){ j++; break; } if(code[j] === '\\') j++; j++; }
+        out += '<span class="tok-s">' + esc(code.slice(i, j)) + '</span>'; i = j; continue;
+      }
+      if(/[0-9]/.test(c) || (c === '-' && /[0-9]/.test(code[i+1]||''))){
+        var j = i; while(j < n && /[0-9.\-]/.test(code[j])) j++;
+        out += '<span class="tok-n">' + esc(code.slice(i, j)) + '</span>'; i = j; continue;
+      }
+      if(/[A-Za-z_\u4e00-\u9fa5]/.test(c)){
+        var j = i; while(j < n && /[A-Za-z0-9_\u4e00-\u9fa5]/.test(code[j])) j++;
+        var word = code.slice(i, j);
+        var next = code[j] || '';
+        if(isYaml && next === ':' && YAML_KEYS.has(word)) out += '<span class="tok-k">' + esc(word) + '</span>';
+        else if(!isYaml && KEYWORDS.has(word)) out += '<span class="tok-k">' + esc(word) + '</span>';
+        else if(/^[A-Z]/.test(word)) out += '<span class="tok-f">' + esc(word) + '</span>';
+        else out += esc(word);
+        i = j; continue;
+      }
+      if(c === '(' || c === ')' || c === '[' || c === ']' || c === '{' || c === '}'){
+        out += '<span class="tok-p">' + c + '</span>'; i++; continue;
+      }
+      out += esc(c); i++;
+    }
+    return out;
+  }
+  document.querySelectorAll('pre code[data-lang]').forEach(function(el){
+    el.innerHTML = colorize(el.textContent, el.dataset.lang);
+  });
+})();
+</script>
+</body>
+</html>

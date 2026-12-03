@@ -53,11 +53,9 @@ def _req(user=None):
 @pytest.mark.asyncio
 async def test_aborted_task_settles_project_to_partial(tmp_path, monkeypatch):
     """任务卡在 running（被 wait_for 取消）时，已完成节点必须固化成 partial。"""
-    from app.api import deps
-
     engine, Session = await _session(tmp_path)
     monkeypatch.setattr(ee, "PROJECTS_DIR", tmp_path / "projects")
-    monkeypatch.setattr(deps, "async_session", Session)
+    monkeypatch.setattr("app.db.async_session", Session)
 
     async with Session() as s:
         s.add(Project(id="p-1", name="demo", files=[], file_count=0, total_size=0,
@@ -99,11 +97,9 @@ async def test_aborted_task_settles_project_to_partial(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_aborted_task_without_any_output_leaves_project_alone(tmp_path, monkeypatch):
     """一个节点都没完成时不该造出一个空的"半成品"。"""
-    from app.api import deps
-
     engine, Session = await _session(tmp_path)
     monkeypatch.setattr(ee, "PROJECTS_DIR", tmp_path / "projects")
-    monkeypatch.setattr(deps, "async_session", Session)
+    monkeypatch.setattr("app.db.async_session", Session)
 
     async with Session() as s:
         s.add(Project(id="p-1", name="demo", files=[], file_count=0, total_size=0,

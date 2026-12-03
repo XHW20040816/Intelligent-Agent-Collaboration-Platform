@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin
 from app.core import permissions
+from app.core.role_sync import load_roles  # noqa: F401 — main.py 等历史导入面兼容 re-export
 from app.models.role import Role
 
 router = APIRouter(prefix="/roles", tags=["roles"])
@@ -19,13 +20,6 @@ class RolePayload(BaseModel):
     name: str = Field(min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9_]*$")
     label: str = ""
     permissions: list[str]
-
-
-async def load_roles(db: AsyncSession) -> None:
-    rows = (await db.execute(select(Role))).scalars().all()
-    permissions.apply_custom_roles(
-        [{"name": r.name, "label": r.label, "permissions": r.permissions} for r in rows]
-    )
 
 
 @router.get("")

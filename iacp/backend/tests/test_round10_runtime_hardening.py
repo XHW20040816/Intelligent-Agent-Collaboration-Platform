@@ -23,7 +23,7 @@ def test_db_engine_uses_sane_pool_settings(monkeypatch):
     云数据库会掐掉空闲连接；没有 pre_ping 时，空闲一段时间后的第一个
     请求会直接 500。
     """
-    from app.api.deps import _build_engine_kwargs
+    from app.db import _build_engine_kwargs
 
     monkeypatch.setenv("DB_POOL_SIZE", "6")
     monkeypatch.setenv("DB_MAX_OVERFLOW", "4")
@@ -41,7 +41,7 @@ def test_db_engine_uses_sane_pool_settings(monkeypatch):
 
 def test_db_engine_skips_pool_args_for_sqlite():
     """SQLite 不支持 pool_size，传了会直接启动失败。"""
-    from app.api.deps import _build_engine_kwargs
+    from app.db import _build_engine_kwargs
 
     assert _build_engine_kwargs("sqlite+aiosqlite:///./t.db") == {"echo": False}
 

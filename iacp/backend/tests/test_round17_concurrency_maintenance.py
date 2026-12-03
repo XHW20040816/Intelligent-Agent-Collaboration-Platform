@@ -247,7 +247,6 @@ def test_health_exposes_concurrency_snapshot():
 async def test_execute_task_applies_subtask_gate(tmp_path, monkeypatch):
     """同层 6 个节点、上限 2：走真实 execute_task → _execute_subtask_isolated 链路，
     观测到的峰值并发必须 ≤ 2（只测闸门，节点本身用替身）。"""
-    from app.api import deps
     from app.core import execution_engine as ee
 
     monkeypatch.setattr(settings, "concurrency_max_subtasks", 2)
@@ -287,7 +286,7 @@ async def test_execute_task_applies_subtask_gate(tmp_path, monkeypatch):
         async def no_cancel(*args, **kwargs):
             return False
 
-        monkeypatch.setattr(deps, "async_session", Session)
+        monkeypatch.setattr("app.db.async_session", Session)
         monkeypatch.setattr(ee, "_execute_subtask", fake_subtask)
         monkeypatch.setattr(ee, "publish_task_status", ok)
         monkeypatch.setattr(ee, "publish_subtask_status", ok)
@@ -362,7 +361,6 @@ async def test_execution_entry_fails_task_when_queue_timeout(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_gate_timeout_marks_subtask_failed(tmp_path, monkeypatch):
-    from app.api import deps
     from app.core import execution_engine as ee
 
     async with _db(tmp_path) as Session:
@@ -372,7 +370,7 @@ async def test_gate_timeout_marks_subtask_failed(tmp_path, monkeypatch):
                           description="d", status="waiting"))
             await s.commit()
 
-        monkeypatch.setattr(deps, "async_session", Session)
+        monkeypatch.setattr("app.db.async_session", Session)
 
         published = []
 
@@ -394,7 +392,6 @@ async def test_gate_timeout_marks_subtask_failed(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_gate_timeout_does_not_override_cancelled(tmp_path, monkeypatch):
     """取消优先：已经 cancelled 的子任务不能被排队超时改写成 failed。"""
-    from app.api import deps
     from app.core import execution_engine as ee
 
     async with _db(tmp_path) as Session:
@@ -404,7 +401,7 @@ async def test_gate_timeout_does_not_override_cancelled(tmp_path, monkeypatch):
                           description="d", status="cancelled"))
             await s.commit()
 
-        monkeypatch.setattr(deps, "async_session", Session)
+        monkeypatch.setattr("app.db.async_session", Session)
 
         async def fake_publish(*args, **kwargs):
             pass
