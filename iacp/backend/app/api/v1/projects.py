@@ -316,6 +316,7 @@ async def list_projects(
 
         granted = await acl_service.granted_project_ids(db, user)
         stmt = stmt.where(owner_filter | Project.id.in_(granted) if granted else owner_filter)
+    offset = (page - 1) * page_size
     result = await db.execute(stmt.offset(offset).limit(page_size))
     projects = result.scalars().all()
     return [_to_response(p) for p in projects]

@@ -37,7 +37,7 @@ REQUIRED_COLUMNS = {
 }
 # 必须与 alembic head 一致。之前写死成上一版的 c3d4...，库明明已经是 d4e5...，
 # 每次启动都报"版本不匹配"的假警告；反过来库真的落后时又只 warning 不拦。
-EXPECTED_MIGRATION = "b2c3d4e5f6a8"
+EXPECTED_MIGRATION = "f2a3b4c5d6e0"
 
 
 async def _check_schema() -> bool:

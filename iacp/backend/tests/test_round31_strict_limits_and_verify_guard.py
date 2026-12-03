@@ -177,7 +177,7 @@ async def test_manual_verify_is_serialized_and_releases_lock(monkeypatch, tmp_pa
     async def fake_quota(user_id, action):
         assert action == "verify"
 
-    async def fake_owned(db, project_id, user):
+    async def fake_owned(db, project_id, user, perm="read"):
         return project
 
     calls: list[str] = []

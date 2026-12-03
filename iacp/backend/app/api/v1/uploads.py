@@ -1,0 +1,318 @@
+# -*- coding: utf-8 -*-
+"""大文件分片上传（断点续传）。
+
+普通 /projects/upload 是单请求上传，50MB 上限；弱网或更大压缩包需要
+可恢复的分片通道：
+1. POST /uploads/init    —— 声明文件名/总量/分片数，服务端建会话与临时目录；
+2. PUT  /uploads/{id}/chunks/{index} —— 逐片上传，单片落盘即确认；
+3. GET  /uploads/{id}    —— 查询已收分片（队列恢复/续传依据）；
+4. POST /uploads/{id}/complete —— 服务端拼装，做总量、sha256、病毒三重校验，
+   zip 自动解压建项目；
+5. POST /uploads/{id}/abort —— 放弃并清理临时分片。
+
+安全约束：分片/总量上限、扩展名白名单（复用 projects 的校验）、单片写入
+字节计数、整体 sha256 校验、越权访问统一 404。分片 IO 走 asyncio.to_thread。
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import shutil
+import uuid
+import zipfile
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from loguru import logger
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+
+from app.api.deps import get_db, require_user
+from app.core.paths import uploads_root
+from app.core.time_utils import iso_utc
+from app.config import settings
+from app.models.upload_session import UploadSession
+
+router = APIRouter(prefix="/uploads", tags=["uploads"])
+
+# 单片最小/最大尺寸：过小会产生海量请求，过大会占用过多内存
+MIN_CHUNK_SIZE = 256 * 1024
+
+
+def _chunks_dir(session_id: str) -> Path:
+    d = uploads_root() / "chunks" / session_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _session_dir_size(session_id: str) -> int:
+    return sum(p.stat().st_size for p in _chunks_dir(session_id).glob("*") if p.is_file())
+
+
+def _to_response(s: UploadSession) -> dict:
+    received = sorted(s.received_chunks or [])
+    return {
+        "id": s.id,
+        "filename": s.filename,
+        "total_size": s.total_size,
+        "total_chunks": s.total_chunks,
+        "chunk_size": s.chunk_size,
+        "expected_sha256": s.expected_sha256,
+        "received_chunks": received,
+        "received_count": len(received),
+        "status": s.status,
+        "project_id": s.project_id,
+        "last_error": s.last_error,
+        "created_at": iso_utc(s.created_at),
+        "updated_at": iso_utc(s.updated_at),
+    }
+
+
+async def _get_owned_session(db: AsyncSession, session_id: str, user: dict) -> UploadSession:
+    result = await db.execute(select(UploadSession).where(UploadSession.id == session_id))
+    session = result.scalar_one_or_none()
+    if not session or session.owner_id != user["id"]:
+        # 不区分"不存在"与"不是你的"，避免泄露他人会话
+        raise HTTPException(status_code=404, detail="上传会话不存在")
+    return session
+
+
+class UploadInitRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    total_size: int = Field(gt=0)
+    total_chunks: int = Field(gt=0)
+    chunk_size: int = Field(gt=0)
+    sha256: str = Field(default="", max_length=64)
+
+
+@router.post("/init", status_code=201)
+async def init_upload(body: UploadInitRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    user = require_user(request)
+
+    # 扩展名白名单与 projects 上传保持一致；zip 由 complete 阶段解压校验
+    from app.api.v1.projects import _check_archive_member
+
+    if not body.filename.lower().endswith(".zip"):
+        _check_archive_member(body.filename)
+
+    if body.total_size > settings.upload_session_max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"文件过大，分片上传上限 {settings.upload_session_max_bytes // (1024 * 1024)}MB",
+        )
+    if body.total_chunks > settings.upload_max_chunks:
+        raise HTTPException(
+            status_code=400,
+            detail=f"分片数过多（上限 {settings.upload_max_chunks}），请增大单片尺寸",
+        )
+    if not MIN_CHUNK_SIZE <= body.chunk_size <= settings.upload_chunk_max_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"单片大小需在 {MIN_CHUNK_SIZE // 1024}KB ~ "
+                   f"{settings.upload_chunk_max_bytes // (1024 * 1024)}MB 之间",
+        )
+    # 分片数与总量一致性：最后一片允许不满，其余必须满片
+    expected_chunks = (body.total_size + body.chunk_size - 1) // body.chunk_size
+    if expected_chunks != body.total_chunks:
+        raise HTTPException(
+            status_code=400,
+            detail=f"分片数不一致：按单片 {body.chunk_size} 字节应为 {expected_chunks} 片",
+        )
+
+    session = UploadSession(
+        id=str(uuid.uuid4()),
+        owner_id=user["id"],
+        filename=body.filename.strip(),
+        total_size=body.total_size,
+        total_chunks=body.total_chunks,
+        chunk_size=body.chunk_size,
+        expected_sha256=body.sha256.lower().strip(),
+        received_chunks=[],
+        status="uploading",
+    )
+    db.add(session)
+    await db.commit()
+    await db.refresh(session)
+    return _to_response(session)
+
+
+@router.put("/{session_id}/chunks/{index}")
+async def upload_chunk(
+    session_id: str,
+    index: int,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    user = require_user(request)
+    session = await _get_owned_session(db, session_id, user)
+    if session.status != "uploading":
+        raise HTTPException(status_code=409, detail=f"会话状态为 {session.status}，不能再传分片")
+    if not 0 <= index < session.total_chunks:
+        raise HTTPException(status_code=400, detail=f"分片索引越界（0 ~ {session.total_chunks - 1}）")
+
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="分片内容为空")
+    if len(body) > settings.upload_chunk_max_bytes:
+        raise HTTPException(status_code=413, detail="单片超过大小上限")
+    is_last = index == session.total_chunks - 1
+    if not is_last and len(body) != session.chunk_size:
+        raise HTTPException(
+            status_code=400,
+            detail=f"非末片分片大小应为 {session.chunk_size} 字节，实际 {len(body)}",
+        )
+
+    # 可选单片校验：客户端带 X-Chunk-Sha256 时强校验
+    client_digest = (request.headers.get("x-chunk-sha256") or "").lower().strip()
+    actual_digest = hashlib.sha256(body).hexdigest()
+    if client_digest and client_digest != actual_digest:
+        raise HTTPException(status_code=400, detail="分片 sha256 校验失败，请重传该片")
+
+    path = _chunks_dir(session_id) / f"{index:06d}.part"
+    await asyncio.to_thread(path.write_bytes, body)
+
+    received = set(session.received_chunks or [])
+    received.add(index)
+    session.received_chunks = sorted(received)
+    await db.commit()
+    return {
+        "index": index,
+        "sha256": actual_digest,
+        "received_count": len(session.received_chunks),
+        "total_chunks": session.total_chunks,
+    }
+
+
+@router.get("/{session_id}")
+async def upload_status(session_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    user = require_user(request)
+    session = await _get_owned_session(db, session_id, user)
+    return _to_response(session)
+
+
+def _assemble(session: UploadSession) -> Path:
+    """拼装分片并校验总量与哈希（线程池中执行）。"""
+    cdir = _chunks_dir(session.id)
+    parts = sorted(cdir.glob("*.part"))
+    if len(parts) != session.total_chunks:
+        raise HTTPException(status_code=400, detail="分片不完整，无法拼装")
+    final = cdir / "assembled.bin"
+    digest = hashlib.sha256()
+    total = 0
+    with open(final, "wb") as out:
+        for p in parts:
+            data = p.read_bytes()
+            digest.update(data)
+            total += len(data)
+            out.write(data)
+    if total != session.total_size:
+        final.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail=f"拼装后大小 {total} 与声明 {session.total_size} 不一致",
+        )
+    if session.expected_sha256 and digest.hexdigest() != session.expected_sha256:
+        final.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="整文件 sha256 校验失败")
+    return final
+
+
+@router.post("/{session_id}/complete")
+async def complete_upload(session_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    from app.api.v1.projects import (
+        PROJECTS_DIR,
+        _extract_zip_to_dir,
+        _safe_project_path,
+        _check_archive_member,
+    )
+    from app.core.virus_scan import scan_file, ScannerUnavailable, VirusFound
+    from app.models.project import Project
+
+    user = require_user(request)
+    session = await _get_owned_session(db, session_id, user)
+    if session.status != "uploading":
+        raise HTTPException(status_code=409, detail=f"会话状态为 {session.status}")
+    if len(session.received_chunks or []) != session.total_chunks:
+        raise HTTPException(status_code=400, detail="分片不完整，请先补齐缺片")
+
+    try:
+        final = await asyncio.to_thread(_assemble, session)
+    except HTTPException:
+        session.status = "uploading"
+        session.last_error = "分片拼装或校验失败"
+        await db.commit()
+        raise
+
+    # 病毒扫描：检出/扫描器不可用都拒绝，与普通上传语义一致
+    try:
+        await scan_file(session.filename, final)
+    except VirusFound:
+        session.status = "aborted"
+        session.last_error = "检出恶意内容"
+        await db.commit()
+        await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
+        raise HTTPException(status_code=400, detail=f"文件 {session.filename} 检出恶意内容，已拒绝")
+    except ScannerUnavailable as exc:
+        session.last_error = f"扫描器不可用: {exc}"
+        await db.commit()
+        raise HTTPException(status_code=503, detail=str(exc))
+
+    # 建项目：zip 解压，普通文件直接落盘（与 /projects/upload 同语义）
+    project_id = str(uuid.uuid4())
+    project_dir = PROJECTS_DIR / project_id
+    project_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if session.filename.lower().endswith(".zip"):
+            zip_path = _safe_project_path(project_dir, session.filename)
+            await asyncio.to_thread(lambda: shutil.copyfile(final, zip_path))
+            try:
+                file_infos = await asyncio.to_thread(_extract_zip_to_dir, zip_path, project_dir)
+            except zipfile.BadZipFile:
+                raise HTTPException(status_code=400, detail="无效的 zip 文件")
+            finally:
+                await asyncio.to_thread(lambda: zip_path.unlink(missing_ok=True))
+            project_name = session.filename[:-4]
+        else:
+            _check_archive_member(session.filename)
+            dest = _safe_project_path(project_dir, session.filename)
+            await asyncio.to_thread(lambda: shutil.copyfile(final, dest))
+            file_infos = [{"path": session.filename, "size": dest.stat().st_size}]
+            project_name = session.filename
+    except Exception:
+        await asyncio.to_thread(shutil.rmtree, project_dir, True)
+        raise
+
+    project = Project(
+        id=project_id,
+        name=project_name,
+        description=f"分片上传：{session.filename}",
+        owner_id=user["id"],
+        files=file_infos,
+        file_count=len(file_infos),
+        total_size=sum(f["size"] for f in file_infos),
+    )
+    db.add(project)
+    session.status = "completed"
+    session.project_id = project_id
+    session.last_error = ""
+    await db.commit()
+    await db.refresh(project)
+    await db.refresh(session)
+
+    # 清理临时分片（含拼装文件）
+    await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
+    logger.info(f"[Upload] 分片上传完成 {session.filename} -> 项目 {project_id}")
+    return {"session": _to_response(session), "project_id": project_id}
+
+
+@router.post("/{session_id}/abort")
+async def abort_upload(session_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    user = require_user(request)
+    session = await _get_owned_session(db, session_id, user)
+    if session.status == "completed":
+        raise HTTPException(status_code=409, detail="会话已完成，不能放弃")
+    session.status = "aborted"
+    await db.commit()
+    await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
+    return {"id": session_id, "status": "aborted"}

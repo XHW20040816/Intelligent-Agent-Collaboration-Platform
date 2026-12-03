@@ -20,6 +20,7 @@ const SKIP_SELECTOR = '[data-i18n-ignore], .monaco-editor, pre, code, script, st
 /** 带数字的动态文案：整句无法做静态词条，用少量模式覆盖计数与汇总句。 */
 const PATTERNS: Array<[RegExp, string]> = [
   [/^共 (\d+) 条意图$/, 'Total $1 intents'],
+  [/^共 (\d+) 个项目$/, '$1 projects in total'],
   [/^共 (\d+) 条消息$/, 'Total $1 messages'],
   [
     /^共 (\d+) 个接口 · 列表由后端 OpenAPI 实时生成$/,
@@ -29,6 +30,11 @@ const PATTERNS: Array<[RegExp, string]> = [
     /^共 (\d+) 个接口 · OpenAPI 加载失败，当前显示静态路由清单$/,
     '$1 endpoints · OpenAPI failed to load, showing the static route list',
   ],
+  // Agents 页心跳状态标签（HeartbeatTag 的动态文案）
+  [/^即将心跳 (\d+)s$/, 'Heartbeat due in $1s'],
+  [/^剩余 (\d+)s$/, '$1s remaining'],
+  [/^(\d+)s 前应心跳，(\d+)s 后离线$/, 'Overdue by $1s, offline in $2s'],
+  [/^心跳失联 (\d+)s$/, 'Heartbeat lost for $1s'],
 ];
 
 function lookup(text: string): string | undefined {

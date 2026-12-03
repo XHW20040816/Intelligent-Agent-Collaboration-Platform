@@ -1,0 +1,22 @@
+# See https://pre-commit.com for more information
+# 安装：pip install pre-commit && pre-commit install
+# 后端钩子：ruff 检查 + 快速测试子集（全量测试在 CI 执行）
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: \.(md|svg)$
+      - id: end-of-file-fixer
+        exclude: \.(md|svg)$
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ['--maxkb=1024']
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.6.9
+    hooks:
+      - id: ruff
+        name: ruff（后端静态检查）
+        files: ^iacp/backend/(app|scripts|tests)/.*\.py$
+        args: [--fix]

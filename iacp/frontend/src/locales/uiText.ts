@@ -23,6 +23,8 @@ export const EN_TEXT: Record<string, string> = {
   重置: 'Reset',
   关闭: 'Close',
   详情: 'Details',
+  // antd Button 会对两个汉字自动插入空格（详情 -> 详 情）
+  '详 情': 'Details',
   操作: 'Actions',
   状态: 'Status',
   名称: 'Name',
@@ -179,6 +181,8 @@ export const EN_TEXT: Record<string, string> = {
   // ── 智能体 / 项目 / IDE ─────────────────────────────────
   一键激活: 'Activate all',
   停止心跳: 'Stop heartbeat',
+  心跳未启动: 'Heartbeat not started',
+  加载项目列表失败: 'Failed to load project list',
   注册智能体: 'Register agent',
   演示模式: 'Demo mode',
   模型: 'Model',
@@ -279,6 +283,13 @@ export const EN_TEXT: Record<string, string> = {
 
   // ── 计数与行内片段 ─────────────────────────────────────
   个项目: 'projects',
+  // 项目状态标签（Projects 页 STATUS_META）
+  生成中: 'Generating',
+  半成品: 'Partial',
+  就绪: 'Ready',
+  未全验: 'Unverified',
+  编译未通过: 'Build failed',
+  '·未全验': '· Unverified',
   '置信度:': 'Confidence:',
   '共 ': 'Total ',
   共: 'Total',

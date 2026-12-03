@@ -21,7 +21,7 @@ def _reset_submit_quota():
     try:
         import redis
 
-        client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+        client = redis.Redis.from_url(settings.redis_url, decode_responses=True, protocol=2)
         keys = list(client.scan_iter("ratelimit:sw:submit:*")) + list(client.scan_iter("submit:*"))
         if keys:
             client.delete(*keys)

@@ -15,6 +15,14 @@ export default defineConfig({
       reportsDirectory: './coverage',
       include: ['src/**/*.{ts,tsx}'],
       exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/vite-env.d.ts'],
+      // 覆盖率门禁：低于阈值时 npm run test:coverage 失败
+      // 首轮实测基线 lines 19.2% / functions 28.15%，阈值只升不降
+      thresholds: {
+        statements: 18,
+        branches: 18,
+        functions: 27,
+        lines: 18,
+      },
     },
   },
 });
