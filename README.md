@@ -114,6 +114,7 @@
 │   │   ├── doc_agent/main.py        # 文档生成 (8004)
 │   │   └── plan_agent/main.py       # 任务规划 (8005)
 │   ├── frontend/                    # React + Vite 主前端（ARGO 主题；含登录/注册、用户管理、i18n、离线草稿、任务通知；Vitest 见 src/**/__tests__）
+│   │   └── public/art/source/       # 页面配图原图；构建后通过 /art/source/ 访问
 │   ├── ide-frontend/                # 项目 IDE 前端（Monaco 编辑器）
 │   ├── agents.json                  # 智能体注册清单
 │   ├── launch_agents.py             # 按 agents.json 一键启动全部智能体
@@ -123,7 +124,6 @@
 │   │   ├── aliyun/                  # 阿里云：terraform(ECS/RDS/Tair/OSS/NAS) + 生产 compose + 预检
 │   │   └── systemd/iacp-agents.service   # Agent 进程守护
 │   └── docker-compose.yml           # PostgreSQL + Redis + 后端 + Nginx 前端编排
-├── picture/                         # 页面配图资源
 ├── .venv/                           # 项目级 Python 虚拟环境
 ```
 
