@@ -11,8 +11,8 @@ resource "alicloud_vswitch" "iacp" {
 }
 
 resource "alicloud_security_group" "iacp" {
-  name   = "iacp-sg"
-  vpc_id = alicloud_vpc.iacp.id
+  security_group_name = "iacp-sg"
+  vpc_id              = alicloud_vpc.iacp.id
 }
 
 # 只开 80/443（SSH 按需放开；生产建议用跳板机或云助手，不直接暴露 22）
@@ -68,38 +68,38 @@ resource "random_password" "rds" {
 }
 
 resource "alicloud_db_instance" "iacp" {
-  engine                  = "PostgreSQL"
-  engine_version          = "16.0"
-  instance_type           = var.rds_instance_type
-  instance_storage        = var.rds_storage_gb
-  instance_charge_type    = "Postpaid"
+  engine                   = "PostgreSQL"
+  engine_version           = "16.0"
+  instance_type            = var.rds_instance_type
+  instance_storage         = var.rds_storage_gb
+  instance_charge_type     = "Postpaid"
   db_instance_storage_type = "cloud_essd"
-  category                = "HighAvailability"
-  zone_id                 = var.zone_id
-  vswitch_id              = alicloud_vswitch.iacp.id
+  category                 = "HighAvailability"
+  zone_id                  = var.zone_id
+  vswitch_id               = alicloud_vswitch.iacp.id
   # 只允许 ECS 私网 IP 直连，公网一律拒绝
   security_ips = [alicloud_instance.iacp.private_ip]
 }
 
 resource "alicloud_db_database" "iacp" {
-  instance_id   = alicloud_db_instance.iacp.id
-  name          = var.rds_database
-  character_set = "UTF8"
-  description   = "IACP 业务库"
+  instance_id    = alicloud_db_instance.iacp.id
+  data_base_name = var.rds_database
+  character_set  = "UTF8"
+  description    = "IACP 业务库"
 }
 
 resource "alicloud_db_account" "iacp" {
-  instance_id = alicloud_db_instance.iacp.id
-  name        = var.rds_account
-  password    = random_password.rds.result
-  description = "IACP 应用账号"
+  db_instance_id      = alicloud_db_instance.iacp.id
+  account_name        = var.rds_account
+  account_password    = random_password.rds.result
+  account_description = "IACP 应用账号"
 }
 
 resource "alicloud_db_account_privilege" "iacp" {
   instance_id  = alicloud_db_instance.iacp.id
-  account_name = alicloud_db_account.iacp.name
+  account_name = alicloud_db_account.iacp.account_name
   privilege    = "ReadWrite"
-  db_names     = [alicloud_db_database.iacp.name]
+  db_names     = [alicloud_db_database.iacp.data_base_name]
 }
 
 # ── 缓存：Tair（Redis 兼容）──────────────────────────────────────────
@@ -109,19 +109,18 @@ resource "random_password" "tair" {
 }
 
 resource "alicloud_kvstore_instance" "iacp" {
-  instance_name    = "iacp-tair"
+  db_instance_name = "iacp-tair"
   instance_type    = var.redis_instance_type
   engine_version   = "5.0"
   vswitch_id       = alicloud_vswitch.iacp.id
-  security_ip_list = [alicloud_instance.iacp.private_ip]
-  payment_type     = "PayAsYouGo"
+  security_ips     = [alicloud_instance.iacp.private_ip]
+  payment_type     = "PostPaid"
   password         = random_password.tair.result
 }
 
 # ── 对象存储：OSS ────────────────────────────────────────────────────
 resource "alicloud_oss_bucket" "artifacts" {
   bucket = var.oss_bucket_name
-  acl    = "private"
 
   server_side_encryption_rule {
     sse_algorithm = "AES256"
@@ -130,6 +129,12 @@ resource "alicloud_oss_bucket" "artifacts" {
   versioning {
     status = "Enabled"
   }
+}
+
+# 新版 provider 要求 ACL 用独立资源声明（1.220 起 inline acl 已弃用）
+resource "alicloud_oss_bucket_acl" "artifacts" {
+  bucket = alicloud_oss_bucket.artifacts.id
+  acl    = "private"
 }
 
 # ── 文件存储：NAS ────────────────────────────────────────────────────
@@ -141,22 +146,22 @@ resource "alicloud_nas_file_system" "iacp" {
 }
 
 resource "alicloud_nas_access_group" "iacp" {
-  name        = "iacp-nas-group"
-  type        = "Vpc"
-  description = "IACP ECS 挂载权限组"
+  access_group_name = "iacp-nas-group"
+  access_group_type = "Vpc"
+  description       = "IACP ECS 挂载权限组"
 }
 
 resource "alicloud_nas_access_rule" "iacp" {
-  access_group_id = alicloud_nas_access_group.iacp.id
-  rw_access_type  = "RDWR"
-  user_access_type = "no_squash"
-  priority        = 1
+  access_group_name = alicloud_nas_access_group.iacp.access_group_name
+  source_cidr_ip    = alicloud_vswitch.iacp.cidr_block
+  rw_access_type    = "RDWR"
+  user_access_type  = "no_squash"
+  priority          = 1
 }
 
 resource "alicloud_nas_mount_target" "iacp" {
-  file_system_id  = alicloud_nas_file_system.iacp.id
-  vswitch_id      = alicloud_vswitch.iacp.id
-  access_group_id = alicloud_nas_access_group.iacp.id
-  network_type    = "Vpc"
-  description     = "IACP NAS 挂载点"
+  file_system_id    = alicloud_nas_file_system.iacp.id
+  vswitch_id        = alicloud_vswitch.iacp.id
+  access_group_name = alicloud_nas_access_group.iacp.access_group_name
+  network_type      = "Vpc"
 }

@@ -8,11 +8,11 @@ output "ecs_private_ip" {
 }
 
 output "rds_connection_string" {
-  value       = format("postgresql+asyncpg://%s:%s@%s:5432/%s",
-    alicloud_db_account.iacp.name,
+  value = format("postgresql+asyncpg://%s:%s@%s:5432/%s",
+    alicloud_db_account.iacp.account_name,
     random_password.rds.result,
     alicloud_db_instance.iacp.connection_string,
-    alicloud_db_database.iacp.name
+    alicloud_db_database.iacp.data_base_name
   )
   sensitive   = true
   description = "直接填 .env.production 的 DATABASE_URL（密码为纯字母数字，无需 URL 转义）"
