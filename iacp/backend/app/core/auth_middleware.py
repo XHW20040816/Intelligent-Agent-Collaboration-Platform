@@ -137,6 +137,13 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
             # 角色-权限矩阵（配置化）：按路径/方法映射所需权限点
             from app.core.permissions import required_permission, has_permission
+            from app.services.permission_registry import ensure_loaded
+
+            # 规则缓存 TTL/失效通知兜底：借用当前会话按需重载
+            try:
+                await ensure_loaded(session)
+            except Exception:
+                pass
 
             needed = required_permission(path, method)
             if needed and not has_permission(current_role, needed):

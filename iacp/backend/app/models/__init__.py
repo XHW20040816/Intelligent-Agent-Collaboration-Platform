@@ -13,3 +13,4 @@ from app.models.ontology import OntologyConcept
 from app.models.audit_log import AuditLog
 from app.models.device_trust import DeviceTrust
 from app.models.recovery_code import RecoveryCode
+from app.models.permission import PermissionPoint, PathRule, ProjectAcl

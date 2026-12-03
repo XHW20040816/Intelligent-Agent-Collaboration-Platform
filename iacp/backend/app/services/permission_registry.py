@@ -1,0 +1,210 @@
+"""权限点与路径规则的数据库注册表。
+
+设计：
+- 权限点/路径规则落库后可在管理界面增删改，新增业务资源不再需要
+  改代码重启；
+- 进程内缓存（TTL 60s）+ Redis pubsub 失效通知：规则变更时发布
+  ``perm:rules:changed``，各 worker 收到后立即失效缓存，下次请求重载；
+- 未命中数据库规则时回退内置常量规则（permissions.py），保证空表
+  也能正常工作。
+"""
+from __future__ import annotations
+
+import time
+
+from loguru import logger
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.permission import PathRule, PermissionPoint
+
+CACHE_TTL_SECONDS = 60.0
+RULES_CHANNEL = "perm:rules:changed"
+
+# 内置权限点清单：与 ROLE_PERMISSIONS 的并集对齐，seed 时幂等写入
+BUILTIN_POINTS: list[dict] = [
+    {"key": "user:manage", "label": "用户管理", "resource": "users"},
+    {"key": "agent:manage", "label": "智能体与技能管理", "resource": "agents"},
+    {"key": "knowledge:manage", "label": "知识库管理", "resource": "knowledge"},
+    {"key": "config:manage", "label": "系统配置管理", "resource": "config"},
+    {"key": "audit:read", "label": "审计日志查看", "resource": "audit"},
+    {"key": "message:read", "label": "消息日志查看", "resource": "messages"},
+    {"key": "intent:manage", "label": "意图示例管理", "resource": "intents"},
+]
+
+_rules_cache: list[dict] | None = None
+_rules_loaded_at: float = 0.0
+
+
+async def seed_builtin_points(db: AsyncSession) -> None:
+    """应用启动时幂等写入内置权限点（已存在则跳过）。"""
+    for item in BUILTIN_POINTS:
+        exists = (
+            await db.execute(
+                select(PermissionPoint).where(PermissionPoint.key == item["key"])
+            )
+        ).scalars().first()
+        if exists is None:
+            db.add(PermissionPoint(**item))
+    await db.commit()
+
+
+# ── 权限点 CRUD ────────────────────────────────────────────────────────
+
+async def list_points(db: AsyncSession) -> list[dict]:
+    rows = (
+        await db.execute(select(PermissionPoint).order_by(PermissionPoint.key))
+    ).scalars().all()
+    return [
+        {"key": r.key, "label": r.label, "resource": r.resource}
+        for r in rows
+    ]
+
+
+async def upsert_point(db: AsyncSession, key: str, label: str, resource: str = "") -> dict:
+    key = (key or "").strip()
+    if not key:
+        raise ValueError("权限点 key 不能为空")
+    row = (
+        await db.execute(select(PermissionPoint).where(PermissionPoint.key == key))
+    ).scalars().first()
+    if row is None:
+        row = PermissionPoint(key=key, label=label or key, resource=resource or "")
+        db.add(row)
+    else:
+        row.label = label or row.label
+        row.resource = resource or row.resource
+    await db.commit()
+    return {"key": row.key, "label": row.label, "resource": row.resource}
+
+
+async def delete_point(db: AsyncSession, key: str) -> bool:
+    result = await db.execute(
+        delete(PermissionPoint).where(PermissionPoint.key == key)
+    )
+    await db.commit()
+    return result.rowcount > 0
+
+
+# ── 路径规则 CRUD ──────────────────────────────────────────────────────
+
+async def list_path_rules(db: AsyncSession) -> list[dict]:
+    await ensure_loaded(db)
+    return list(_rules_cache or [])
+
+
+async def upsert_path_rule(
+    db: AsyncSession,
+    rule_id: str,
+    prefix: str,
+    method_scope: str,
+    permission: str,
+    enabled: bool = True,
+) -> dict:
+    if method_scope not in ("GET", "WRITE", "ALL"):
+        raise ValueError("method_scope 必须是 GET/WRITE/ALL")
+    row = (
+        await db.execute(select(PathRule).where(PathRule.id == rule_id))
+    ).scalars().first()
+    if row is None:
+        row = PathRule(
+            prefix=(prefix or "").strip(),
+            method_scope=method_scope,
+            permission=(permission or "").strip(),
+        )
+        db.add(row)
+    else:
+        row.prefix = (prefix or "").strip()
+        row.method_scope = method_scope
+        row.permission = (permission or "").strip()
+    row.enabled = bool(enabled)
+    await db.commit()
+    await publish_changed()
+    await invalidate()
+    return {"id": row.id, "prefix": row.prefix, "method_scope": row.method_scope,
+            "permission": row.permission, "enabled": bool(row.enabled)}
+
+
+async def delete_path_rule(db: AsyncSession, rule_id: str) -> bool:
+    result = await db.execute(delete(PathRule).where(PathRule.id == rule_id))
+    await db.commit()
+    if result.rowcount > 0:
+        await publish_changed()
+        await invalidate()
+        return True
+    return False
+
+
+# ── 缓存与动态匹配 ──────────────────────────────────────────────────────
+
+async def invalidate() -> None:
+    global _rules_cache
+    _rules_cache = None
+
+
+async def ensure_loaded(db: AsyncSession) -> None:
+    """TTL 过期或被失效通知后重载规则缓存；中间件每个请求都会调用。"""
+    global _rules_cache, _rules_loaded_at
+    now = time.time()
+    if _rules_cache is not None and now - _rules_loaded_at < CACHE_TTL_SECONDS:
+        return
+    rows = (
+        await db.execute(select(PathRule).where(PathRule.enabled.is_(True)))
+    ).scalars().all()
+    _rules_cache = [
+        {"prefix": r.prefix, "method_scope": r.method_scope, "permission": r.permission}
+        for r in rows
+    ]
+    _rules_loaded_at = now
+
+
+def dynamic_required_permission(path: str, method: str) -> tuple[bool, str | None]:
+    """按数据库规则匹配（最长前缀优先）。
+
+    返回 (命中与否, 所需权限)。命中且 permission 为空表示"登录即可"。
+    """
+    if _rules_cache is None:
+        return False, None
+    read_method = method.upper() in ("GET", "HEAD", "OPTIONS")
+    best: dict | None = None
+    for rule in _rules_cache:
+        if not path.startswith(rule["prefix"]):
+            continue
+        scope = rule["method_scope"]
+        if scope == "GET" and not read_method:
+            continue
+        if scope == "WRITE" and read_method:
+            continue
+        if best is None or len(rule["prefix"]) > len(best["prefix"]):
+            best = rule
+    if best is None:
+        return False, None
+    return True, (best["permission"] or None)
+
+
+async def publish_changed() -> None:
+    try:
+        from app.core.redis_client import get_redis
+
+        redis = await get_redis()
+        await redis.publish(RULES_CHANNEL, "1")
+    except Exception as exc:
+        logger.debug(f"[Perm] 发布规则失效通知失败（缓存将以 TTL 兜底）: {exc}")
+
+
+async def subscribe_invalidation() -> None:
+    """后台订阅规则失效通知：收到消息即失效本地缓存。
+
+    订阅中断时缓存依赖 TTL 兜底（默认 60 秒后自动重载），不会永久脏读。
+    """
+    try:
+        from app.core.redis_client import get_redis
+
+        redis = await get_redis()
+        pubsub = redis.pubsub()
+        await pubsub.subscribe(RULES_CHANNEL)
+        async for message in pubsub.listen():
+            if message and message.get("type") == "message":
+                await invalidate()
+    except Exception as exc:
+        logger.warning(f"[Perm] 规则失效订阅中断（TTL 兜底生效）: {exc}")
