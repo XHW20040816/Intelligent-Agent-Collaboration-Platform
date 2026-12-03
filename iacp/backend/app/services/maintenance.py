@@ -32,6 +32,7 @@ from app.models.message import Message
 from app.models.task import Task
 
 CLEANUP_LOCK = "maintenance:messages"
+UPLOAD_GC_LOCK = "maintenance:uploads"
 
 
 def _utcnow_naive() -> datetime:
@@ -241,4 +242,92 @@ async def run_message_cleanup() -> dict:
         f"超单会话 {settings.message_max_per_session} 条删除 {stats['deleted_by_cap']} 条"
         f"（{stats['sessions_trimmed']} 个会话）"
     )
+    return stats
+
+
+async def purge_stale_upload_sessions(
+    *,
+    session_factory=None,
+    ttl_hours: Optional[int] = None,
+    dry_run: bool = False,
+) -> dict:
+    """分片上传会话 GC：清理超时未完成的会话与其孤儿分片目录。
+
+    用户中途关页 / 断网后，`uploading` 会话行与 `uploads/chunks/{id}/` 目录
+    会永久留存：会话行拖慢查询，分片可能占满磁盘。这里把"更新时间早于
+    TTL 且仍处于 uploading"的会话连同分片目录一起清掉；completed/aborted
+    行只是记录（aborted 的分片已在 abort 时删除），不做删除。
+    """
+    import asyncio
+    import shutil
+
+    from app.core.paths import uploads_root
+    from app.models.upload_session import UploadSession
+
+    if session_factory is None:
+        from app.api.deps import async_session as session_factory
+
+    hours = settings.upload_session_ttl_hours if ttl_hours is None else ttl_hours
+    stats = {"removed_sessions": 0, "removed_chunk_dirs": 0, "dry_run": dry_run}
+    if hours is None or hours <= 0:
+        return stats
+
+    cutoff = _utcnow_naive() - timedelta(hours=max(1, int(hours)))
+    stats["cutoff"] = iso_utc(cutoff)
+
+    async with session_factory() as db:
+        stale = (
+            await db.execute(
+                select(UploadSession).where(
+                    UploadSession.status == "uploading",
+                    UploadSession.updated_at < cutoff,
+                )
+            )
+        ).scalars().all()
+        stats["scanned"] = len(stale)
+        if dry_run:
+            return stats
+
+        stale_ids = [s.id for s in stale]
+        if stale_ids:
+            await db.execute(
+                delete(UploadSession).where(UploadSession.id.in_(stale_ids))
+            )
+            await db.commit()
+            stats["removed_sessions"] = len(stale_ids)
+
+    # 目录清理放到库事务之外：失败只少删一个目录，不影响下一轮
+    chunks_root = uploads_root() / "chunks"
+    for session_id in stale_ids:
+        chunk_dir = chunks_root / session_id
+        if chunk_dir.exists():
+            await asyncio.to_thread(shutil.rmtree, chunk_dir, True)
+            stats["removed_chunk_dirs"] += 1
+
+    return stats
+
+
+async def run_upload_gc() -> dict:
+    """周期性上传 GC 入口：Redis 锁保证多 worker 下只有一个进程动手。"""
+    if not settings.upload_gc_enabled:
+        return {}
+
+    from app.core.redis_client import acquire_lock, release_lock
+
+    interval = max(60, settings.upload_gc_interval)
+    token = await acquire_lock(UPLOAD_GC_LOCK, ttl_seconds=interval, retry_times=0)
+    if token is None:
+        return {}
+
+    try:
+        stats = await purge_stale_upload_sessions()
+    finally:
+        await release_lock(UPLOAD_GC_LOCK, token)
+
+    if stats.get("scanned"):
+        logger.info(
+            f"[Maintenance] 上传会话 GC：扫描 {stats['scanned']} 个超时 uploading 会话"
+            f"（TTL {settings.upload_session_ttl_hours}h，cutoff={stats.get('cutoff', '-')}），"
+            f"删除会话 {stats['removed_sessions']} 个、分片目录 {stats['removed_chunk_dirs']} 个"
+        )
     return stats

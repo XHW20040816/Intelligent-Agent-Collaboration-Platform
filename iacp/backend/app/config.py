@@ -145,6 +145,10 @@ class Settings(BaseSettings):
     upload_session_max_bytes: int = 200 * 1024 * 1024
     upload_chunk_max_bytes: int = 8 * 1024 * 1024
     upload_max_chunks: int = 10000
+    # 超时未完成的 uploading 会话与其分片目录的周期 GC（用户中途放弃页面时遗留）
+    upload_gc_enabled: bool = True
+    upload_session_ttl_hours: int = 24
+    upload_gc_interval: int = 3600
 
     # ── JWT 认证 ──────────────────────────────────────────────────────
     jwt_secret_key: str = "change-me-to-a-random-secret"

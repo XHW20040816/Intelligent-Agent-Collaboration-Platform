@@ -628,12 +628,17 @@ export const uploadApi = {
     }
 
     if (!sessionId) {
+      // 整文件 sha256：init 时声明，服务端 complete 阶段强校验拼装结果，
+      // 防止"每片都对但拼错了顺序/丢了片"的整文件级损坏
+      const whole = await file.arrayBuffer();
+      const fileSha256 = await sha256Hex(whole);
       const init = await api
         .post('/uploads/init', {
           filename: file.name,
           total_size: file.size,
           total_chunks: totalChunks,
           chunk_size: UPLOAD_CHUNK_SIZE,
+          sha256: fileSha256,
         })
         .then((r) => r.data);
       sessionId = init.id;
