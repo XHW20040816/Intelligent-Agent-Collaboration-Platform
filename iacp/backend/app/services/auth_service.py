@@ -272,17 +272,39 @@ async def login(
     captcha_id: str = "",
     captcha_answer: str = "",
     mfa_code: str = "",
+    recovery_code: str = "",
 ) -> dict:
     """用户登录，返回 JWT token 对。
 
-    风控顺序：用户名锁定 → IP/设备失败限流 → 渐进式验证码 → 密码校验。
-    所有失败都会同时累加用户名、IP、设备三个计数。
+    风控顺序：IP 封禁 → 用户名锁定 → IP/设备失败限流 → 分级挑战（验证码
+    或强制 MFA）→ 密码校验 → TOTP/恢复码。所有失败都会同时累加用户名、
+    IP、设备三个计数，并降低设备信誉分；信誉分进入分级挑战决策。
     """
+    from app.core import ip_ban
+    from app.services import device_risk, recovery_code as recovery_service
+
+    if await ip_ban.is_banned(client_id):
+        raise HTTPException(status_code=403, detail="当前来源已被临时封禁")
+
     await _check_login_rate_limit(username)
     await _check_risk_limits(client_id, device_id)
 
+    result = (
+        await db.execute(select(User).where(User.username == username))
+        if db is not None
+        else None
+    )
+    user = result.scalars().first() if result is not None else None
+
+    risk = await device_risk.assess(db, client_id=client_id, device_id=device_id)
+    challenge = device_risk.decide_challenge(risk, bool(user and user.mfa_enabled))
+    if challenge == "deny":
+        await _record_login_failure(username, client_id, device_id)
+        await device_risk.record_failure(db, device_id, client_id)
+        raise HTTPException(status_code=403, detail="登录环境风险过高，请稍后重试")
+
     failures = await _failure_count(f"login:{username}", LOGIN_LOCK_SECONDS)
-    if failures >= settings.login_captcha_after:
+    if challenge == "captcha" or failures >= settings.login_captcha_after:
         from app.core.captcha import verify_captcha
 
         if not captcha_id or not captcha_answer:
@@ -292,43 +314,110 @@ async def login(
             )
         if not await verify_captcha(captcha_id, captcha_answer):
             await _record_login_failure(username, client_id, device_id)
+            await device_risk.record_failure(db, device_id, client_id)
             raise HTTPException(
                 status_code=400,
                 detail={"code": "captcha_invalid", "message": "验证码错误或已过期"},
             )
 
-    result = await db.execute(select(User).where(User.username == username))
-    user = result.scalars().first()
-
     if not user or not user.password_hash:
         await _record_login_failure(username, client_id, device_id)
+        await device_risk.record_failure(db, device_id, client_id)
+        await ip_ban.record_failure(client_id)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     # 同样放到线程池：登录是最容易被并发打满的接口
     if not await asyncio.to_thread(_verify_password, password, user.password_hash):
         await _record_login_failure(username, client_id, device_id)
+        await device_risk.record_failure(db, device_id, client_id)
+        await ip_ban.record_failure(client_id)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if user.status == "disabled":
         raise HTTPException(status_code=403, detail="账户已被禁用")
 
     if user.mfa_enabled:
-        if not mfa_code:
+        if not mfa_code and not recovery_code:
             raise HTTPException(
                 status_code=401,
-                detail={"code": "mfa_required", "message": "请输入动态验证码"},
+                detail={"code": "mfa_required", "message": "请输入动态验证码或恢复码"},
             )
-        from app.core.totp import verify_code
-        from app.schemas.agent import decrypt_api_key
+        verified = False
+        if mfa_code:
+            from app.core.totp import verify_code
+            from app.schemas.agent import decrypt_api_key
 
-        secret = decrypt_api_key(user.mfa_secret or "")
-        if not verify_code(secret, mfa_code):
+            secret = decrypt_api_key(user.mfa_secret or "")
+            if verify_code(secret, mfa_code):
+                await _consume_totp_code(user.id, mfa_code)
+                verified = True
+        if not verified and recovery_code:
+            await recovery_service.recover_login(db, user.id, recovery_code)
+            verified = True
+        if not verified and mfa_code:
+            # TOTP 码错误且未提供有效恢复码：尝试当作恢复码消费，仍失败则拒绝
+            try:
+                await recovery_service.recover_login(db, user.id, mfa_code)
+                verified = True
+            except HTTPException:
+                pass
+        if not verified:
             await _record_login_failure(username, client_id, device_id)
+            await device_risk.record_failure(db, device_id, client_id)
+            await ip_ban.record_failure(client_id)
             raise HTTPException(
                 status_code=401,
                 detail={"code": "mfa_invalid", "message": "动态验证码错误"},
             )
-        await _consume_totp_code(user.id, mfa_code)
 
     await _clear_login_failures(username)
+    await device_risk.record_success(db, device_id, client_id)
+    return await _issue_tokens(db, user)
+
+
+async def recover_login(
+    db: AsyncSession,
+    username: str,
+    password: str,
+    recovery_code: str,
+    client_id: str = "",
+    device_id: str = "",
+) -> dict:
+    """验证器丢失时的备用登录：用户名 + 密码 + 一次性恢复码。
+
+    与普通登录共享全部风控（封禁/限流/分级挑战），恢复码单次消费后作废。
+    """
+    from app.core import ip_ban
+    from app.services import device_risk, recovery_code as recovery_service
+
+    if await ip_ban.is_banned(client_id):
+        raise HTTPException(status_code=403, detail="当前来源已被临时封禁")
+    await _check_login_rate_limit(username)
+    await _check_risk_limits(client_id, device_id)
+
+    result = (
+        await db.execute(select(User).where(User.username == username))
+        if db is not None
+        else None
+    )
+    user = result.scalars().first() if result is not None else None
+    if (
+        not user
+        or not user.password_hash
+        or not await asyncio.to_thread(_verify_password, password, user.password_hash)
+        or user.status == "disabled"
+    ):
+        await _record_login_failure(username, client_id, device_id)
+        await device_risk.record_failure(db, device_id, client_id)
+        await ip_ban.record_failure(client_id)
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    risk = await device_risk.assess(db, client_id=client_id, device_id=device_id)
+    if risk["level"] == "deny":
+        await _record_login_failure(username, client_id, device_id)
+        raise HTTPException(status_code=403, detail="登录环境风险过高，请稍后重试")
+
+    await recovery_service.recover_login(db, user.id, recovery_code)
+    await _clear_login_failures(username)
+    await device_risk.record_success(db, device_id, client_id)
     return await _issue_tokens(db, user)
 
 

@@ -154,6 +154,24 @@ class Settings(BaseSettings):
     login_device_max_failures: int = 10
     login_risk_window_seconds: int = 300
 
+    # ── 设备信誉与分级挑战 ─────────────────────────────────────────────
+    # 风险分达到 deny 阈值直接拒绝；60% 进入强制 MFA/验证码；30% 需验证码。
+    device_risk_deny_score: int = 60
+    # 设备信誉低于该值时风险评分额外加权（见 device_risk.assess）
+    device_risk_low_trust: int = 40
+
+    # ── IP 封禁（入侵检测基础层） ──────────────────────────────────────
+    ip_ban_threshold: int = 50          # 窗口内失败次数达到即封禁
+    ip_ban_window_seconds: int = 3600   # 失败计数窗口
+    ip_ban_seconds: int = 86400         # 封禁持续时长
+
+    # ── 审计日志 ───────────────────────────────────────────────────────
+    audit_retention_days: int = 90      # 保留期，超期由 purge 任务清理
+
+    # ── JWT KMS 密钥源 ────────────────────────────────────────────────
+    # 空 = 沿用 jwt_keys 内建逻辑；file/env 显式指定密钥源
+    jwt_kms_provider: str = ""
+
     # ── 多智能体竞速 ──────────────────────────────────────────────────
     # 同一子任务可并发分发给多个同类型 Agent，校验后按多数投票/得分择优。
     # 默认关闭：开启后 LLM 成本与耗时随候选数线性上升。
