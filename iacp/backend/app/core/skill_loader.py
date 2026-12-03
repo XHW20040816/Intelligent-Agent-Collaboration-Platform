@@ -7,7 +7,7 @@
 
 为什么不做关键词猜测：技能正文里"包含""可以""一个"这类通用词到处都是，
 按词频/共现打分会让无关技能排到前面（实测"写登录页"曾命中 banner-design）。
-让用户显式点名，行为可预期、可解释，答辩时也说得清"这条技能为什么被注入"。
+让用户显式点名，行为可预期、可解释，排查时也能说清"这条技能为什么被注入"。
 
 预算仍然必须遵守：技能库是人工沉淀的长文档（单个 skill 上万字符），全量拼接
 会让每次子任务调用背上十几万字符。因此单条技能截断到 SKILL_CONTENT_MAX_CHARS，
@@ -64,7 +64,6 @@ DEFAULT_AGENT_TYPES: dict[str, list[str]] = {
     "ckm:brand": ["code_agent"],
     "ckm:banner-design": ["code_agent"],
     # 文档与内容
-    "chinese-thesis-workbench": ["doc_agent"],
     "ckm:slides": ["doc_agent"],
     "pptxgenjs": ["doc_agent"],
     "writing-skills": ["doc_agent"],
@@ -78,7 +77,6 @@ CORE_SKILLS: dict[str, list[str]] = {
     "code_agent": ["karpathy-guidelines"],
     "test_agent": ["test-driven-development", "verification-before-completion"],
     "review_agent": ["requesting-code-review"],
-    "doc_agent": ["chinese-thesis-workbench"],
 }
 
 

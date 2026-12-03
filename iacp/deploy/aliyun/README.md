@@ -1,6 +1,6 @@
 # 阿里云生产部署（ECS + RDS + Tair + OSS + NAS）
 
-论文 2.13 / 1.3 里写的「阿里云 ECS + RDS for PostgreSQL + Tair for Redis + OSS + NAS」在这里落成可执行的东西：**基础设施即代码（Terraform）+ 生产编排（compose）+ 预检脚本 + 存储适配代码**。没有阿里云账号凭据时不会创建任何资源，也不会产生费用。
+本目录将阿里云 ECS + RDS for PostgreSQL + Tair for Redis + OSS + NAS 落地为可执行配置：**基础设施即代码（Terraform）+ 生产编排（compose）+ 预检脚本 + 存储适配代码**。没有阿里云账号凭据时不会创建任何资源，也不会产生费用。
 
 ## 一、拓扑
 
@@ -61,7 +61,7 @@ docker compose -f docker-compose.prod.yml --env-file .env.production up -d --bui
 curl -fsS http://127.0.0.1/health   # 期望 status=ok
 ```
 
-> `terraform apply` 会真的计费。规格默认按「毕设演示」档给：ECS `ecs.c7.xlarge`（4C8G）按量、RDS PG 16（`pg.n2.2c.2m`，2C4G，`HighAvailability`）、Tair 标准版（示例 `redis.m-g6.2xlarge`，实际可售规格需按控制台/`DescribeInstanceClasses` 校对）、OSS 按量、NAS 100G 性能型（`storage_type = Performance`）。**首次执行前务必 `terraform plan` 核对规格与价格**，不同地域/计费方式差异很大。
+> `terraform apply` 会真的计费。规格默认按「演示验证」档给：ECS `ecs.c7.xlarge`（4C8G）按量、RDS PG 16（`pg.n2.2c.2m`，2C4G，`HighAvailability`）、Tair 标准版（示例 `redis.m-g6.2xlarge`，实际可售规格需按控制台/`DescribeInstanceClasses` 校对）、OSS 按量、NAS 100G 性能型（`storage_type = Performance`）。**首次执行前务必 `terraform plan` 核对规格与价格**，不同地域/计费方式差异很大。
 
 ## 四、没有账号凭据时怎么证明它是真的
 
@@ -72,11 +72,11 @@ curl -fsS http://127.0.0.1/health   # 期望 status=ok
 3. `pytest tests/test_storage_backend.py` —— 本地/OSS 两种后端的行为（含预签名、越界拒绝、只读降级）；
 4. 把 `PROJECTS_ROOT` 指到一个临时目录、`STORAGE_BACKEND=local`，跑一次 `/health`，`storage` 字段应显示 `writable: true` 与真实根路径。
 
-## 五、与论文的对应关系（写论文时按这个口径）
+## 五、实现与验证边界
 
-- 2.13「云部署方案」：ECS/RDS/Tair/OSS/NAS 五类资源对应 `terraform/`；「对象存储」对应 `app/services/storage.py`；「文件存储」对应 `PROJECTS_ROOT` 指向 NAS。
-- 6.x 部署验证：`preflight.py --online` 的输出 + `terraform output` 可作「资源已创建且连通」的证据；`/health` 的 `storage` 字段可作「存储后端就绪」的证据。
-- **不要写「已上线运行」**，除非真的执行过 `terraform apply` 并有 `outputs.json`、公网域名与截图。没执行时应写「已提供 IaC 与生产编排，可在账号下一键创建」。
+- ECS/RDS/Tair/OSS/NAS 五类资源对应 `terraform/`；对象存储对应 `app/services/storage.py`；文件存储由 `PROJECTS_ROOT` 指向 NAS。
+- `preflight.py --online` 的输出和 `terraform output` 可验证资源连通性；`/health` 的 `storage` 字段可验证存储后端就绪状态。
+- 只有实际执行过 `terraform apply` 并具备 `outputs.json`、公网域名与验证截图，才应将状态标记为「已上线运行」；未执行时应标记为「已提供 IaC 与生产编排，可在账号下创建」。
 
 ## 六、常见问题
 

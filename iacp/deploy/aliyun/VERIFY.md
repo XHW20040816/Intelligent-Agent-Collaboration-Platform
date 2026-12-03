@@ -6,7 +6,7 @@
 ## 1. 编排文件可解析
 
 ```powershell
-cd D:\idea项目\毕设(最终版）\iacp
+cd C:\path\to\iacp
 docker compose -f deploy/aliyun/docker-compose.prod.yml --env-file deploy/aliyun/.env.production.example config -q
 # 退出码 0（无输出即通过）
 ```
