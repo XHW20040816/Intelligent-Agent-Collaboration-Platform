@@ -7,7 +7,7 @@
 
 | 层级 | 框架 | 规模 | 运行入口 |
 | --- | --- | --- | --- |
-| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 66 个测试模块，**506 passed / 1 skipped** | `iacp/backend` 下 `python -m pytest tests` |
+| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 66 个测试模块，**509 passed / 1 skipped** | `iacp/backend` 下 `python -m pytest tests` |
 | 前端组件测试 | Vitest + Testing Library | 9 个测试文件 | `iacp/frontend` 下 `npm test` |
 | 前端静态检查 | ESLint / Prettier / lint-staged | 全量源码 | `npm run lint` |
 | 端到端测试（E2E） | Playwright | 8 个 spec，**26 条用例** | `iacp/frontend` 下 `npm run e2e` |
@@ -46,7 +46,7 @@
 | `test_device_risk.py` / `test_recovery_codes.py` | 设备信誉与分级挑战；TOTP 恢复码生成/单次消费/再生成作废 |
 | `test_race_conflict.py` | 竞速文件冲突不静默覆盖、逐条留痕、冲突裁决接口 |
 | `test_intent_parser.py` | 意图解析（自然语言 → 结构化意图） |
-| `test_llm_client.py` / `test_rag.py` / `test_kms.py` | LLM 客户端、RAG 检索、KMS 密钥源抽象（文件/环境变量后端） |
+| `test_llm_client.py` / `test_rag.py` / `test_kms.py` | LLM 客户端、RAG 检索、KMS 密钥源抽象（file/env 后端）及其接入 jwt_keys 主链路（含只读后端轮换跳过） |
 | `test_validator.py` | 执行结果验证器 |
 | `test_self_healing.py` | 自愈模块：断路器、降级策略、自适应参数 |
 | `test_autoscaler.py` / `test_scheduler_version.py` | 扩缩容看门狗、调度器版本协商与暂停过滤 |

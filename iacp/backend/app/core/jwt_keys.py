@@ -4,9 +4,10 @@
 - 签发只用 active key，并把 ``kid`` 写进 JWT header；
 - 校验遍历整个密钥环（含已停用但仍在过渡期的旧密钥），
   因此轮换后旧 token 在过期前仍然有效；
-- 密钥环优先读 ``JWT_KEY_RING``（JSON 数组），否则读
-  ``JWT_KEYS_FILE``（默认 backend/.jwt_keys.json），都没有时退回单密钥
-  ``JWT_SECRET_KEY``（保持原有部署零改动）；
+- 密钥源可接 KMS（``JWT_KMS_PROVIDER=file|env``，见 app/core/kms.py），
+  未配置时按原优先级读取：``JWT_KEY_RING``（JSON 数组）→
+  ``JWT_KEYS_FILE``（默认 backend/.jwt_keys.json）→
+  退回单密钥 ``JWT_SECRET_KEY``（保持原有部署零改动）；
 - 轮换脚本 ``scripts/rotate_jwt_key.py`` 只改文件，不重启进程即可读到新环。
 
 密钥环格式::
@@ -25,10 +26,20 @@ import jwt
 from loguru import logger
 
 from app.config import settings
+from app.core.kms import build_provider
 
 DEFAULT_KID = "legacy"
 _cache: dict | None = None
 _cache_token: tuple | None = None
+
+
+def _kms_provider():
+    """返回当前 KMS 提供商；未启用或构建失败时返回 None（走内置逻辑）。"""
+    try:
+        return build_provider()
+    except Exception as exc:  # pragma: no cover - 配置异常时的兜底
+        logger.warning(f"[JWT] KMS provider 构建失败，回退内置密钥逻辑: {exc}")
+        return None
 
 
 def _keys_file() -> str:
@@ -38,6 +49,16 @@ def _keys_file() -> str:
 
 
 def _load_raw_ring() -> list[dict]:
+    provider = _kms_provider()
+    if provider is not None:
+        try:
+            entries = provider.load_ring()
+        except NotImplementedError:
+            return []
+        except Exception as exc:
+            logger.warning(f"[JWT] KMS {provider.name} 读取失败，回退单密钥: {exc}")
+            return []
+        return [k for k in entries if isinstance(k, dict)]
     raw = (settings.jwt_key_ring or "").strip()
     if raw:
         try:
@@ -93,14 +114,28 @@ def _normalize(entries: list[dict]) -> list[dict]:
 
 
 def key_ring() -> list[dict]:
-    """返回当前密钥环；文件变化（mtime/size）时自动重载。"""
+    """返回当前密钥环；KMS 配置或文件变化（mtime/size）时自动重载。"""
     global _cache, _cache_token
     path = _keys_file()
     try:
         stat = os.stat(path)
-        token = (path, stat.st_mtime_ns, stat.st_size, settings.jwt_key_ring, settings.jwt_secret_key)
+        token = (
+            path,
+            stat.st_mtime_ns,
+            stat.st_size,
+            settings.jwt_key_ring,
+            settings.jwt_secret_key,
+            settings.jwt_kms_provider,
+        )
     except OSError:
-        token = (path, None, None, settings.jwt_key_ring, settings.jwt_secret_key)
+        token = (
+            path,
+            None,
+            None,
+            settings.jwt_key_ring,
+            settings.jwt_secret_key,
+            settings.jwt_kms_provider,
+        )
     if _cache is not None and _cache_token == token:
         return _cache
     _cache = _normalize(_load_raw_ring())
@@ -164,6 +199,16 @@ def decode(token: str, verify_exp: bool = True) -> dict:
 
 
 def write_key_ring(entries: list[dict]) -> str:
+    """持久化密钥环；配置了 KMS 时走 provider，否则写本地文件。
+
+    返回存储位置描述（文件路径或 ``kms:<name>``）。只读后端（env）抛
+    NotImplementedError，由调用方决定如何呈现。
+    """
+    provider = _kms_provider()
+    if provider is not None:
+        provider.store_ring(entries)
+        reset_cache()
+        return getattr(provider, "path", "") or f"kms:{provider.name}"
     path = _keys_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -233,12 +278,15 @@ def _release_rotate_lock(path: str) -> None:
 def rotate_if_due(max_age_days: int | None = None, keep_days: int | None = None) -> dict | None:
     """文件密钥环的自动轮换：active key 到期后生成新 key 并把旧 key 降级。
 
-    仅对文件后端生效；``JWT_KEY_RING`` 是环境变量，进程内无法持久化新 key，
-    因此显式跳过并由调用方记录日志。轮换前先拿跨进程文件锁，多 worker
-    同时到点时只有一个进程写入，其余直接返回 None。
+    仅对可持久化后端生效；``JWT_KEY_RING`` 环境变量或 env KMS 后端无法在
+    进程内持久化新 key，因此显式跳过并由调用方记录日志。轮换前先拿跨进程
+    文件锁，多 worker 同时到点时只有一个进程写入，其余直接返回 None。
     """
     from app.config import settings
 
+    provider = _kms_provider()
+    if provider is not None and provider.name == "env":
+        return None
     if (settings.jwt_key_ring or "").strip():
         return None
     max_age = settings.jwt_key_rotate_days if max_age_days is None else max_age_days
