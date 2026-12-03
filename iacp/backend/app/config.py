@@ -15,6 +15,11 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_format: str = "openai_chat"
 
+    # ── 日志 ────────────────────────────────────────────────────────
+    # 控制台日志级别：开发期可设 DEBUG 观察全量输出；生产部署默认 INFO，
+    # 避免 DEBUG 级别刷屏拖慢 stdout。文件日志始终 INFO（见下方 logger.add）。
+    console_log_level: str = "INFO"
+
     # ── 安全 ────────────────────────────────────────────────────────
     encryption_key: str = ""
 
@@ -287,7 +292,7 @@ logger.remove()
 logger.add(
     sys.stderr,
     format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan> - <level>{message}</level>",
-    level="DEBUG",
+    level=settings.console_log_level.upper(),
     colorize=True,
 )
 logger.add(

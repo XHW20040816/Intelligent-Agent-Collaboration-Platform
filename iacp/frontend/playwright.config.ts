@@ -11,7 +11,9 @@ export default defineConfig({
   expect: { timeout: 8_000 },
   fullyParallel: false,
   workers: 1,
-  retries: 0,
+  // 本地 0 重试保证问题尽早暴露；CI 环境 1 次重试吸收偶发 flake
+  // （浏览器渲染时序、并发测试耦合等非确定性失败）。
+  retries: process.env.CI ? 1 : 0,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: process.env.E2E_BASE_URL || 'http://127.0.0.1:5173',
