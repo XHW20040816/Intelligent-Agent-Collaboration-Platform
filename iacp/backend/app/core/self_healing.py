@@ -390,9 +390,7 @@ async def self_healing_execute(
         RuntimeError: 所有策略均失败
     """
     from app.services.agent_service import (
-        get_agent,
         list_online_agents,
-        set_agent_error,
     )
 
     cb = get_circuit_breaker()

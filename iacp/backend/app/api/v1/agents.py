@@ -3,14 +3,13 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, select, update
 from datetime import datetime, timezone
-import asyncio
 import secrets
 from loguru import logger
 from app.api.deps import get_db
 from app.models.agent import Agent
 from app.schemas.agent import (
     AgentCreate, AgentUpdate, AgentStatus,
-    ApiFormat, hash_api_key, encrypt_api_key, decrypt_api_key,
+    encrypt_api_key, decrypt_api_key,
     mask_encrypted_key, mask_api_key,
 )
 from app.core.time_utils import iso_utc

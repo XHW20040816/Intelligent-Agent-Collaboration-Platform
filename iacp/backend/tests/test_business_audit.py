@@ -9,7 +9,6 @@ from app.core import jwt_keys, redis_client
 from app.main import app
 from app.models.audit_log import AuditLog
 from app.models.project import Project
-from app.models.user import User
 
 BASE = "http://testserver"
 
@@ -27,11 +26,9 @@ async def _dispose_engine_between_loops():
 
 
 @pytest_asyncio.fixture
-async def admin_ctx():
+async def admin_ctx(seed_users):
+    admin, _normal = seed_users
     async with async_session() as db:
-        admin = (
-            await db.execute(select(User).where(User.role == "admin").limit(1))
-        ).scalars().first()
         project = (
             await db.execute(
                 select(Project).where(Project.name == "audit-tmp-project").limit(1)
@@ -156,16 +153,10 @@ async def test_ontology_concept_create_audited(admin_ctx):
 
 
 @pytest.mark.asyncio
-async def test_knowledge_clear_admin_only(admin_ctx):
+async def test_knowledge_clear_admin_only(seed_users):
     """普通用户清空全库证据层必须 403，管理员放行且留痕。"""
-    admin, _project, _headers = admin_ctx
-    async with async_session() as db:
-        normal = (
-            await db.execute(
-                select(User).where(User.role != "admin", User.status == "active").limit(1)
-            )
-        ).scalars().first()
-    assert normal is not None
+    admin, normal = seed_users
+    assert admin is not None and normal is not None
     normal_headers = {
         "Authorization": "Bearer "
         + jwt_keys.encode({"sub": normal.id, "type": "access", "role": normal.role})

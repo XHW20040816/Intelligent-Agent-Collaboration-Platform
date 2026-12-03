@@ -3,9 +3,6 @@ import pytest
 from app.core.validator import (
     validate_execution_result,
     validate_execution_result_simple,
-    EXPECTED_SCHEMAS,
-    CODE_KEYWORDS,
-    TEST_KEYWORDS,
 )
 
 

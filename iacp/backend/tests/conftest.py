@@ -5,7 +5,10 @@
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
+import pytest_asyncio
 
 from app.config import settings
 
@@ -30,3 +33,56 @@ def _reset_submit_quota():
         # Redis 不可用时业务侧已有内存兜底，测试不因清理失败中断。
         pass
     yield
+
+
+async def _ensure_seed_users() -> tuple[object, object]:
+    """保证库里有 admin 与 demo_user 两个演示账号，返回 (admin, normal)。
+
+    CI 的数据库是空库（alembic + seed_skills，不含用户），本地开发库则通常
+    已有账号。依赖用户的测试统一走这里，保证两边行为一致。
+    """
+    from sqlalchemy import select
+
+    from app.api.deps import async_session
+    from app.models.user import User
+    from app.services.auth_service import _hash_password
+    async with async_session() as db:
+        admin = (
+            await db.execute(select(User).where(User.role == "admin").limit(1))
+        ).scalars().first()
+        normal = (
+            await db.execute(
+                select(User)
+                .where(User.role != "admin", User.status == "active")
+                .limit(1)
+            )
+        ).scalars().first()
+        if admin is None:
+            admin = User(
+                username="admin",
+                password_hash=await asyncio.to_thread(_hash_password, "Admin@12345"),
+                nickname="系统管理员",
+                role="admin",
+                status="active",
+            )
+            db.add(admin)
+        if normal is None:
+            normal = User(
+                username="demo_user",
+                password_hash=await asyncio.to_thread(_hash_password, "Demo@12345"),
+                nickname="演示用户",
+                role="user",
+                status="active",
+            )
+            db.add(normal)
+        if admin in db.new or normal in db.new:
+            await db.commit()
+            await db.refresh(admin)
+            await db.refresh(normal)
+        return admin, normal
+
+
+@pytest_asyncio.fixture
+async def seed_users():
+    """异步夹具：确保 admin/demo_user 存在并返回 (admin, normal)。"""
+    return await _ensure_seed_users()

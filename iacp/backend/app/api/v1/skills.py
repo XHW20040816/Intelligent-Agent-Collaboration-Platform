@@ -71,7 +71,9 @@ async def list_skill_triggers(db: AsyncSession = Depends(get_db)):
 
     # 补上简介（load_enabled_skills 不查 description，避免多一次映射）
     rows = await db.execute(
-        select(SkillConfig.name, SkillConfig.description).where(SkillConfig.enabled == True)
+        select(SkillConfig.name, SkillConfig.description).where(
+            SkillConfig.enabled.is_(True)
+        )
     )
     desc_by_name = {name: (desc or "") for name, desc in rows.all()}
     for item in described:

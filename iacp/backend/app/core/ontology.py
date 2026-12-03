@@ -10,7 +10,6 @@ import json
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from loguru import logger
 
 from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
 from app.models.ontology import OntologyConcept

@@ -15,7 +15,6 @@ import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import pytest
 
 
 # ─── 1. 连接池 ────────────────────────────────────────────────────────

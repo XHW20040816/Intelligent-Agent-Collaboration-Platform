@@ -3,7 +3,7 @@
 权限要求：config:manage（系统配置管理）。
 写操作会通过 Redis pubsub 通知各 worker 失效规则缓存。
 """
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_permission

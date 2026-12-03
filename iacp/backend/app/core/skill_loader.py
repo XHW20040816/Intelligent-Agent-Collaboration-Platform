@@ -206,7 +206,9 @@ async def load_enabled_skills(
     - 未配置 agent_types 的技能视为通用技能，始终返回
     """
     result = await db.execute(
-        select(SkillConfig).where(SkillConfig.enabled == True).order_by(SkillConfig.name)
+        select(SkillConfig)
+        .where(SkillConfig.enabled.is_(True))
+        .order_by(SkillConfig.name)
     )
     skills = result.scalars().all()
 

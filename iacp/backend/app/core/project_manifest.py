@@ -12,7 +12,6 @@ import posixpath
 import re
 
 from app.core.code_index import (
-    is_dependency_file,
     module_to_candidates,
     normalize_rel_path,
     parse_imports,

@@ -1,7 +1,6 @@
 import hashlib
 import secrets
 import base64
-import os
 from pydantic import BaseModel, Field, field_validator, field_serializer
 from enum import Enum
 from datetime import datetime
@@ -48,8 +47,8 @@ def _get_cipher():
         return Fernet(key.encode())
     except Exception:
         raise RuntimeError(
-            f"ENCRYPTION_KEY 格式无效，请使用有效的 Fernet 密钥。"
-            f"\n生成方式: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            "ENCRYPTION_KEY 格式无效，请使用有效的 Fernet 密钥。"
+            "\n生成方式: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
         )
 
 

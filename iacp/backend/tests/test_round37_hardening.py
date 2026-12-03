@@ -41,12 +41,9 @@ async def _token_for(user: User) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_project_upload_route_is_real_multipart():
+async def test_project_upload_route_is_real_multipart(seed_users):
     """回归：装饰器必须挂在 upload_project 上，multipart 能创建项目。"""
-    async with async_session() as db:
-        admin = (
-            await db.execute(select(User).where(User.role == "admin").limit(1))
-        ).scalars().first()
+    admin, _normal = seed_users
     assert admin is not None
 
     transport = httpx.ASGITransport(app=app)

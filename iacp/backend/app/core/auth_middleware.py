@@ -79,7 +79,6 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             token = auth_header[7:].strip()
 
             # 2a. JWT 解析（多密钥环，支持轮换过渡）
-            from app.config import settings
             from app.core import jwt_keys
             try:
                 payload = jwt_keys.decode(token)

@@ -1,5 +1,5 @@
 """调度器版本协商与扩缩容暂停过滤。"""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from app.core.agent_scheduler import (
     rank_candidates,

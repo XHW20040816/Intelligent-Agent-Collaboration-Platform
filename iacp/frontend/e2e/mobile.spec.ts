@@ -1,6 +1,31 @@
 import { test, expect } from '@playwright/test';
 import { loginAsAdmin } from './helpers';
 
+// 最小合法 zip（app/main.py + README.md）：空库（CI fresh DB）下项目表格
+// 不存在，先经 API 种几个项目，保证表格渲染与横向滚动断言有据可依。
+const TINY_ZIP = Buffer.from(
+  'UEsDBBQAAAAAAEiug10GHuE8CQAAAAkAAAALAAAAYXBwL21haW4ucHlwcmludCgxKQpQSwMEFAAAAAAASK6DXUODd8cOAAAADgAAAAkAAABSRUFETUUubWQjIG1vYmlsZSBzZWVkClBLAQIUABQAAAAAAEiug10GHuE8CQAAAAkAAAALAAAAAAAAAAAAAACAAQAAAABhcHAvbWFpbi5weVBLAQIUABQAAAAAAEiug11Dg3fHDgAAAA4AAAAJAAAAAAAAAAAAAACAATIAAABSRUFETUUubWRQSwUGAAAAAAIAAgBwAAAAZwAAAAAA',
+  'base64',
+);
+
+async function seedProjects(page: import('@playwright/test').Page, count = 3) {
+  const token = await page.evaluate(() => localStorage.getItem('iacp_access_token'));
+  const stamp = Date.now();
+  for (let i = 0; i < count; i++) {
+    const resp = await page.request.post('/api/v1/projects/upload', {
+      headers: { Authorization: `Bearer ${token}` },
+      multipart: {
+        file: {
+          name: `mobile-seed-${stamp}-${i}.zip`,
+          mimeType: 'application/zip',
+          buffer: TINY_ZIP,
+        },
+      },
+    });
+    expect(resp.status(), await resp.text()).toBe(201);
+  }
+}
+
 test.describe('移动端适配（390×844 手机视口）', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -48,14 +73,18 @@ test.describe('移动端适配（390×844 手机视口）', () => {
 
   test('项目页侧栏收起、表格横向滚动且页面不溢出', async ({ page }) => {
     await loginAsAdmin(page);
+    await seedProjects(page);
     await page.goto('/projects');
     await expect(page.getByRole('table').first()).toBeVisible();
 
     // 窄屏下侧栏自动收起（breakpoint=lg，collapsedWidth=0）
     const sider = page.locator('.app-sider');
     await expect(sider).toHaveClass(/ant-layout-sider-collapsed/);
-    const siderWidth = await sider.evaluate((el) => el.getBoundingClientRect().width);
-    expect(siderWidth).toBeLessThanOrEqual(4);
+    // antd Sider 收起带 0.2s 宽度过渡动画：class 先于动画加上，
+    // 必须轮询等待宽度真正落到 0，否则会读到过渡中的瞬时值。
+    await expect
+      .poll(() => sider.evaluate((el) => el.getBoundingClientRect().width), { timeout: 5_000 })
+      .toBeLessThanOrEqual(4);
 
     // 表格在容器内横向滚动，而不是撑破页面
     const tableScroll = await page
