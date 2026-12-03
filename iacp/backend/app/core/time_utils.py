@@ -29,3 +29,17 @@ def iso_utc(value: Optional[datetime]) -> Optional[str]:
     else:
         value = value.astimezone(timezone.utc)
     return value.isoformat()
+
+
+def canonical_ts(value: Optional[datetime]) -> str:
+    """哈希链规范化的时间戳（内部用途，不做对外输出）。
+
+    与历史链哈希逐字节兼容：库内 naive UTC 直接 isoformat()，aware 值先
+    折算为 UTC 再去掉偏移。改用 iso_utc() 会改变摘要内容，导致既有链上
+    的历史记录校验失败，因此这里必须保持 naive 口径。
+    """
+    if value is None:
+        return ""
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value.isoformat()

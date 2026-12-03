@@ -52,7 +52,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 45 个测试文件、401 项用例）；Vitest + Testing Library（前端 7 个测试文件、21 项用例）；Playwright 端到端 24 条（功能/国际化/axe/键盘） |
+| 测试 | pytest + pytest-asyncio（后端 61 个测试文件、460 项用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 8 个测试文件、25 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -97,7 +97,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（45 个 test_*.py、401 项用例）
+│   │   ├── tests/                   # 单元测试（61 个 test_*.py、460 项用例）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -113,7 +113,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── review_agent/main.py     # 代码审查 (8003)
 │   │   ├── doc_agent/main.py        # 文档生成 (8004)
 │   │   └── plan_agent/main.py       # 任务规划 (8005)
-│   ├── frontend/                    # React + Vite 主前端（ARGO 主题；含登录/注册、用户管理、i18n、离线草稿、任务通知；Vitest 见 src/**/__tests__）
+│   ├── frontend/                    # React + Vite 主前端（ARGO 主题；含登录/注册、用户管理、i18n、离线草稿、任务通知、大文件分片上传（断点续传）、移动端适配；Vitest 见 src/**/__tests__）
 │   │   └── public/art/source/       # 页面配图原图；构建后通过 /art/source/ 访问
 │   ├── ide-frontend/                # 项目 IDE 前端（Monaco 编辑器）
 │   ├── agents.json                  # 智能体注册清单
@@ -136,6 +136,7 @@ Intelligent-Agent-Collaboration-Platform/
 - Python 3.11+（CI 使用 3.11，Docker 镜像使用 3.12）
 - Node.js 22 LTS（推荐，与 CI 一致；Vite 最低要求为 20.19+ 或 22.12+）
 - Redis（自愈、心跳、任务状态依赖）
+  - 兼容性提示：redis-py 8.x 同步客户端默认 RESP3（HELLO 指令），Redis 5 及更早版本不支持，项目内所有同步客户端已固定 `protocol=2`；本地演示可直接使用便携版 `redis-server.exe`（无需 Docker/WSL）。
 - PostgreSQL（生产及 Compose 默认）或 SQLite（开发，`iacp.db`）
 - 可用的 LLM API Key（OpenAI 兼容或 Anthropic）
 - 可选：Docker Desktop / Docker Engine（启动依赖、全栈编排及生成代码的容器隔离验证）
@@ -193,7 +194,7 @@ BOOTSTRAP_ADMIN_TOKEN=
 ```
 
 > 生产与复现环境建议使用锁定依赖安装：`pip install -r requirements.lock.txt`。
-> 数据库结构只由 Alembic 管理，首次部署或换库后必须执行 `alembic upgrade head`（当前 head：`b2c3d4e5f6a8`）；应用启动时会检查关键表、列及迁移版本，不会自动建表。
+> 数据库结构只由 Alembic 管理，首次部署或换库后必须执行 `alembic upgrade head`（当前 head：`f2a3b4c5d6e0`）；应用启动时会检查关键表、列及迁移版本，不会自动建表。
 
 生成 Fernet 密钥：
 
@@ -300,6 +301,7 @@ python launch_agents.py
 | `intents` | 自然语言意图解析 |
 | `tasks` | 任务（DAG）创建、查询、取消 |
 | `executions` | 执行编排与结果获取 |
+| `uploads` | 大文件分片上传（init / chunk / status / complete / abort，sha256 与病毒校验，zip 自动解压建项目，断点续传） |
 | `skills` | 技能加载与管理 |
 | `projects` | 项目维度管理（含文件树、文本预览、二进制文件下载） |
 | `knowledge` | 三层知识库（RAG 检索 / LLMWiki 整理 / Ontology 本体） |
@@ -318,7 +320,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-测试规模：**45 个测试文件、401 项用例**。覆盖自愈、结果校验、存储后端、邮件通知、安全与权限、审计与角色变更、负载调度、并行竞速、上传路由、密码生命周期、TOTP 防重放、JWT 轮换及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。
+测试规模：**61 个测试文件、460 项用例**。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -332,11 +334,12 @@ npm run test:coverage   # 生成 coverage/
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
 - `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 桩（antd 响应式组件在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 测试规模：**7 个测试文件、21 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
+- 测试规模：**8 个测试文件、25 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
   - `src/pages/__tests__/Login.test.tsx`（6 项）：登录页默认态、切注册后出现昵称与引导令牌、必填与长度校验、中英文切换与 `iacp_lang` 持久化。
   - `src/pages/__tests__/Users.test.tsx`（4 项）：用户列表渲染、管理员行禁用按钮为 disabled、禁用普通用户时二次确认后调用状态接口、关键词过滤。
   - `src/__tests__/useDraft.test.ts`（4 项）：输入 500ms 后落盘、重新挂载检测草稿且不覆盖输入、restore/discard、超 7 天过期清理。
   - `src/__tests__/tokenStore.test.ts`（4 项）：三键落盘、refresh 为空不覆盖、clear 清空、`iacp_user` 非法 JSON 容错。
+  - `src/__tests__/uploader.test.ts`（4 项）：分片上传通道的 init/分片/complete 契约、单片 sha256 头、断点续传跳过已收分片、会话失效后重新 init。
   - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）：首页统计、任务状态与子任务、三层知识视图的基础渲染。
 - 覆盖边界：当前以登录/注册、用户管理、离线草稿、登录态存储和核心页面基础渲染为主，复杂 DAG 交互与完整执行链路主要由 E2E 覆盖。
 
@@ -363,21 +366,25 @@ cd iacp/frontend && npm run e2e
 
 - 配置在 `playwright.config.ts`：默认复用本机 Chrome（CI 用 `E2E_CHANNEL=chromium` 的 Playwright 浏览器），
   `webServer` 自动拉起 5173，`retries: 0`、`workers: 1`，失败保留 trace 与截图。
-- 用例 **24 条、7 个文件**（`e2e/`），四组：
+- 用例 **26 条、8 个文件**（`e2e/`），五组：
   - 功能 9 条：登录页空表单校验、中英文切换、管理员真实登录；用户列表与角色/状态标签、关键词过滤、
     管理员行禁用按钮置灰、禁用二次确认与取消；意图输入草稿刷新后恢复；意图提交 → 任务创建 → 执行启动 → 完成态展示。
   - 国际化 2 条（`i18n.spec.ts`）：登录页切换英文后残留中文为 0；15 个路由逐页英文模式残留中文为 0。
   - 无障碍 9 条（`a11y.spec.ts`）：8 个业务页 + 登录页，按 WCAG 2.1 A/AA 用 `@axe-core/playwright` 审计。
+    全局 message 通知经 `AriaLiveMirror` 组件镜像到 `aria-live="assertive"` 区域供读屏播报。
   - 键盘 4 条（`keyboard.spec.ts`）：skip-link 跳转、菜单方向键、弹窗 Esc 关闭与焦点归还、纯键盘登录。
+  - 移动端 2 条（`mobile.spec.ts`）：390×844 视口下登录页与项目页无横向溢出、侧栏自动收起、表格横向滚动。
 - 登录与基础页面用例走真实 `/auth/login` 和 JWT 落盘；`fullchain.spec.ts` 仅对意图、任务、执行接口使用确定性桩数据，不依赖外部 LLM 与邮件通道。通过情况以当次 Playwright 输出为准。
 - Ant Design 双字按钮会渲染成“登 录 / 恢 复 / 取 消”，用例统一用正则匹配，避免空格差异导致选择器失效。
 
 ### 全站国际化（i18n）
 
-- 界面文案词典在 `src/locales/uiText.ts`（约 170 条），`src/i18nRuntime.ts` 按渲染后的文本节点与
-  `placeholder/title/aria-label/alt` 查表替换；缺失词条保留原文，`MutationObserver` 跟随异步渲染。
+- 界面文案词典在 `src/locales/uiText.ts`（约 420 条），`src/i18nRuntime.ts` 按渲染后的文本节点与
+  `placeholder/title/aria-label/alt` 查表替换，带数字的动态句式（计数、心跳、依赖列表等）由少量正则模式覆盖；
+  缺失词条保留原文，`MutationObserver` 跟随异步渲染。
 - `main.tsx` 把 antd `ConfigProvider` 的 `locale` 与当前语言联动（zhCN / enUS）。
-- 示例提示词、接口文档正文、导出数据与用户昵称属业务内容，以 `data-i18n-ignore` 显式排除，不做翻译。
+- 示例页（Examples）的示例提示词、示例标题/描述/使用技巧与解析结果展示已整体纳入翻译层（243 个词条）；
+  接口文档正文（Swagger 渲染内容）、导出数据与用户昵称属业务内容，仍以 `data-i18n-ignore` 显式排除。
 - 当前口径：15 个页面英文模式可见文本节点残留中文为 0（数据区除外）。
 
 ### 任务终态邮件通知（SMTP）
@@ -386,20 +393,24 @@ cd iacp/frontend && npm run e2e
   `notify_task_terminal()`，在同一会话取负责人邮箱，`asyncio.create_task` + `asyncio.to_thread(smtplib)` 后台发送。
 - 默认关闭，需同时设置 `NOTIFY_EMAIL_ENABLED`、`SMTP_ENABLED`、`SMTP_HOST`、`SMTP_FROM`；支持 465 隐式 SSL 与 587 STARTTLS。
 - 用户可在页头昵称的“通知邮箱”弹窗设置地址：`PUT /api/v1/users/me/notification-email`，传空串关闭；注册表单也可选填邮箱。
-- 失败（DNS / 超时 / 认证 / 收件人拒绝）只记 warning，不阻断编排；`tests/test_email_notify.py` 11 项用桩 SMTP 验证。
+- 可靠性：指数退避重试（次数与间隔可配），`SMTPRecipientsRefused` 视为退信不重试；每收件人小时级限流（Redis 计数，存储不可用时 fail-open）；每次投递在 `email_delivery_log` 留痕（状态、重试次数、related_task_id），失败不阻断编排。
+- `tests/test_email_retry.py` 5 项、`tests/test_email_notify.py` 11 项用桩 SMTP 验证。
 
 ### 安全与权限（第 36 轮）
 
 - **登录风控**：按 `username` 连续失败 3 次后要求一次性图形验证码（`GET /api/v1/auth/captcha` 返回 Pillow 生成的 4 位 PNG，答案仅存 Redis 300 秒，单 worker 内存兜底）；按 `username`（5 次 / 300 秒）、来源 IP（20 次 / 300 秒）与 `X-Device-Id` 设备指纹（10 次 / 300 秒）分别锁定，超限返回 429。
-- **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；动态码经 Redis `SET NX EX 120` 单次消费，重复提交返回 401，存储不可用则 fail-closed 返回 503。页头“安全设置”提供绑定、关闭与登录密码修改界面。
-- **JWT 密钥环与自动轮换**：用 `JWT_KEY_RING`（JSON）或 `backend/.jwt_keys.json` 维护带 `kid` 与 `created_at` 的多把密钥；文件密钥环由每日任务在超过轮换周期时自动生成新钥并保留旧钥校验，环境变量环仍需人工替换；`python scripts/rotate_jwt_key.py` 可手工切换。
+- **设备信誉与分级挑战**：按设备指纹维护信任分（Redis），新设备 / 低信誉设备登录时触发分级挑战（验证码升级 / 临时锁定），`/auth/trusted-devices` 可查看与移除已信任设备。
+- **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；动态码经 Redis `SET NX EX 120` 单次消费，重复提交返回 401，存储不可用则 fail-closed 返回 503；支持一次性恢复码（遗失验证器时可自救），页头“安全设置”提供绑定、关闭、恢复码管理与登录密码修改界面。
+- **JWT 密钥环与自动轮换**：用 `JWT_KEY_RING`（JSON）或 `backend/.jwt_keys.json` 维护带 `kid` 与 `created_at` 的多把密钥；文件密钥环由每日任务在超过轮换周期时自动生成新钥并保留旧钥校验，环境变量环仍需人工替换；密钥来源抽象为可插拔 KMS 接口（文件 / 环境变量两种内置实现）；`python scripts/rotate_jwt_key.py` 可手工切换。
 - **认证边界**：业务接口只接受 Bearer JWT，旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
-- **结构化审计**：`audit_logs` 表记录操作人、动作、目标、详情、结果状态、IP 与 request_id；用户状态/角色、Agent 配置与运行模式变更额外保存字段级 before/after（敏感字段脱敏），`GET /api/v1/audit-logs` 需 `audit:read` 权限。
+- **结构化审计**：`audit_logs` 表记录操作人、动作、目标、详情、结果状态、IP 与 request_id；用户状态/角色、Agent 配置与运行模式变更额外保存字段级 before/after（敏感字段脱敏），审计链带哈希链字段（逐条链式摘要，可检测篡改）并支持保留期清理任务，`GET /api/v1/audit-logs` 需 `audit:read` 权限。
 - **角色权限矩阵**：内置 `admin` / `ops_admin` / `biz_admin` / `user` 四类角色；`/api/v1/roles` 的角色增删改与用户角色分配仅 `admin` 可操作，管理员不能修改自己的角色，避免业务管理员自助提权；自定义角色写操作通过 Redis 频道 `iacp:roles:changed` 广播，各 worker 收到后重载进程缓存；`GET /api/v1/users/me` 返回 `permissions`，前端据此控制菜单，用户管理页可在全部可分配角色间调整并撤销 refresh token。
+- **动态权限注册表与 ACL**：权限点与「路径 → 权限」映射已从代码常量迁入数据库，管理员可通过 `/api/v1/admin/permissions`、`/api/v1/admin/path-rules` 在线增删改（Redis 失效广播，无需重启）；项目支持资源级 ACL（`/api/v1/projects/{id}/acl`）：授权指定用户读写、临时授权（带过期时间）、所有权转让，前端提供权限管理页面。
 - **密码生命周期**：注册与改密要求至少 8 位、同时含字母和数字、UTF-8 不超过 72 字节；`POST /api/v1/auth/change-password` 校验旧密码并撤销全部 refresh token；管理员可通过 `POST /api/v1/users/{user_id}/reset-password` 生成 `Tmp` 前缀临时密码，同样强制下线。
-- **上传安全**：项目上传与 ZIP 解压统一做扩展名白名单（拒绝 exe 等可执行类型）；配置 `CLAMAV_HOST` 后经 INSTREAM 协议调用 ClamAV，检出恶意内容返回 400，扫描器不可用返回 503（fail-closed）。
-- **调度与竞速**：`rank_candidates` 在 FAISS 语义分上叠加负载、容量、心跳陈旧惩罚与 7 天在线成功率（Redis 计数）；`AGENT_RACE_ENABLED=true` 时同一子任务由多个 Agent 并行执行，按通过票数与警告数择优，并对互不冲突的 `files` 做结构化合并；无共识回退串行自愈。
-- **备份**：`python scripts/chroma_backup.py backup --out backups/chroma.json` 导出向量与文档，`restore` 校验 SHA-256 后分批 upsert（默认拒绝覆盖已有集合，`--force` 才覆盖同 id）；`python scripts/pg_backup.py backup` 调用 `pg_dump` 生成 gzip 逻辑备份，`list` 查看、`restore <文件> --yes` 恢复，默认保留 7 天。Windows 下自动回退到 `C:\Program Files\PostgreSQL\17\bin\pg_dump.exe`。
+- **上传安全**：项目上传与 ZIP 解压统一做扩展名白名单（拒绝 exe 等可执行类型）；解压前做嵌套压缩包深度与可执行文件魔数检测（内容级递归防护）；配置 `CLAMAV_HOST` 后经 INSTREAM 协议调用 ClamAV，检出恶意内容返回 400，扫描器不可用返回 503（fail-closed），`backend/scripts/clamav_update.sh` 负责病毒库更新；超大文件走 `/api/v1/uploads` 分片通道，同样过白名单、单片 sha256、总量与病毒三重校验。
+- **产物回收站**：项目删除进入回收站（本地 / OSS / 内存后端一致支持），管理员可 `restore` / `purge`；`storage.py` 归档语义保持不变。
+- **调度与竞速**：`rank_candidates` 在 FAISS 语义分上叠加负载、容量、心跳陈旧惩罚、运行版本协商与 7 天在线成功率（Redis 计数，Beta 先验平滑避免低样本抖动）；`AGENT_RACE_ENABLED=true` 时同一子任务由多个 Agent 并行执行，按通过票数与警告数择优，并对互不冲突的 `files` 做结构化合并，同文件冲突写入冲突台账（`/api/v1/executions` 相关接口）供人工裁决；队列深度看板可自动恢复或暂停闲置 Agent 实例；无共识回退串行自愈。
+- **备份**：`python scripts/chroma_backup.py backup --out backups/chroma.json` 导出向量与文档，`restore` 校验 SHA-256 后分批 upsert（默认拒绝覆盖已有集合，`--force` 才覆盖同 id），`verify` 子命令校验备份文件完整性；`python scripts/pg_backup.py backup` 调用 `pg_dump` 生成 gzip 逻辑备份，`list` 查看、`restore <文件> --yes` 恢复，默认保留 7 天；`docker-compose.yml` 内置 `backup` 服务可定时执行上述脚本。Windows 下自动回退到 `C:\Program Files\PostgreSQL\17\bin\pg_dump.exe`。
 
 ### 持续集成（GitHub Actions）
 
@@ -407,12 +418,12 @@ cd iacp/frontend && npm run e2e
 
 | 作业 | 内容 |
 | --- | --- |
-| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests` |
-| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm test` → `npm run build` |
+| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests`（pytest-cov 覆盖率门禁 ≥ 55%） |
+| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm test`（vitest 覆盖率阈值 18/18/27/18）→ `npm run build` |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
 
-本地与远端使用同一套命令。最近一次推送 `main` 后，GitHub Actions 的 backend、frontend、e2e 三个作业全部通过；
-分支保护与必需检查尚未启用。
+本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）与
+分支保护配置说明 `docs/BRANCH_PROTECTION.md`（必需检查：backend / frontend / e2e 三个作业）。
 
 
 `analysis/output/` 包含按智能体、模块、级别、标签等维度的统计报表（CSV）及图表（PNG）。`backend/logs/` 下的

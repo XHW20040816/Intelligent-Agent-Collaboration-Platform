@@ -14,6 +14,7 @@ import {
   Row,
   Col,
   Alert,
+  Progress,
 } from 'antd';
 import {
   ReloadOutlined,
@@ -32,7 +33,7 @@ import type { ColumnsType } from 'antd/es/table';
 import type { UploadProps } from 'antd';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
-import { projectApi, executionApi } from '../api';
+import { projectApi, executionApi, uploadApi, CHUNKED_UPLOAD_THRESHOLD } from '../api';
 import type { Project, FileInfo } from '../types';
 
 function formatSize(bytes: number): string {
@@ -92,6 +93,10 @@ export default function Projects() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  // 分片上传进度：received/total 片；null 表示当前不是分片通道
+  const [chunkProgress, setChunkProgress] = useState<{ received: number; total: number } | null>(
+    null,
+  );
   const [detailOpen, setDetailOpen] = useState(false);
   const [selected, setSelected] = useState<Project | null>(null);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
@@ -173,7 +178,18 @@ export default function Projects() {
     const name = projectName.trim() || undefined;
     try {
       const isSingleZip = pendingFiles.length === 1 && pendingFiles[0].name.endsWith('.zip');
-      if (isSingleZip) {
+      // 大文件走分片通道：单片落盘即确认，中断后重选同一文件可从断点续传
+      const single = pendingFiles.length === 1 ? pendingFiles[0] : null;
+      if (single && single.size > CHUNKED_UPLOAD_THRESHOLD) {
+        const result = await uploadApi.chunkedUpload(single, {
+          onProgress: (received, total) => setChunkProgress({ received, total }),
+        });
+        setChunkProgress(null);
+        const prefix = result.resumed ? '续传完成：' : '';
+        message.success(
+          `${prefix}项目 "${result.session?.filename || single.name}" 分片上传成功并已创建项目`,
+        );
+      } else if (isSingleZip) {
         const result = await projectApi.upload(pendingFiles[0], name);
         message.success(`项目 "${result.name}" (${result.file_count} 个文件) 上传成功`);
       } else {
@@ -183,8 +199,9 @@ export default function Projects() {
       fetchProjects();
       resetUpload();
     } catch {
-      message.error('上传失败');
+      message.error('上传失败：大文件中断后重新选择同一文件可从断点续传');
     } finally {
+      setChunkProgress(null);
       setUploading(false);
     }
   };
@@ -435,6 +452,12 @@ export default function Projects() {
                 >
                   选择 .zip 压缩包，自动解压并保留目录结构
                 </Typography.Text>
+                <Typography.Text
+                  type="secondary"
+                  style={{ display: 'block', marginTop: 4, fontSize: 12 }}
+                >
+                  超过 20MB 自动分片上传，中断后重选同一文件可续传
+                </Typography.Text>
               </Card>
             </Col>
           </Row>
@@ -486,6 +509,21 @@ export default function Projects() {
                 取消
               </Button>
             </Space>
+          </div>
+        )}
+
+        {/* 分片上传进度条：大文件通道才有 */}
+        {chunkProgress && (
+          <div style={{ marginTop: 12 }}>
+            <Progress
+              percent={Math.round((chunkProgress.received / chunkProgress.total) * 100)}
+              size="small"
+              status="active"
+              format={() => `${chunkProgress.received}/${chunkProgress.total} 片`}
+            />
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              分片上传中，中断后重新选择同一文件可从断点续传
+            </Typography.Text>
           </div>
         )}
       </Card>

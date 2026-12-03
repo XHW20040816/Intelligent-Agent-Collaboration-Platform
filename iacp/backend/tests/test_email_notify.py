@@ -156,8 +156,8 @@ class _FakeDB:
 async def test_notify_task_terminal_schedules_mail_for_owner(smtp_on, monkeypatch):
     sent: list[tuple] = []
 
-    async def fake_send(to, subject, body):
-        sent.append((to, subject, body))
+    async def fake_send(to, subject, body, related_task_id: str = ""):
+        sent.append((to, subject, body, related_task_id))
         return True
 
     monkeypatch.setattr(en, "send_email", fake_send)
