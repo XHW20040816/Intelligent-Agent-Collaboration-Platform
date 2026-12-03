@@ -14,6 +14,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.users import router as users_router
 from app.api.v1.roles import router as roles_router
 from app.api.v1.audit_logs import router as audit_router
+from app.api.v1.permission_admin import router as permission_admin_router
 
 api_router = APIRouter()
 
@@ -37,3 +38,4 @@ api_router.include_router(auth_router)
 api_router.include_router(users_router)
 api_router.include_router(roles_router)
 api_router.include_router(audit_router)
+api_router.include_router(permission_admin_router)

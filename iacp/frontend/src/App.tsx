@@ -12,7 +12,13 @@ import {
   Modal,
   Input,
 } from 'antd';
-import { LogoutOutlined, UserOutlined, GlobalOutlined, TeamOutlined } from '@ant-design/icons';
+import {
+  LogoutOutlined,
+  UserOutlined,
+  GlobalOutlined,
+  TeamOutlined,
+  SafetyOutlined,
+} from '@ant-design/icons';
 import {
   Codex,
   Dial,
@@ -46,6 +52,7 @@ import IdeEditor from './pages/IdeEditor';
 import Health from './pages/Health';
 import ApiDocs from './pages/ApiDocs';
 import Users from './pages/Users';
+import PermissionsPage from './pages/PermissionsPage';
 import Login from './pages/Login';
 import SecuritySettings from './components/SecuritySettings';
 import { useI18n } from './i18n';
@@ -76,26 +83,33 @@ function MainLayout() {
   const MENU_ITEMS = [
     { key: '/examples', icon: <Codex />, label: t('nav.examples') },
     { key: '/dashboard', icon: <Dial />, label: t('nav.dashboard') },
-    { key: '/agents', icon: <Automaton />, label: t('nav.agents') },
+    { key: '/agents', icon: <Automaton />, label: t('nav.agents'), perm: 'agent:manage' },
     { key: '/projects', icon: <FolderGeometric />, label: t('nav.projects') },
     { key: '/ide', icon: <CodeBrackets />, label: t('nav.ide') },
     { key: '/intents', icon: <EyeOfInsight />, label: t('nav.intents') },
-    { key: '/intent-manage', icon: <Sundial />, label: t('nav.intentManage') },
+    {
+      key: '/intent-manage',
+      icon: <Sundial />,
+      label: t('nav.intentManage'),
+      perm: 'intent:manage',
+    },
     { key: '/tasks', icon: <Hierarchia />, label: t('nav.tasks') },
     { key: '/executions', icon: <TheaterPlay />, label: t('nav.executions') },
     { key: '/knowledge', icon: <Amphora />, label: t('nav.knowledge') },
-    { key: '/messages', icon: <PapyrusScroll />, label: t('nav.messages') },
-    { key: '/skills', icon: <Labyrinth />, label: t('nav.skills') },
-    { key: '/users', icon: <TeamOutlined />, label: t('nav.users') },
+    { key: '/messages', icon: <PapyrusScroll />, label: t('nav.messages'), perm: 'message:read' },
+    { key: '/skills', icon: <Labyrinth />, label: t('nav.skills'), perm: 'agent:manage' },
+    { key: '/users', icon: <TeamOutlined />, label: t('nav.users'), perm: 'user:manage' },
+    {
+      key: '/permissions',
+      icon: <SafetyOutlined />,
+      label: t('nav.permissions'),
+      perm: 'config:manage',
+    },
     { key: '/system-health', icon: <Asclepius />, label: t('nav.health') },
     { key: '/api-docs', icon: <Stele />, label: t('nav.apiDocs') },
   ];
-  // 菜单可见性由后端下发的权限矩阵驱动，避免前端硬编码角色
-  const menuItems = MENU_ITEMS.filter((i) => {
-    if (i.key === '/messages') return can('message:read');
-    if (i.key === '/users') return can('user:manage');
-    return true;
-  });
+  // 菜单可见性统一由后端下发的权限矩阵驱动，避免前端硬编码角色
+  const menuItems = MENU_ITEMS.filter((i) => !i.perm || can(i.perm));
 
   useEffect(() => {
     userApi
@@ -237,6 +251,12 @@ function MainLayout() {
             <Route
               path="/users"
               element={can('user:manage') ? <Users /> : <Navigate to="/dashboard" replace />}
+            />
+            <Route
+              path="/permissions"
+              element={
+                can('config:manage') ? <PermissionsPage /> : <Navigate to="/dashboard" replace />
+              }
             />
             <Route path="/system-health" element={<Health />} />
             <Route path="/api-docs" element={<ApiDocs />} />

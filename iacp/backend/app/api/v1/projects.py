@@ -183,12 +183,22 @@ def _to_response(p: Project) -> dict:
     }
 
 
-async def _get_owned_project(db: AsyncSession, project_id: str, user: dict) -> Project:
-    """按 ID 取项目并校验归属；无权访问统一返回 404，避免泄露资源是否存在。"""
+async def _get_owned_project(
+    db: AsyncSession, project_id: str, user: dict, perm: str = "read"
+) -> Project:
+    """按 ID 取项目并校验归属/ACL；无权访问统一返回 404，避免泄露资源存在性。
+
+    权限层级：owner/admin 全量；其他用户按 project_acls 授权判定
+    （read < write < manage，支持过期失效的临时授权）。
+    """
     result = await db.execute(select(Project).where(Project.id == project_id))
     project = result.scalar_one_or_none()
-    if not project or not can_access_owned(project.owner_id, user):
+    if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+    if not can_access_owned(project.owner_id, user):
+        from app.services import project_acl
+
+        await project_acl.require_access(db, project, user, perm)
     return project
 
 
@@ -289,11 +299,14 @@ async def list_projects(
     page_size: int = Query(50, ge=1, le=200),
 ):
     user = require_user(request)
-    offset = (page - 1) * page_size
     stmt = select(Project).order_by(Project.created_at.desc())
     owner_filter = owner_query_filter(Project, user)
     if owner_filter is not None:
-        stmt = stmt.where(owner_filter)
+        # 非管理员：本人项目 + ACL 授权项目
+        from app.services import project_acl as acl_service
+
+        granted = await acl_service.granted_project_ids(db, user)
+        stmt = stmt.where(owner_filter | Project.id.in_(granted) if granted else owner_filter)
     result = await db.execute(stmt.offset(offset).limit(page_size))
     projects = result.scalars().all()
     return [_to_response(p) for p in projects]
@@ -314,7 +327,7 @@ async def rename_project(
     db: AsyncSession = Depends(get_db),
 ):
     user = require_user(request)
-    project = await _get_owned_project(db, project_id, user)
+    project = await _get_owned_project(db, project_id, user, perm="write")
     project.name = body.name.strip()
     await db.commit()
     await db.refresh(project)
@@ -358,7 +371,7 @@ async def verify_project_endpoint(
     from app.models.task import Task
 
     user = require_user(request)
-    project = await _get_owned_project(db, project_id, user)
+    project = await _get_owned_project(db, project_id, user, perm="write")
 
     # 手动验证会跑 compileall / tsc，开启启动验证后还会执行项目代码。
     # 同一项目被反复点（或多个 worker 同时点）时，两次验证会交错写同一个
@@ -533,7 +546,7 @@ async def write_project_file(
     db: AsyncSession = Depends(get_db),
 ):
     user = require_user(request)
-    project = await _get_owned_project(db, project_id, user)
+    project = await _get_owned_project(db, project_id, user, perm="write")
 
     # 与上传路径一致的大小上限：写入接口此前无限制，
     # 已认证用户可提交超大 body 打爆内存与磁盘。按字节计数，防止
@@ -579,7 +592,7 @@ async def write_project_file(
 @router.delete("/{project_id}")
 async def delete_project(project_id: str, request: Request, db: AsyncSession = Depends(get_db)):
     user = require_user(request)
-    project = await _get_owned_project(db, project_id, user)
+    project = await _get_owned_project(db, project_id, user, perm="manage")
     project_dir = _safe_project_path(PROJECTS_DIR, project_id)  # 越界校验放在删库前
 
     # intents.project_id → projects.id 有外键，直接删项目会触发 ForeignKeyViolation。
@@ -602,4 +615,109 @@ async def delete_project(project_id: str, request: Request, db: AsyncSession = D
         logger.warning(f"[ProjectDelete] 清理项目 {project_id} 磁盘目录失败（DB 已删除）: {e}")
 
     return {"deleted": project_id}
+
+
+class TransferBody(BaseModel):
+    new_owner_id: str
+
+
+class AclBody(BaseModel):
+    grantee_type: str = "user"
+    grantee_id: str
+    perm: str = "read"
+    expires_at: str | None = None
+
+
+@router.post("/{project_id}/transfer")
+async def transfer_project(
+    project_id: str,
+    body: TransferBody,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """项目转交：owner 或管理员把项目所有权移交给指定用户。"""
+    user = require_user(request)
+    project = await _get_owned_project(db, project_id, user, perm="manage")
+    if not can_access_owned(project.owner_id, user):
+        raise HTTPException(status_code=403, detail="仅所有者或管理员可以转交项目")
+    from app.models.user import User
+
+    target = (
+        await db.execute(select(User).where(User.id == body.new_owner_id))
+    ).scalars().first()
+    if target is None or target.status != "active":
+        raise HTTPException(status_code=400, detail="目标用户不存在或已被禁用")
+    project.owner_id = body.new_owner_id
+    await db.commit()
+    await db.refresh(project)
+    return {"project_id": project.id, "owner_id": project.owner_id}
+
+
+@router.get("/{project_id}/acl")
+async def list_project_acl(
+    project_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """列出项目 ACL 授权（owner/管理员或持 manage 授权者）。"""
+    from app.services import project_acl
+
+    user = require_user(request)
+    project = await _get_owned_project(db, project_id, user, perm="read")
+    if not can_access_owned(project.owner_id, user):
+        rows = await project_acl.list_acls(db, project_id)
+        granted_manage = any(
+            r["grantee_id"] == user.get("id") and r["perm"] == "manage" for r in rows
+        )
+        if not granted_manage:
+            raise HTTPException(status_code=403, detail="需要 manage 权限")
+    return {"items": await project_acl.list_acls(db, project_id)}
+
+
+@router.post("/{project_id}/acl")
+async def grant_project_acl(
+    project_id: str,
+    body: AclBody,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """给指定用户/角色授权（支持 expires_at 临时授权）。"""
+    user = require_user(request)
+    project = await _get_owned_project(db, project_id, user, perm="manage")
+    if not can_access_owned(project.owner_id, user):
+        raise HTTPException(status_code=403, detail="仅所有者或管理员可以管理授权")
+    from datetime import datetime
+    from app.services import project_acl
+
+    expires = None
+    if body.expires_at:
+        try:
+            expires = datetime.fromisoformat(body.expires_at)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="expires_at 需为 ISO 时间格式")
+    try:
+        item = await project_acl.grant(
+            db, project_id, body.grantee_type, body.grantee_id, body.perm, expires
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return item
+
+
+@router.delete("/{project_id}/acl/{acl_id}")
+async def revoke_project_acl(
+    project_id: str,
+    acl_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """撤销一条授权。"""
+    user = require_user(request)
+    project = await _get_owned_project(db, project_id, user, perm="manage")
+    if not can_access_owned(project.owner_id, user):
+        raise HTTPException(status_code=403, detail="仅所有者或管理员可以管理授权")
+    from app.services import project_acl
+
+    revoked = await project_acl.revoke(db, project_id, acl_id)
+    if not revoked:
+        raise HTTPException(status_code=404, detail="授权不存在")
+    return {"deleted": acl_id}
 

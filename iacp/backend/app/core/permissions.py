@@ -14,10 +14,11 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
     "admin": {"*"},
     "ops_admin": {
         "agent:manage", "config:manage", "message:read",
-        "audit:read", "knowledge:manage",
+        "audit:read", "knowledge:manage", "intent:manage",
     },
     "biz_admin": {
         "user:manage", "knowledge:manage", "message:read", "audit:read",
+        "intent:manage",
     },
     "user": set(),
 }
@@ -95,7 +96,19 @@ def has_permission(role: str | None, permission: str) -> bool:
 
 
 def required_permission(path: str, method: str) -> str | None:
-    """按路径与方法返回所需权限；None 表示登录即可。"""
+    """按路径与方法返回所需权限；None 表示登录即可。
+
+    优先匹配数据库路径规则（最长前缀），未命中回退内置常量规则。
+    """
+    from app.services.permission_registry import dynamic_required_permission
+
+    hit, perm = dynamic_required_permission(path, method)
+    if hit:
+        return perm
+    return _builtin_required_permission(path, method)
+
+
+def _builtin_required_permission(path: str, method: str) -> str | None:
     if method in ("GET", "HEAD", "OPTIONS"):
         if path.startswith("/api/v1/audit-logs"):
             return "audit:read"

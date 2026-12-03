@@ -280,6 +280,21 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error(f"[Startup] 加载自定义角色失败: {e}")
 
+        # 权限点 seed（幂等）+ 路径规则缓存预热 + pubsub 失效订阅
+        perm_syncer = None
+        try:
+            from app.api.deps import async_session
+            from app.services.permission_registry import (
+                seed_builtin_points, ensure_loaded, subscribe_invalidation,
+            )
+
+            async with async_session() as session:
+                await seed_builtin_points(session)
+                await ensure_loaded(session)
+            perm_syncer = asyncio.create_task(subscribe_invalidation())
+        except Exception as e:
+            logger.warning(f"[Startup] 权限注册表初始化失败（规则回退内置常量）: {e}")
+
         # 运行期看门狗：worker 崩溃后没有 wait_for 收敛任务状态，需要周期回收
         watchdog = asyncio.create_task(_orphan_watchdog_loop())
         registry = asyncio.create_task(_worker_registry_loop())
@@ -296,11 +311,12 @@ async def lifespan(app: FastAPI):
         cleaner = None
         jwt_rotator = None
         role_syncer = None
+        perm_syncer = None
 
     try:
         yield
     finally:
-        bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator, role_syncer) if t is not None]
+        bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator, role_syncer, perm_syncer) if t is not None]
         for bg in bg_tasks:
             bg.cancel()
         if bg_tasks:
