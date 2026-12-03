@@ -1,0 +1,39 @@
+# 依赖版本约束文件（constraints，配合 requirements.txt 使用）
+#
+# 背景：requirements.txt 使用范围版本（>=X,<Y），CI 每次安装会解析到最新
+# 合规版本，曾因此发生 ruff 新版本行为变化导致 CI 失败。本文件将直接依赖
+# 锁定为当前验证过的精确版本，防止解析漂移。
+#
+# 用法：pip install -r requirements.txt -c requirements.lock
+# （-c 只约束解析结果不改变平台选择，Windows/macOS/Linux/Py3.11-3.12 通用）
+#
+# 升级依赖：更新 requirements.txt 后重新 pip freeze 提取新版本并同步本文件，
+# 本地全量 pytest + E2E 验证通过后再合入。
+
+fastapi==0.136.1
+uvicorn==0.47.0
+SQLAlchemy==2.0.49
+asyncpg==0.31.0
+psycopg2-binary==2.9.12
+alembic==1.18.4
+pydantic==2.13.4
+pydantic-settings==2.14.1
+openai==2.37.0
+httpx==0.28.1
+redis==8.0.0
+sentence-transformers==3.4.0
+faiss-cpu==1.14.3
+chromadb==1.5.9
+loguru==0.7.3
+pytest==9.0.3
+pytest-asyncio==1.3.0
+pytest-cov==7.1.0
+aiosqlite==0.22.1
+pillow==12.2.0
+PyYAML==6.0.3
+python-multipart==0.0.32
+cryptography==48.0.1
+PyJWT==2.13.0
+bcrypt==5.0.0
+oss2==2.19.1
+ruff==0.8.4

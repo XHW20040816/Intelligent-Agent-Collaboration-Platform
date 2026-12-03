@@ -7,14 +7,16 @@
 
 | 层级 | 框架 | 规模 | 运行入口 |
 | --- | --- | --- | --- |
-| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 65 个测试模块，**493 passed / 1 skipped** | `iacp/backend` 下 `python -m pytest tests` |
+| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 66 个测试模块，**506 passed / 1 skipped** | `iacp/backend` 下 `python -m pytest tests` |
 | 前端组件测试 | Vitest + Testing Library | 9 个测试文件 | `iacp/frontend` 下 `npm test` |
 | 前端静态检查 | ESLint / Prettier / lint-staged | 全量源码 | `npm run lint` |
 | 端到端测试（E2E） | Playwright | 8 个 spec，**26 条用例** | `iacp/frontend` 下 `npm run e2e` |
 | 后端静态检查 | Ruff（版本锁定 0.8.4） | `app scripts tests` | `ruff check app scripts tests` |
 | 变异测试 | mutmut（build_changes 专项） | 1 个专项测试集 | `test_build_changes_mutation.py` |
 
-覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **63.38%**。
+覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **64.48%**。
+
+依赖锁定：`iacp/backend/requirements.lock` 以 pip 约束文件（`-c`）方式将直接依赖锁定为验证过的精确版本，CI 两个后端相关 job 安装依赖时统一施加，防止解析漂移（Ruff 未锁版本导致 CI 失败事件的制度化防线）。
 
 ## 2. 后端测试（pytest）
 
@@ -37,6 +39,7 @@
 | `test_upload_gc.py` | 分片上传会话 GC：超时 uploading 会话与孤儿分片目录清理 |
 | `test_zip_nested.py` | ZIP 内容级检测：嵌套归档递归深度与可执行魔数 |
 | `test_storage_backend.py` / `test_storage_fake.py` | 本地/OSS 存储后端（假 oss2 模块替身，不联网）与回收站语义 |
+| `test_agent_service.py` | Agent 服务层：心跳超时判定（naive/aware 归一化）、批量状态刷新节流与 force、busy/online/error 状态写辅助、索引重建单飞调度合并与容错 |
 | `test_projects_list.py` | 项目列表分页回归（offset/limit 必须真实生效） |
 | `test_project_acl.py` | 项目资源 ACL：授权层级、临时授权过期、转交与可见列表 |
 | `test_permission_registry.py` / `test_path_rules.py` | 权限点注册表 seed/增删改/动态路径匹配/缓存失效；路径规则回退语义 |
@@ -89,7 +92,7 @@
 
 ## 4. 端到端测试（Playwright）
 
-配置：`frontend/playwright.config.ts`，单 worker 串行执行，失败保留 trace 与截图。本地默认复用本机 Chrome（`channel=chrome`），CI 用 Playwright 自带 Chromium（`E2E_CHANNEL=chromium`），登录通过真实表单走 `/auth/login`（`e2e/helpers.ts`）。
+配置：`frontend/playwright.config.ts`，单 worker 串行执行，失败保留 trace 与截图；本地 `retries=0` 保证问题尽早暴露，CI 环境 `retries=1` 吸收偶发 flake。本地默认复用本机 Chrome（`channel=chrome`），CI 用 Playwright 自带 Chromium（`E2E_CHANNEL=chromium`），登录通过真实表单走 `/auth/login`（`e2e/helpers.ts`）。
 
 | Spec | 用例数 | 覆盖内容 |
 | --- | --- | --- |
@@ -110,9 +113,9 @@ E2E 数据准备：CI 用全新库走 Alembic 迁移 + `scripts/seed_e2e_users.p
 
 | Job | 环境 | 步骤 |
 | --- | --- | --- |
-| 后端 pytest | Python 3.11 + PostgreSQL 16 + Redis 7 service 容器 | 装依赖 → Ruff（0.8.4 锁版本）→ Alembic 迁移 → 导入技能库 → pytest + 覆盖率门禁（≥55%） |
+| 后端 pytest | Python 3.11 + PostgreSQL 16 + Redis 7 service 容器 | 装依赖（`-c requirements.lock` 锁定版本）→ Ruff（0.8.4）→ Alembic 迁移 → 导入技能库 → pytest + 覆盖率门禁（≥55%） |
 | 前端 lint / 组件测试 / 构建 | Node 22 | `npm ci` → ESLint → Vitest → `npm run build` |
-| Playwright 端到端 | Node 22 + Python 3.11 + PG/Redis 容器 | 装依赖 → 安装 Chromium（`--with-deps`）→ 迁移 → 启动后端（健康检查等待）→ `seed_e2e_users.py` → `npm run e2e` → 失败上传 playwright-report |
+| Playwright 端到端 | Node 22 + Python 3.11 + PG/Redis 容器 | 装依赖（`-c requirements.lock`）→ 安装 Chromium（`--with-deps`）→ 迁移 → 启动后端（健康检查等待）→ `seed_e2e_users.py` → `npm run e2e`（CI 下 1 次重试） → 失败上传 playwright-report |
 
 ## 6. 本地运行方式
 

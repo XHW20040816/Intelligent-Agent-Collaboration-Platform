@@ -44,11 +44,11 @@ jobs:
           cache-dependency-path: iacp/backend/requirements.txt
       - name: 安装后端依赖
         working-directory: iacp/backend
-        run: pip install -r requirements.txt pytest-cov
+        run: pip install -r requirements.txt pytest-cov -c requirements.lock
       - name: Ruff 静态检查
         working-directory: iacp/backend
         run: |
-          pip install ruff==0.8.4
+          pip install ruff==0.8.4 -c requirements.lock
           ruff check app scripts tests
       - name: 数据库迁移
         working-directory: iacp/backend
@@ -127,7 +127,7 @@ jobs:
           cache-dependency-path: iacp/frontend/package-lock.json
       - name: 安装后端依赖
         working-directory: iacp/backend
-        run: pip install -r requirements.txt
+        run: pip install -r requirements.txt -c requirements.lock
       - name: 安装前端依赖
         working-directory: iacp/frontend
         run: npm ci
