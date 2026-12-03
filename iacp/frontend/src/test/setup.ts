@@ -1,6 +1,17 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
+import { JSDOM } from 'jsdom';
+
+// Node 26 的实验性 localStorage 描述符不可枚举，且未配置文件路径时 getter 返回 undefined
+const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+if (storageDescriptor && !storageDescriptor.enumerable) {
+  const dom = new JSDOM('', { url: 'http://localhost' });
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: dom.window.localStorage,
+  });
+}
 
 // antd 的响应式组件依赖 matchMedia，jsdom 未实现，这里给一个最小桩
 if (!window.matchMedia) {
