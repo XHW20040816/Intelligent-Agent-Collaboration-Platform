@@ -1,0 +1,109 @@
+"""扩缩容看门狗：队列深度评估、暂停/恢复动作与事件留痕。"""
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+import pytest_asyncio
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.config import settings
+from app.models.agent import Agent
+from app.models.task import SubTask
+from app.services import autoscaler
+
+
+@pytest_asyncio.fixture
+async def db():
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as session:
+            yield session
+    finally:
+        await engine.dispose()
+
+
+def _mk_agent(status: str, minutes_ago: int = 0) -> Agent:
+    return Agent(
+        name=f"scale-{uuid.uuid4().hex[:8]}",
+        type="code_agent",
+        endpoint="http://localhost:9",
+        status=status,
+        last_heartbeat=datetime.now(timezone.utc).replace(tzinfo=None)
+        - timedelta(minutes=minutes_ago),
+    )
+
+
+@pytest.mark.asyncio
+async def test_scale_up_recovers_paused(db, monkeypatch):
+    monkeypatch.setattr(settings, "autoscaler_scale_up_threshold", 1)
+    paused = _mk_agent("paused")
+    db.add(paused)
+    await db.commit()
+
+    async def _deep(session):
+        return 20
+
+    monkeypatch.setattr(autoscaler, "queue_depth", _deep)
+    result = await autoscaler.evaluate(db)
+    assert result["queue_depth"] == 20
+    assert any(a["action"] == "scale_up" for a in result["actions"])
+    await db.refresh(paused)
+    assert paused.status == "online"
+
+
+@pytest.mark.asyncio
+async def test_scale_down_pauses_idle(db, monkeypatch):
+    monkeypatch.setattr(settings, "autoscaler_scale_down_threshold", 0)
+    monkeypatch.setattr(settings, "autoscaler_idle_minutes", 30)
+    idle = _mk_agent("online", minutes_ago=600)  # 远比其他残留实例空闲
+    db.add(idle)
+    await db.commit()
+
+    async def _empty(session):
+        return 0
+
+    monkeypatch.setattr(autoscaler, "queue_depth", _empty)
+    result = await autoscaler.evaluate(db)
+    assert any(a["action"] == "scale_down" for a in result["actions"])
+    # 共享库可能有其他空闲实例：只校验本测试创建的这一个被暂停
+    from sqlalchemy import select
+
+    check = (
+        await db.execute(select(Agent).where(Agent.name == idle.name))
+    ).scalars().first()
+    assert check.status == "paused"
+
+
+@pytest.mark.asyncio
+async def test_no_action_in_steady_state(db, monkeypatch):
+    async def _mid(session):
+        return 5
+
+    monkeypatch.setattr(autoscaler, "queue_depth", _mid)
+    result = await autoscaler.evaluate(db)
+    assert result["actions"] == []
+
+
+@pytest.mark.asyncio
+async def test_queue_depth_counts_pending(db):
+    from sqlalchemy import select
+    from app.models.task import Task
+
+    existing = (
+        await db.execute(select(Task).order_by(Task.created_at.desc()).limit(1))
+    ).scalars().first()
+    if existing is None:
+        pytest.skip("无既有任务可复用")
+    subtask = SubTask(
+        task_id=existing.id,
+        name=f"depth-{uuid.uuid4().hex[:6]}",
+        agent_type="code_agent",
+        description="autoscaler depth probe",
+        status="pending",
+    )
+    db.add(subtask)
+    await db.commit()
+    depth = await autoscaler.queue_depth(db)
+    assert depth >= 1

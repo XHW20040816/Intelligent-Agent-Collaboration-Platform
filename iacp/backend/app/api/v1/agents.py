@@ -303,6 +303,34 @@ async def agent_heartbeat(agent_id: str, request: Request, db: AsyncSession = De
     if status_changed:
         agent.status = AgentStatus.ONLINE.value
         agent.last_error = None
+    # 心跳可携带运行期能力探测与版本：调度器据此做版本协商过滤
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            caps = body.get("capabilities")
+            if isinstance(caps, list) and caps:
+                merged = [c for c in (agent.capabilities or []) if isinstance(c, dict)]
+                names = {c.get("name") for c in merged if c.get("name")}
+                for item in caps:
+                    if isinstance(item, dict) and item.get("name") not in names:
+                        merged.append(item)
+                agent.capabilities = merged
+            version = body.get("runtime_version") or body.get("version")
+            if version:
+                runtime_caps = [
+                    c for c in (agent.capabilities or [])
+                    if isinstance(c, dict) and not c.get("runtime_version")
+                ]
+                runtime_caps.append({
+                    "name": "runtime",
+                    "runtime_version": str(version)[:40],
+                })
+                agent.capabilities = runtime_caps
+            # 扩缩容指令：被暂停的实例上报心跳时被告知保持 paused
+            if body.get("desired_status") == "paused" and not status_changed:
+                agent.status = AgentStatus.PAUSED.value
+    except Exception:
+        pass  # 无 body 或非法 JSON 仍视为纯心跳
     await db.commit()
     if status_changed:
         schedule_discovery_index_rebuild()

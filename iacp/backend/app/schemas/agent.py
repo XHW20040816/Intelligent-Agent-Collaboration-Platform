@@ -13,6 +13,8 @@ class AgentStatus(str, Enum):
     OFFLINE = "offline"
     BUSY = "busy"
     ERROR = "error"
+    # 扩缩容软下线：心跳保持、调度器跳过，扩容时恢复 online
+    PAUSED = "paused"
 
 
 class ApiFormat(str, Enum):

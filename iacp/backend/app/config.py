@@ -172,12 +172,35 @@ class Settings(BaseSettings):
     # 空 = 沿用 jwt_keys 内建逻辑；file/env 显式指定密钥源
     jwt_kms_provider: str = ""
 
+    # ── ZIP 内容级检测 ────────────────────────────────────────────────
+    # 嵌套归档递归深度上限（zip 套 zip 的炸弹载体）；0 表示不检查嵌套
+    zip_max_nested_depth: int = 2
+    # 拒绝包含 PE/ELF/Mach-O 魔数的内容（改名 .txt 的可执行载荷）
+    zip_reject_executables: bool = True
+
+    # ── 存储回收站 ─────────────────────────────────────────────────────
+    # 软删除对象移入 trash/ 前缀并保留 N 天，purge 任务按到期清理
+    storage_trash_retention_days: int = 7
+
     # ── 多智能体竞速 ──────────────────────────────────────────────────
     # 同一子任务可并发分发给多个同类型 Agent，校验后按多数投票/得分择优。
     # 默认关闭：开启后 LLM 成本与耗时随候选数线性上升。
     agent_race_enabled: bool = False
     agent_race_candidates: int = 2
     agent_race_min_agree: int = 1
+
+    # ── 成功率平滑（Beta 先验） ────────────────────────────────────────
+    agent_metrics_prior_alpha: float = 2.0
+    agent_metrics_prior_beta: float = 2.0
+
+    # ── 扩缩容看门狗 ──────────────────────────────────────────────────
+    # 队列深度超过 scale_up_threshold 时建议扩容（恢复 paused Agent）；
+    # 低于 scale_down_threshold 且空闲时缩容（暂停空闲 Agent）。
+    autoscaler_enabled: bool = True
+    autoscaler_scale_up_threshold: int = 10
+    autoscaler_scale_down_threshold: int = 2
+    autoscaler_idle_minutes: int = 30
+    autoscaler_interval_seconds: int = 60
 
     model_config = {"env_file": ".env"}
 

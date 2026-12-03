@@ -34,6 +34,40 @@ def capacity_of(agent) -> int:
     return 1
 
 
+def _parse_version(value: str) -> tuple[int, ...]:
+    parts = []
+    for token in str(value).strip().lstrip("v").split("."):
+        try:
+            parts.append(int(token))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts) or (0,)
+
+
+def runtime_version_of(agent) -> str:
+    """从 capabilities 里读运行时版本（心跳上报的动态能力，注册时为空）。"""
+    caps = getattr(agent, "capabilities", None) or []
+    for item in caps if isinstance(caps, list) else []:
+        if isinstance(item, dict) and item.get("runtime_version"):
+            return str(item["runtime_version"])
+        if isinstance(item, dict) and item.get("version"):
+            return str(item["version"])
+    return ""
+
+
+def supports_version(agent, required_version: str | None) -> bool:
+    """版本协商：未要求或 Agent 未上报版本时默认兼容（向后兼容旧 Agent）。"""
+    if not required_version:
+        return True
+    current = runtime_version_of(agent)
+    if not current:
+        return True
+    try:
+        return _parse_version(current) >= _parse_version(required_version)
+    except Exception:
+        return False
+
+
 def load_of(agent, running_counts: dict[str, int] | None = None) -> int:
     running_counts = running_counts or {}
     if agent.id in running_counts:
@@ -67,10 +101,17 @@ def rank_candidates(
     running_counts: dict[str, int] | None = None,
     now: datetime | None = None,
     success_rates: dict[str, float] | None = None,
+    required_version: str | None = None,
 ) -> list:
     semantic_scores = semantic_scores or {}
+    # 扩缩容暂停的实例与版本不满足要求的实例不参与本轮调度
+    eligible = [
+        a for a in candidates
+        if getattr(a, "status", "") != "paused"
+        and supports_version(a, required_version)
+    ]
     return sorted(
-        candidates,
+        eligible,
         key=lambda a: (
             score_agent(
                 a, semantic_scores.get(a.id, 0.3), running_counts, now=now,
