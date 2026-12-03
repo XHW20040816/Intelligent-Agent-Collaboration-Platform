@@ -252,7 +252,7 @@ npm ci
 npm run dev
 ```
 
-两套前端需分别启动。主前端访问 `http://localhost:5173`，其 `/api/v1` 开发代理默认指向 `http://localhost:8010`，可用 `VITE_BACKEND_ORIGIN` 覆盖。独立 IDE 访问 `http://localhost:5174`，但当前 `ide-frontend/vite.config.ts` 的 `/api` 代理硬编码为 `http://localhost:8000`；若后端按上述命令运行在 8010，需先把该 `target` 改为 8010（或让后端监听 8000）。
+两套前端需分别启动。主前端访问 `http://localhost:5173`，其 `/api/v1` 开发代理默认指向 `http://localhost:8010`，可用 `VITE_BACKEND_ORIGIN` 覆盖。独立 IDE 访问 `http://localhost:5174`，`/api` 代理同样默认指向 `http://localhost:8010`，亦可用 `VITE_BACKEND_ORIGIN` 覆盖。
 
 ### 6. 启动智能体（按需逐个启动）
 
