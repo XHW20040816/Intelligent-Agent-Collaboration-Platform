@@ -102,6 +102,8 @@ export default function Projects() {
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [projectName, setProjectName] = useState('');
   const uploadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 分片上传的中止控制器：取消按钮触发 abort，会话保留可续传
+  const abortRef = useRef<AbortController | null>(null);
   const navigate = useNavigate();
   const { message } = App.useApp();
 
@@ -181,14 +183,31 @@ export default function Projects() {
       // 大文件走分片通道：单片落盘即确认，中断后重选同一文件可从断点续传
       const single = pendingFiles.length === 1 ? pendingFiles[0] : null;
       if (single && single.size > CHUNKED_UPLOAD_THRESHOLD) {
-        const result = await uploadApi.chunkedUpload(single, {
-          onProgress: (received, total) => setChunkProgress({ received, total }),
-        });
-        setChunkProgress(null);
-        const prefix = result.resumed ? '续传完成：' : '';
-        message.success(
-          `${prefix}项目 "${result.session?.filename || single.name}" 分片上传成功并已创建项目`,
-        );
+        const controller = new AbortController();
+        abortRef.current = controller;
+        try {
+          const result = await uploadApi.chunkedUpload(single, {
+            onProgress: (received, total) => setChunkProgress({ received, total }),
+            signal: controller.signal,
+          });
+          setChunkProgress(null);
+          const prefix = result.resumed ? '续传完成：' : '';
+          message.success(
+            `${prefix}项目 "${result.session?.filename || single.name}" 分片上传成功并已创建项目`,
+          );
+        } catch (err) {
+          // 用户主动取消：会话已留在服务端与 localStorage，重选同一文件可续传
+          const aborted =
+            (err as { code?: string; name?: string })?.code === 'ERR_CANCELED' ||
+            (err as { name?: string })?.name === 'AbortError';
+          if (aborted) {
+            message.info('分片上传已取消，重新选择同一文件可从断点续传');
+          } else {
+            throw err;
+          }
+        } finally {
+          abortRef.current = null;
+        }
       } else if (isSingleZip) {
         const result = await projectApi.upload(pendingFiles[0], name);
         message.success(`项目 "${result.name}" (${result.file_count} 个文件) 上传成功`);
@@ -521,9 +540,14 @@ export default function Projects() {
               status="active"
               format={() => `${chunkProgress.received}/${chunkProgress.total} 片`}
             />
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              分片上传中，中断后重新选择同一文件可从断点续传
-            </Typography.Text>
+            <Space size="middle">
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                分片上传中，中断后重新选择同一文件可从断点续传
+              </Typography.Text>
+              <Button size="small" danger onClick={() => abortRef.current?.abort()}>
+                取消上传
+              </Button>
+            </Space>
           </div>
         )}
       </Card>

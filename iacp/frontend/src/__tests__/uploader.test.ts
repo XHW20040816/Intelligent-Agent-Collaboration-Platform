@@ -56,6 +56,13 @@ function mockBackend(sessionId = 'sess-1') {
   httpInstance.put.mockResolvedValue({ data: { index: 0 } });
 }
 
+async function digestHex(buf: ArrayBuffer): Promise<string> {
+  const d = await webcrypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(d))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -82,6 +89,11 @@ describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
         chunk_size: 8 * MB,
       }),
     );
+    // init 必须声明整文件 sha256，服务端 complete 阶段据此强校验拼装结果
+    const initPayload = httpInstance.post.mock.calls.find((c) => c[0] === '/uploads/init')?.[1] as {
+      sha256?: string;
+    };
+    expect(initPayload.sha256).toBe(await digestHex(await file.arrayBuffer()));
     expect(httpInstance.put).toHaveBeenCalledTimes(3);
     expect(httpInstance.post).toHaveBeenCalledWith(
       '/uploads/sess-1/complete',
@@ -188,5 +200,20 @@ describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
     );
     expect(result.resumed).toBe(false);
     expect(httpInstance.put).toHaveBeenCalledTimes(3);
+  });
+
+  it('signal 已中止时不再上传分片，本地断点记录保留供续传', async () => {
+    const file = makeFile(20);
+    mockBackend();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      uploadApi.chunkedUpload(file, { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    // init 可能已建立会话，但分片必须一个都没发
+    expect(httpInstance.put).not.toHaveBeenCalled();
+    // 本地断点记录保留：重新选择同一文件可续传
+    expect(localStorage.getItem('iacp_chunk_upload_sessions')).toContain(file.name);
   });
 });

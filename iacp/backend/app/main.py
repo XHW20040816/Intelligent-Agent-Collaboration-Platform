@@ -229,6 +229,7 @@ async def _message_cleanup_loop() -> None:
     """周期性清理 messages 表（协议审计日志会无限增长）。
 
     多 worker 下由 run_message_cleanup 内部的 Redis 锁保证只有一个进程执行。
+    同一循环顺带执行分片上传会话 GC（各自有独立 Redis 锁与间隔）。
     """
     while True:
         try:
@@ -237,6 +238,14 @@ async def _message_cleanup_loop() -> None:
             raise
         except Exception as e:
             logger.warning(f"[Maintenance] messages 清理失败: {e}")
+        from app.services.maintenance import run_upload_gc
+
+        try:
+            await run_upload_gc()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"[Maintenance] 上传会话 GC 失败: {e}")
         await asyncio.sleep(max(60, settings.message_cleanup_interval))
 
 
