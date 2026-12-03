@@ -51,13 +51,16 @@ async def test_scale_up_recovers_paused(db, monkeypatch):
     assert any(a["action"] == "scale_up" for a in result["actions"])
     await db.refresh(paused)
     assert paused.status == "online"
+    # 清理自建实例：残留的空闲 Agent 会抢占后续 scale_down 的 limit(1)
+    await db.delete(paused)
+    await db.commit()
 
 
 @pytest.mark.asyncio
 async def test_scale_down_pauses_idle(db, monkeypatch):
     monkeypatch.setattr(settings, "autoscaler_scale_down_threshold", 0)
     monkeypatch.setattr(settings, "autoscaler_idle_minutes", 30)
-    idle = _mk_agent("online", minutes_ago=600)  # 远比其他残留实例空闲
+    idle = _mk_agent("online", minutes_ago=30 * 24 * 60)  # 30 天前，稳居"最空闲"首位
     db.add(idle)
     await db.commit()
 
@@ -74,6 +77,8 @@ async def test_scale_down_pauses_idle(db, monkeypatch):
         await db.execute(select(Agent).where(Agent.name == idle.name))
     ).scalars().first()
     assert check.status == "paused"
+    await db.delete(check)
+    await db.commit()
 
 
 @pytest.mark.asyncio

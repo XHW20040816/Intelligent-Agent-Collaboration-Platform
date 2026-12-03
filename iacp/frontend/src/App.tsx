@@ -57,6 +57,7 @@ import Login from './pages/Login';
 import SecuritySettings from './components/SecuritySettings';
 import { useI18n } from './i18n';
 import { useTaskNotifications } from './hooks/useTaskNotifications';
+import AriaLiveMirror from './components/AriaLiveMirror';
 
 const { Sider, Content, Header } = Layout;
 
@@ -155,7 +156,7 @@ function MainLayout() {
       <a className="skip-link" href="#main-content">
         {t('header.skip')}
       </a>
-      <Sider width={232} className="app-sider">
+      <Sider width={232} breakpoint="lg" collapsedWidth="0" className="app-sider">
         <div className="app-logo">
           <div className="app-logo-badge">
             <ArgoMark size={30} />
@@ -298,6 +299,7 @@ function MainLayout() {
           />
         </Modal>
         <SecuritySettings open={securityOpen} onClose={() => setSecurityOpen(false)} />
+        <AriaLiveMirror />
       </Layout>
     </Layout>
   );
@@ -308,10 +310,13 @@ export default function App() {
 
   if (location.pathname === '/login') {
     return (
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
+      <>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </Routes>
+        <AriaLiveMirror />
+      </>
     );
   }
 

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time_utils import canonical_ts
 from app.models.audit_log import AuditLog
 from app.models.config import SystemConfig
 
@@ -36,7 +37,7 @@ def _canonical(row: AuditLog) -> str:
         "status_code": row.status_code,
         "ip": row.ip,
         "request_id": row.request_id,
-        "created_at": row.created_at.isoformat() if row.created_at else "",
+        "created_at": canonical_ts(row.created_at),
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
 

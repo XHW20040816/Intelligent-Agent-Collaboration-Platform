@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time_utils import iso_utc
 from app.models.permission import ProjectAcl
 from app.models.project import Project
 
@@ -47,7 +48,7 @@ async def list_acls(db: AsyncSession, project_id: str) -> list[dict]:
             "grantee_type": r.grantee_type,
             "grantee_id": r.grantee_id,
             "perm": r.perm,
-            "expires_at": r.expires_at.isoformat() if r.expires_at else "",
+            "expires_at": iso_utc(r.expires_at) or "",
         }
         for r in rows
     ]
@@ -80,7 +81,7 @@ async def grant(
         "grantee_type": row.grantee_type,
         "grantee_id": row.grantee_id,
         "perm": row.perm,
-        "expires_at": row.expires_at.isoformat() if row.expires_at else "",
+        "expires_at": iso_utc(row.expires_at) or "",
     }
 
 

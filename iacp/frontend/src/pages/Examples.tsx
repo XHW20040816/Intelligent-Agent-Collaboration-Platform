@@ -899,10 +899,8 @@ export default function Examples() {
         </Text>
       </div>
 
-      {/* 示例提示词与解析结果是业务内容，按"内容数据不翻译"原则排除在界面翻译层之外 */}
-      <div data-i18n-ignore>
-        <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} size="large" />
-      </div>
+      {/* 示例提示词已纳入界面翻译层；词条见 locales/uiText.ts */}
+      <Tabs activeKey={activeTab} onChange={setActiveTab} items={tabItems} size="large" />
     </div>
   );
 }

@@ -819,3 +819,115 @@ h5.ant-typography,
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ═══════════ 移动端 / 触屏适配 ═══════════ */
+
+/* 读屏镜像区域：aria-live 文本对视觉隐藏，仅供辅助技术读取 */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ─── 窄屏（手机 / 竖屏平板） ─── */
+@media (max-width: 768px) {
+  /* 内容区收窄留白，避免 38px 边距挤占内容宽度 */
+  .app-content {
+    margin: 12px;
+    padding: 18px 14px;
+  }
+
+  /* 侧栏由 antd Sider breakpoint 自动收起（collapsedWidth=0），
+     这里只保证收起态不占布局宽度 */
+  .app-sider.ant-layout-sider-collapsed {
+    box-shadow: none;
+  }
+
+  /* 表格在窄屏内横向滚动，而不是撑破页面 */
+  .ant-table-wrapper,
+  .ant-table-content,
+  .ant-table-body {
+    max-width: 100%;
+  }
+  .ant-table-content {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ant-table-content table.ant-table-fixed,
+  .ant-table-content table {
+    min-width: 640px;
+  }
+
+  /* 表单/筛选栏纵向堆叠 */
+  .ant-form-item {
+    margin-bottom: 14px;
+  }
+
+  /* 顶栏标题在窄屏截断，操作按钮允许换行 */
+  .app-header {
+    flex-wrap: wrap;
+    height: auto !important;
+    min-height: 56px;
+    padding-inline: 12px !important;
+    row-gap: 4px;
+    line-height: normal;
+  }
+  .app-header-title {
+    font-size: 15px !important;
+  }
+  /* 顶栏操作区（用户/状态/语言/安全/退出）在窄屏折行 */
+  .app-header .ant-space {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    justify-content: flex-end;
+    max-width: 100%;
+  }
+  .app-header .ant-space-item {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .app-header .header-user {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* iOS 聚焦输入框时禁止自动缩放（字号需 ≥ 16px） */
+  .ant-input,
+  .ant-input-affix-wrapper input,
+  .ant-select-selection-search-input,
+  textarea.ant-input {
+    font-size: 16px !important;
+  }
+
+  /* 弹窗占满可用宽度 */
+  .ant-modal {
+    max-width: calc(100vw - 16px);
+    margin: 8px auto;
+  }
+  .ant-modal .ant-modal-content {
+    padding: 16px;
+  }
+}
+
+/* ─── 触屏设备：放宽点击热区 ─── */
+@media (pointer: coarse) {
+  .ant-btn-sm,
+  .ant-tag {
+    min-height: 32px;
+  }
+  .ant-btn {
+    min-height: 40px;
+  }
+  .ant-menu-item {
+    min-height: 44px !important;
+    line-height: 44px !important;
+  }
+}

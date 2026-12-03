@@ -24,6 +24,9 @@ BASE = "http://testserver"
 async def _dispose_engine_between_loops():
     from app.core.redis_client import get_redis
 
+    # 进入用例前先丢弃上一个测试文件事件循环上的残留连接，
+    # 否则共享 engine 的池化连接带旧 loop 的 asyncpg 协议对象，pre-ping 报错
+    await engine.dispose()
     redis_client._pool = None
     redis_client._pubsub_pool = None
     redis_client._pubsub = None

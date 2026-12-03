@@ -5,7 +5,8 @@
  * 业务代码充斥 i18n 调用。这里在渲染结果上做一层"界面文案翻译"：
  * - 只翻译包含汉字的文本节点与 placeholder/title/aria-label/alt 属性；
  * - 词条缺失时保留原文（绝不出现空白或 key）；
- * - 业务示例数据、接口文档正文等"内容数据"用 data-i18n-ignore 显式排除；
+ * - 接口文档正文、用户业务数据等"内容数据"用 data-i18n-ignore 显式排除；
+ *   示例页（Examples）的示例提示词已纳入翻译，词条见 locales/uiText.ts；
  * - 切换回中文时按记录恢复原文，不依赖重新加载。
  *
  * 该层与 useI18n 的 t() 并存：导航、登录等关键文案仍走显式词条，保证
@@ -15,7 +16,8 @@ import { EN_TEXT } from './locales/uiText';
 
 const CJK = /[\u4e00-\u9fff]/;
 const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'] as const;
-const SKIP_SELECTOR = '[data-i18n-ignore], .monaco-editor, pre, code, script, style, textarea';
+// code 不在跳过列表：示例页的行内 code 片段（如页面名引用）也含界面文案
+const SKIP_SELECTOR = '[data-i18n-ignore], .monaco-editor, pre, script, style, textarea';
 
 /** 带数字的动态文案：整句无法做静态词条，用少量模式覆盖计数与汇总句。 */
 const PATTERNS: Array<[RegExp, string]> = [
@@ -34,6 +36,8 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/^即将心跳 (\d+)s$/, 'Heartbeat due in $1s'],
   [/^剩余 (\d+)s$/, '$1s remaining'],
   [/^(\d+)s 前应心跳，(\d+)s 后离线$/, 'Overdue by $1s, offline in $2s'],
+  // Examples 页子任务依赖提示（Tooltip title 为动态拼接，无法做静态词条）
+  [/^依赖: (.+)$/, 'Depends on: $1'],
   [/^心跳失联 (\d+)s$/, 'Heartbeat lost for $1s'],
 ];
 
