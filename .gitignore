@@ -22,6 +22,12 @@ chroma_db/
 *.bak
 *.db.bak.*
 
+# ── 技能库上游源码：seed_skills.py 只读各技能的 SKILL.md ─────────────
+# pptxgenjs 曾整包 vendored（46MB，含演示视频/图片/构建脚本），运行时
+# 无任何代码引用；这里只保留 SKILL.md 本体。
+iacp/backend/skills/pptxgenjs/*
+!iacp/backend/skills/pptxgenjs/SKILL.md
+
 # ── Node / 前端构建 ─────────────────────────────────────────────────
 node_modules/
 dist/
