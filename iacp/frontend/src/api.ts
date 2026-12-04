@@ -5,13 +5,15 @@ interface RetryConfig extends AxiosRequestConfig {
   _networkRetry?: number;
 }
 
-const ACCESS_TOKEN_KEY = 'iacp_access_token';
-const REFRESH_TOKEN_KEY = 'iacp_refresh_token';
+// ─── 登录态（HttpOnly Cookie 方案）──────────────────────────────────
+// token 由后端经 HttpOnly Cookie 下发并自动携带，前端不再读写
+// （XSS 无法窃取持久化凭据）；本地仅保留非敏感的用户信息供路由守卫
+// 与 UI 权限展示。401 时用 Cookie 静默刷新后重试。
 const USER_KEY = 'iacp_user';
+const REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
+let lastRefreshAt = 0;
 
 export const tokenStore = {
-  getAccess: () => localStorage.getItem(ACCESS_TOKEN_KEY),
-  getRefresh: () => localStorage.getItem(REFRESH_TOKEN_KEY),
   getUser: () => {
     try {
       return JSON.parse(localStorage.getItem(USER_KEY) || 'null');
@@ -20,14 +22,15 @@ export const tokenStore = {
     }
   },
   set: (access: string, refresh: string | null, user?: unknown) => {
-    localStorage.setItem(ACCESS_TOKEN_KEY, access);
-    if (refresh) localStorage.setItem(REFRESH_TOKEN_KEY, refresh);
+    // token 参数仅为保持调用方兼容：Cookie 由后端 Set-Cookie 写入
+    void access;
+    void refresh;
+    lastRefreshAt = Date.now();
     if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
   },
   setUser: (user: unknown) => localStorage.setItem(USER_KEY, JSON.stringify(user)),
   clear: () => {
-    localStorage.removeItem(ACCESS_TOKEN_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
+    // Cookie 由后端 /auth/logout 清除，这里只清本地用户快照
     localStorage.removeItem(USER_KEY);
   },
   ensureFreshAccessToken,
@@ -37,29 +40,23 @@ const api = axios.create({
   baseURL: '/api/v1',
   // 意图解析会同步调用 LLM，30s 容易超时
   timeout: 180000,
+  // Cookie 认证：所有请求自动携带 HttpOnly Cookie
+  withCredentials: true,
 });
 
-api.interceptors.request.use((config) => {
-  const token = tokenStore.getAccess();
-  if (token) {
-    (config.headers as Record<string, string>).Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
+let refreshPromise: Promise<boolean> | null = null;
 
-let refreshPromise: Promise<string | null> | null = null;
-
-async function refreshAccessToken(): Promise<string | null> {
-  const refreshToken = tokenStore.getRefresh();
-  if (!refreshToken) return null;
+/** 用 Cookie 里的 refresh token 静默续期；成功返回 true。 */
+async function refreshAccessToken(): Promise<boolean> {
   if (!refreshPromise) {
     refreshPromise = axios
-      .post('/api/v1/auth/refresh', { refresh_token: refreshToken })
+      // refresh_token 由 HttpOnly Cookie 携带，请求体留空
+      .post('/api/v1/auth/refresh', { refresh_token: '' }, { withCredentials: true })
       .then((res) => {
-        tokenStore.set(res.data.access_token, res.data.refresh_token || null);
-        return res.data.access_token as string;
+        lastRefreshAt = Date.now();
+        return Boolean(res.data?.access_token);
       })
-      .catch(() => null)
+      .catch(() => false)
       .finally(() => {
         refreshPromise = null;
       });
@@ -67,25 +64,11 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
-function getAccessTokenExpiry(token: string): number | null {
-  try {
-    const payload = token.split('.')[1];
-    if (!payload) return null;
-    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
-    const data = JSON.parse(atob(padded)) as { exp?: number };
-    return typeof data.exp === 'number' ? data.exp * 1000 : null;
-  } catch {
-    return null;
-  }
-}
-
-/** WebSocket 重连前调用：token 已过期或 30 秒内过期时先同步刷新。 */
-async function ensureFreshAccessToken(): Promise<string | null> {
-  const token = tokenStore.getAccess();
-  if (!token) return null;
-  const expiry = getAccessTokenExpiry(token);
-  if (expiry === null || expiry > Date.now() + 30_000) return token;
+/** WebSocket 连接检查：登录态缺失或刷新失败返回 false；
+ * 登录/上次刷新 10 分钟内不重复请求（access cookie 有效期 15 分钟）。 */
+async function ensureFreshAccessToken(): Promise<boolean> {
+  if (!tokenStore.getUser()) return false;
+  if (Date.now() - lastRefreshAt < REFRESH_COOLDOWN_MS) return true;
   return refreshAccessToken();
 }
 
@@ -115,16 +98,12 @@ api.interceptors.response.use(
     }
 
     if (err.response?.status === 401 && original && !isAuthRequest) {
-      if (!original._retry && tokenStore.getRefresh()) {
+      if (!original._retry && tokenStore.getUser()) {
         original._retry = true;
-        const newToken = await refreshAccessToken();
-        if (newToken) {
-          original.headers = original.headers || {};
-          original.headers.Authorization = `Bearer ${newToken}`;
-          return api(original);
-        }
+        const ok = await refreshAccessToken();
+        if (ok) return api(original);
       }
-      // 无 refresh token、刷新失败或重试后仍 401：清理登录态并回到登录页
+      // 无本地登录态、刷新失败或重试后仍 401：清理登录态并回到登录页
       tokenStore.clear();
       if (!window.location.pathname.startsWith('/login')) {
         window.location.href = '/login';
@@ -214,9 +193,9 @@ export const authApi = {
         return r.data;
       }),
   logout: async () => {
-    const refreshToken = tokenStore.getRefresh();
     try {
-      if (refreshToken) await api.post('/auth/logout', { refresh_token: refreshToken });
+      // refresh_token 由 HttpOnly Cookie 携带，后端同时清除两个 Cookie
+      await api.post('/auth/logout', {});
     } finally {
       tokenStore.clear();
     }
@@ -687,13 +666,9 @@ export const uploadApi = {
 
 // ─── WebSocket ──────────────────────────────────────────────────────
 
-export function createStatusWebSocket(accessToken = tokenStore.getAccess()): WebSocket {
+export function createStatusWebSocket(): WebSocket {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const token = accessToken;
   const wsUrl = `${protocol}//${window.location.host}/api/v1/ws`;
-  // 通过子协议传递 token，避免出现在 URL 与访问日志中
-  if (token) {
-    return new WebSocket(wsUrl, ['iacp-auth', token]);
-  }
+  // 认证凭据由同源握手自动携带的 HttpOnly Cookie 提供（后端 _ws_token 读取）
   return new WebSocket(wsUrl);
 }

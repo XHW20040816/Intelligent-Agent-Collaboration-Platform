@@ -9,11 +9,10 @@ const TINY_ZIP = Buffer.from(
 );
 
 async function seedProjects(page: import('@playwright/test').Page, count = 3) {
-  const token = await page.evaluate(() => localStorage.getItem('iacp_access_token'));
+  // 登录态在 HttpOnly Cookie 里，page.request 与浏览器上下文共享 Cookie
   const stamp = Date.now();
   for (let i = 0; i < count; i++) {
     const resp = await page.request.post('/api/v1/projects/upload', {
-      headers: { Authorization: `Bearer ${token}` },
       multipart: {
         file: {
           name: `mobile-seed-${stamp}-${i}.zip`,

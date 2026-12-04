@@ -164,14 +164,14 @@ export default function Executions() {
 
     const connect = async () => {
       if (closed) return;
-      const accessToken = await tokenStore.ensureFreshAccessToken();
+      const sessionOk = await tokenStore.ensureFreshAccessToken();
       if (closed) return;
-      if (!accessToken) {
+      if (!sessionOk) {
         message.error('登录状态已失效，无法建立实时连接');
         setUseWebSocket(false);
         return;
       }
-      ws = createStatusWebSocket(accessToken);
+      ws = createStatusWebSocket();
       wsRef.current = ws;
 
       ws.onopen = () => {

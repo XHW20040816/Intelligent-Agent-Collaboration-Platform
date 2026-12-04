@@ -346,7 +346,9 @@ export default function App() {
     );
   }
 
-  if (!tokenStore.getAccess()) {
+  if (!tokenStore.getUser()) {
+    // 登录态由 HttpOnly Cookie 承载，前端无法读取 token；
+    // 本地用户快照作为路由守卫，真实过期由 401 拦截器兜底回登录页
     return <Navigate to="/login" replace />;
   }
 

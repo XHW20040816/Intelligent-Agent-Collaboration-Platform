@@ -46,8 +46,6 @@ test.describe('键盘可访问性回归', () => {
   test('登录表单仅用键盘即可完成填写与提交', async ({ page, context }) => {
     await context.clearCookies();
     await page.goto('/login');
-    await page.evaluate(() => localStorage.removeItem('iacp_access_token'));
-    await page.goto('/login');
     await page.getByLabel('用户名').focus();
     await page.keyboard.type('admin');
     await page.keyboard.press('Tab');

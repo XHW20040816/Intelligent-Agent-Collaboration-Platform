@@ -14,6 +14,7 @@ from loguru import logger
 from sqlalchemy import select
 
 from app.core import jwt_keys
+from app.core.auth_cookies import ACCESS_COOKIE
 from app.core.redis_client import (
     CHANNEL_SUBTASK_STATUS,
     CHANNEL_SUBTASK_STREAM,
@@ -30,8 +31,9 @@ router = APIRouter(tags=["websocket"])
 def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
     """读取客户端 token。
 
-    优先从 `Sec-WebSocket-Protocol: iacp-auth, <token>` 读取，避免 token 出现在
-    URL 中被访问日志记录；同时保留 `?token=` 作为兼容旧客户端的回退方案。
+    优先级：`Sec-WebSocket-Protocol: iacp-auth, <token>`（显式传递）→
+    HttpOnly Cookie（浏览器同源握手自动携带，前端主通道）→
+    `?token=`（兼容旧客户端）。Cookie/query 不影响 accept 的子协议。
 
     返回 (token, 是否来自子协议)。
     """
@@ -39,6 +41,9 @@ def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
     protocols = [p.strip() for p in raw.split(",") if p.strip()]
     if len(protocols) >= 2 and protocols[0] == "iacp-auth":
         return protocols[1], True
+    cookie_token = (websocket.cookies.get(ACCESS_COOKIE) or "").strip()
+    if cookie_token:
+        return cookie_token, False
     return (websocket.query_params.get("token") or "").strip(), False
 
 
@@ -158,8 +163,9 @@ async def websocket_status(
 ):
     """WebSocket 实时状态推送。
 
-    连接需携带 access token：优先通过 `Sec-WebSocket-Protocol: iacp-auth, <token>`，
-    兼容旧客户端的 `?token=<access_token>`；未通过校验直接以 1008 关闭。
+    连接需携带 access token：优先 `Sec-WebSocket-Protocol: iacp-auth, <token>`，
+    其次 HttpOnly Cookie（浏览器同源握手自动携带），兼容旧客户端 `?token=`；
+    未通过校验直接以 1008 关闭。
     连接后自动订阅 task_status、subtask_status 与 subtask_stream（生成增量）
     三个 Redis 频道，普通用户只会收到自己任务的事件。
     """
