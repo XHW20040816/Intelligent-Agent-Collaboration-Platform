@@ -1,0 +1,130 @@
+name: K8s Runtime
+
+# 集群运行时验证：只在"真集群 + 真负载"下才成立的三个行为。
+#
+# 每小时跑一次没有意义：要构建 6.6GB 后端镜像、装 metrics-server、灌 400+ 条
+# 消息，单次 20~25 分钟。触发方式定为手动 + 每周一次，作为发版前的回归。
+#
+#   rollback：故意发一个坏 tag → 断言发布确实失败 → 走生产同一份回滚脚本
+#             （scripts/k8s_release.py）→ 断言镜像回到基线、Pod 恢复、修订号前进
+#   hpa     ：放开被本地 overlay 钉死的 1/1，压 CPU，断言副本被拉起
+#   kafka   ：停消费者 → 灌 300 条 → 断言积压成立 → 恢复消费者 → 断言归零
+#             → 杀消费 Pod 触发重平衡 → 再灌 120 条确认仍能消费
+#
+# 结果写入 k8s-evidence/*.json 并作为 artifact 归档。
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每周一 02:00（UTC+8）——周一早上能看到上周的回归结论
+    - cron: "0 18 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-runtime
+  cancel-in-progress: false
+
+env:
+  NAMESPACE: iacp
+
+jobs:
+  runtime:
+    name: 运行时验证（回滚 / HPA / Kafka）
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 创建 kind 集群
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: iacp
+
+      - name: 构建本地镜像
+        run: |
+          docker build --build-arg INSTALL_PRO_EXTRAS=1 \
+            -t iacp-backend:local -f iacp/backend/Dockerfile iacp/backend
+          docker build -t iacp-agents:local -f iacp/agents/Dockerfile iacp
+          docker build -t iacp-web:local -f iacp/frontend/Dockerfile iacp/frontend
+
+      - name: 导入镜像并释放宿主副本
+        run: |
+          kind load docker-image iacp-backend:local iacp-agents:local iacp-web:local --name iacp
+          # runner 根分区 ~14GB，宿主这份与节点副本叠加会把 kubelet 逼到 DiskPressure
+          docker image prune -af
+          df -h /
+
+      - name: 准备命名空间与 Secret
+        run: |
+          kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic iacp-secrets -n "$NAMESPACE" \
+            --from-literal=DATABASE_URL="postgresql+asyncpg://postgres:ci-pass@postgres:5432/iacp" \
+            --from-literal=POSTGRES_PASSWORD="ci-pass" \
+            --from-literal=JWT_SECRET_KEY="$(openssl rand -hex 32)" \
+            --from-literal=ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+            --from-literal=BOOTSTRAP_ADMIN_TOKEN="$(openssl rand -hex 16)" \
+            --from-literal=AGENT_TOKEN="$(openssl rand -hex 16)" \
+            --from-literal=AGENT_TASK_TOKEN="$(openssl rand -hex 16)" \
+            --from-literal=NEO4J_PASSWORD="ci-neo4j-pass" \
+            --from-literal=NEO4J_AUTH="neo4j/ci-neo4j-pass"
+
+      - name: 安装 metrics-server
+        run: |
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.7.2/components.yaml
+          # kind 的 kubelet 用自签证书，metrics-server 默认校验会失败
+          kubectl patch deployment metrics-server -n kube-system --type=json \
+            -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl rollout status deployment/metrics-server -n kube-system --timeout=180s
+          for i in $(seq 1 30); do
+            if kubectl top pods -n "$NAMESPACE" >/dev/null 2>&1; then
+              echo "指标可用"; break
+            fi
+            sleep 10
+          done
+          kubectl top pods -n "$NAMESPACE" | head -5
+
+      - name: 部署（与生产同一份发布脚本）
+        working-directory: iacp
+        run: |
+          python scripts/k8s_release.py deploy \
+            --namespace "$NAMESPACE" \
+            --overlay deploy/k8s/overlays/local \
+            --json-out ../k8s-evidence/release.json \
+            --baseline-out /tmp/baseline.json
+
+      - name: 部署契约验证
+        working-directory: iacp
+        run: python scripts/k8s_verify.py --namespace "$NAMESPACE" --json-out ../k8s-evidence/kind.json
+
+      - name: 运行时验证（回滚 / HPA / Kafka）
+        working-directory: iacp
+        run: |
+          python scripts/k8s_runtime_verify.py all \
+            --namespace "$NAMESPACE" \
+            --timeout 240 \
+            --json-out ../k8s-evidence/runtime.json
+
+      - name: 归档证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k8s-runtime-evidence
+          path: k8s-evidence/
+          retention-days: 30
+
+      - name: 失败时收集现场
+        if: failure()
+        run: |
+          kubectl get pods,deploy,hpa,jobs -n "$NAMESPACE" -o wide || true
+          kubectl describe hpa -n "$NAMESPACE" || true
+          kubectl get events -n "$NAMESPACE" --sort-by=.lastTimestamp | tail -40 || true
+          kubectl logs -n "$NAMESPACE" -l app=iacp-api --tail=100 --all-containers || true
+          kubectl logs -n "$NAMESPACE" -l app=pro-worker --tail=100 --all-containers || true
+          kubectl logs -n kube-system -l k8s-app=metrics-server --tail=50 || true
+          df -h / || true

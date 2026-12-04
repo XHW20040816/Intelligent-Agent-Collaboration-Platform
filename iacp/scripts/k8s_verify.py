@@ -54,13 +54,16 @@ class ClusterError(RuntimeError):
     """kubectl 不可用或集群不可达。"""
 
 
-def kubectl(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def kubectl(
+    *args: str, check: bool = True, stdin: str | None = None
+) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(
         ["kubectl", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
         errors="replace",
+        input=stdin,
     )
     if check and proc.returncode != 0:
         raise ClusterError(f"kubectl {' '.join(args)} 失败: {proc.stderr.strip()}")
