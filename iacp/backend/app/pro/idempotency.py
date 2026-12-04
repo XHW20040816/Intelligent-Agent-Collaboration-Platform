@@ -67,19 +67,34 @@ async def begin(
     return row, True
 
 
-async def complete(db: AsyncSession, key: str, result_ref: dict | None = None) -> None:
+async def complete(
+    db: AsyncSession,
+    key: str,
+    result_ref: dict | None = None,
+    *,
+    commit: bool = True,
+) -> None:
+    """标记完成；commit=False 时与调用方的事务一起提交（Pro 节点终态原子化）。"""
     row = await get_record(db, key)
     if row is None:
         return
     row.status = "completed"
     row.result_ref = result_ref or {}
-    await db.commit()
+    if commit:
+        await db.commit()
 
 
-async def fail(db: AsyncSession, key: str, error: str = "") -> None:
+async def fail(
+    db: AsyncSession,
+    key: str,
+    error: str = "",
+    *,
+    commit: bool = True,
+) -> None:
     row = await get_record(db, key)
     if row is None:
         return
     row.status = "failed"
     row.result_ref = {"error": error[:500]}
-    await db.commit()
+    if commit:
+        await db.commit()

@@ -192,8 +192,16 @@ spec:
         - name: neo4j
           image: neo4j:5-community
           env:
+            # 与 iacp-secrets 的 NEO4J_PASSWORD 对齐，避免演示库密码与后端不一致
+            - name: NEO4J_USER
+              value: neo4j
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: NEO4J_PASSWORD
             - name: NEO4J_AUTH
-              value: neo4j/CHANGE_ME
+              value: "$(NEO4J_USER)/$(NEO4J_PASSWORD)"
             - name: NEO4J_server_memory_heap_initial__size
               value: 256m
             - name: NEO4J_server_memory_heap_max__size

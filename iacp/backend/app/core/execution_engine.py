@@ -146,6 +146,18 @@ async def _fail_task(task_id: str, reason: str) -> None:
             task = result.scalar_one_or_none()
             if task and task.status in ("pending", "running"):
                 task.status = "failed"
+                # 失败也是一种业务状态变更：与正常推进一样递增版本，
+                # 并保留真实档位/引擎版本，避免前端把 Pro 失败事件标成 flash。
+                task.state_version = int(task.state_version or 0) + 1
+                profile = task.runtime_profile or "flash"
+                engine_version = task.engine_version or (
+                    "pro-langgraph-v1" if profile == "pro" else "flash-dag-v1"
+                )
+                event_extra = {
+                    "runtime_profile": profile,
+                    "engine_version": engine_version,
+                    "state_version": int(task.state_version),
+                }
                 logger.error(f"任务 {task_id} 失败: {reason[:500]}")
 
                 unfinished = await db.execute(
@@ -181,9 +193,11 @@ async def _fail_task(task_id: str, reason: str) -> None:
                     )
 
                 await db.commit()
-                await publish_task_status(task_id, "failed")
+                await publish_task_status(task_id, "failed", extra=event_extra)
                 for sid in subtask_ids:
-                    await publish_subtask_status(task_id, sid, "failed")
+                    await publish_subtask_status(
+                        task_id, sid, "failed", extra=event_extra
+                    )
     except Exception:
         logger.exception(f"任务 {task_id} 标记失败时再次异常")
 

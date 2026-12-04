@@ -23,10 +23,15 @@ async def trace_concept_graph(
 
     Neo4j 未启用时返回 enabled=false 的空结果，主链路不受影响。
     """
-    require_user(request)
+    user = require_user(request)
     from app.pro.extensions import trace_concept
 
-    return await trace_concept(concept_id, depth=depth)
+    return await trace_concept(
+        concept_id,
+        depth=depth,
+        owner_id=user.get("id"),
+        allow_all=user.get("role") == "admin",
+    )
 
 
 

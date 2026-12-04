@@ -85,6 +85,21 @@ jobs:
         working-directory: iacp/frontend
         run: npm run build
 
+  deploy-config:
+    name: 部署清单静态校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: 校验 docker compose
+        run: docker compose -f iacp/docker-compose.yml config -q
+      - name: 校验 k8s 清单
+        run: |
+          pip install PyYAML==6.0.3
+          python iacp/scripts/validate_manifests.py
+
   e2e:
     name: Playwright 端到端
     runs-on: ubuntu-latest

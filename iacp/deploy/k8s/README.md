@@ -6,7 +6,9 @@
 ## 1. 前置条件
 
 - Kubernetes 1.27+，已安装 ingress-nginx（可选）与 metrics-server（HPA 需要）；
-- 共享存储类支持 `ReadWriteMany`（API/Worker 共享 `/app/uploads` 项目产物）；
+- 共享存储类支持 `ReadWriteMany`（API/Worker 共享 `/app/uploads` 项目产物）。
+  集群默认 StorageClass 不是 RWX 时，需在 `api.yaml` 的 PVC 上显式设置
+  `storageClassName`；只有 RWO 时请改用对象存储或单副本部署；
 - 生产建议使用托管 PostgreSQL / Redis / Kafka / Neo4j；`infra-dev.yaml` 仅用于演示集群。
 
 ## 2. 构建镜像
@@ -43,18 +45,23 @@ kubectl apply -k deploy/k8s
 | `PRO_LANGGRAPH_ENABLED` | `true` | 未安装依赖时自动回退 |
 | `NEO4J_ENABLED` | `true` | 关闭后同步 Worker 空转 |
 | `ORPHAN_REQUEUE_MAX_ATTEMPTS` | `3` | 崩溃重投上限 |
+| `SKIP_MIGRATIONS` | `1` | API/Worker 跳过迁移，只由 migrate Job 执行 |
+| `PRO_IDEMPOTENCY_RETENTION_DAYS` | `7` | 幂等记录保留期 |
+| `PRO_OUTBOX_RETENTION_DAYS` | `7` | 已发布/失败 Outbox 保留期 |
+| `PRO_CHECKPOINT_RETENTION_DAYS` | `30` | Checkpoint 保留期 |
 
 Worker 通过 `WORKER_KIND` 选择主循环，取值：
 `flash_worker` / `pro_worker` / `relay_worker` / `notification_worker` /
-`knowledge_worker` / `neo4j_worker`。
+`knowledge_worker` / `neo4j_worker`。所有 Worker 都配置了
+`livenessProbe/readinessProbe`（`kill -0 1`），进程退出即被重建。
 
 ## 5. 伸缩与容量
 
 - Flash Worker 按 Redis 队列深度 + CPU 扩容（示例 HPA 用 CPU，队列指标需 Prometheus Adapter）；
 - Pro Worker 并行度受 Kafka 分区数限制，扩容前先扩分区；
 - API 与 Worker 的数据库连接数需按 `WEB_CONCURRENCY × (8+12)` 与 PG `max_connections` 对齐；
-- `outbox-relay` 建议单副本或按 `SKIP LOCKED` 分片，避免同事件重复发布（消费端按
-  `event_id` 幂等，重复可容忍但不建议）。
+- `outbox-relay` 支持多副本：Relay 先用 `SKIP LOCKED` + `available_at` 租约认领批次，
+  再在事务外发布；重复投递由消费端按 `event_id` 去重。仍建议先按单副本运行观察延迟。
 
 ## 6. 观测与告警
 

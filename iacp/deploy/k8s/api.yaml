@@ -102,6 +102,10 @@ metadata:
   name: iacp-uploads
   namespace: iacp
 spec:
+  # 前提：集群必须提供支持 ReadWriteMany 的 StorageClass（NFS/CephFS/云文件存储）。
+  # 未配置 storageClassName 时使用集群默认 StorageClass；若默认不是 RWX，
+  # 请显式指定，例如：
+  # storageClassName: nfs-client
   accessModes: ["ReadWriteMany"]
   resources:
     requests:

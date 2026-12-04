@@ -119,6 +119,13 @@ class Settings(BaseSettings):
     outbox_relay_interval_seconds: float = 1.0
     outbox_relay_batch: int = 50
     outbox_max_retries: int = 10
+    # Relay 认领批次后的租约：发布在事务外进行，租约内不会被其他 Relay 重复认领
+    outbox_lease_seconds: int = 60
+    # Pro 持久化数据保留期（幂等记录 / 已发布 Outbox / Checkpoint）
+    pro_idempotency_retention_days: int = 7
+    pro_outbox_retention_days: int = 7
+    pro_checkpoint_retention_days: int = 30
+    pro_retention_enabled: bool = True
     # 事件总线：auto = 配置了 Kafka 且依赖可用则用 Kafka，否则 Redis Streams
     event_bus: str = "auto"
     kafka_bootstrap_servers: str = ""

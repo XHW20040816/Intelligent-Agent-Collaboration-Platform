@@ -33,6 +33,9 @@ x-pro-env: &pro-env
 x-worker-base: &worker-base
   image: iacp-backend
   depends_on:
+    # 等 backend 先完成迁移并健康：Worker 不跑迁移，提前启动会撞未建表
+    backend:
+      condition: service_healthy
     postgres:
       condition: service_healthy
     redis:

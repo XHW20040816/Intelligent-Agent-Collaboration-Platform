@@ -65,8 +65,8 @@ backend/app/
 | `iacp.execution.requested` | API（同事务 Outbox）/ 看门狗重投 | Pro Worker |
 | `iacp.execution.cancel_requested` | API 取消接口 | Pro Worker |
 | `iacp.task.status_changed` | Pro 图节点、Flash 通知适配 | Notification Worker |
-| `iacp.knowledge.organize_requested` | 后续知识整理触发点 | Knowledge Worker |
-| `iacp.ontology.changed` | 后续本体变更触发点 | Neo4j Sync Worker |
+| `iacp.knowledge.organize_requested` | Pro 图节点完成（含 owner_id/节点/产物） | Knowledge Worker |
+| `iacp.ontology.changed` | Pro 图节点完成（agent 概念 + owner_id） | Neo4j Sync Worker |
 
 信封：
 
@@ -91,14 +91,26 @@ backend/app/
 
 ## 5. 恢复与幂等
 
-1. **Outbox**：`execution.requested` 与 `running` 状态同一事务提交；Relay 失败按指数退避重试，
-   超过 `OUTBOX_MAX_RETRIES` 标记 failed 并保留错误。
+1. **Outbox**：`execution.requested` 与 `running` 状态同一事务提交。Relay 采用
+   “短事务认领批次（`available_at` 租约）→ 事务外发布 → 独立短事务回写”，
+   不在持锁事务里做网络调用；失败按指数退避重试，超过 `OUTBOX_MAX_RETRIES`
+   标记 failed 并保留错误。发布成功但回写失败时最多重复投递，消费端按
+   `event_id` 去重。
 2. **Pro Checkpoint**：每个节点完成后写 `pro_checkpoints`（图状态 + state_version），
    Worker 重启后从最近 Checkpoint 继续；Task/SubTask 仍是查询事实源。
 3. **节点幂等**：键为 `execution_id:node_id:invocation_seq`。已完成记录直接复用输出，
-   不会重复调用 Agent；崩溃发生在“副作用完成、状态未落库”时也能收敛。
-4. **Flash 恢复**：看门狗检测执行心跳消失后，原子 `running → pending` 并重投，
+   不会重复调用 Agent；节点终态、`state_version`、Outbox 与幂等记录在**同一事务**提交。
+4. **节点异常重投**：基础设施异常按 `dispatch_attempts` 重试，未超过
+   `ORPHAN_REQUEUE_MAX_ATTEMPTS` 时在同一编排循环内重跑，超限才收敛为 failed。
+5. **取消竞态**：节点执行完成写回前复查取消信号；任务已取消时不覆盖 cancelled
+   终态，也不补发 completed 子任务事件。
+6. **Flash 恢复**：看门狗检测执行心跳消失后，原子 `running → pending` 并重投，
    未完成子任务重置 pending、已完成/已取消保留。
+7. **Flash state_version**：事件缺省版本由 Redis `INCR iacp:statever:{task_id}`
+   生成（TTL 7 天），Redis 不可用回退 0，前端仍可按版本丢弃旧消息。
+8. **保留期清理**：`idempotency_records` 按 `expires_at`、`outbox_events` 按
+   已发布/失败状态、`pro_checkpoints` 按更新时间周期清理，与 messages 清理共用
+   维护循环，并用 Redis leader 锁保证多副本只有一个进程执行。
 
 ## 6. 扩展隔离
 
@@ -111,6 +123,12 @@ backend/app/
 | CrewAI | `PRO_CREWAI_ENABLED=true` | 使用内置四阶段文档流水线 |
 
 扩展失败只记录日志，不改变 Task/SubTask/Checkpoint；图服务可由事件全量重建。
+
+**能力标签必须诚实**：`plan_with_review` 返回的 `backend` 固定为实际执行的
+`builtin-debate`，`autogen_available/autogen_enabled` 只表示依赖与开关状态；
+`generate_document` 同理返回 `builtin-flow` 与 `crewai_available/crewai_enabled`。
+AutoGen/CrewAI 目前是**可选适配器**，没有强制接入 Pro 图主链路，不能因为安装了
+依赖就在响应/文档里声称已使用。
 
 ## 7. 验收命令
 
@@ -138,5 +156,13 @@ docker compose logs -f outbox-relay pro-worker notification-worker
   Compose 才启用真实 Kafka/Neo4j。
 - **AutoGen / CrewAI**：依赖未进入基础镜像；内置规划/文档流水线是确定性回退，
   真实模型效果需配置模型凭据后人工验收，不能由单元测试证明。
-- **Neo4j 是只读投影**：不是任务事实源，允许延迟与重建；不做写回。
+- **Neo4j 是只读投影**：不是任务事实源，允许延迟与重建；不做写回。概念节点以
+  `(concept_id, owner_id)` 为键，多用户不会共享同一节点导致证据串读。
 - **Kafka 单节点**：Compose/K8s 示例仅用于演示；生产需多副本或托管 Kafka。
+  单分区下同一任务的并行度受分区数限制。
+- **Pro 单任务串行**：一个 Pro 图在同一任务内按依赖顺序推进节点，不追求单任务内
+  并行；并行度来自多任务并发。
+- **Compose `deploy.replicas`**：普通 `docker compose` 不应用该字段，需要多副本时
+  用 `docker compose up --scale flash-worker=N`；K8s 的 `replicas` 正常生效。
+- **K8s 上传卷**：`iacp-uploads` 声明 `ReadWriteMany`，集群必须提供 RWX StorageClass
+  （NFS/CephFS/云文件存储）；只有 RWO 时需要改用对象存储或单副本部署。

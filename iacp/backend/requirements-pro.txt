@@ -9,7 +9,8 @@
 # 需要真实多智能体规划/文档流水线时再单独安装，并在环境变量中显式开启：
 #   PRO_AUTOGEN_ENABLED=true
 #   PRO_CREWAI_ENABLED=true
-aiokafka>=0.10,<1.0
-neo4j>=5.20,<6.0
-langgraph>=0.2,<1.0
-langchain-core>=0.3,<1.0
+# 精确锁定：可选镜像与生产 Worker 行为必须可复现，避免范围版本解析漂移
+aiokafka==0.11.0
+neo4j==5.26.0
+langgraph==0.2.60
+langchain-core==0.3.28

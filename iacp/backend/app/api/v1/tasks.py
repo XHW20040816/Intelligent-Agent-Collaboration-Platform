@@ -37,9 +37,17 @@ async def create_task(
     idem_key = None
     if idempotency_key:
         idem_key = f"api:task:{user['id']}:{idempotency_key[:120]}"
+        incoming_hash = idempotency.request_hash(data.model_dump())
         existing = await idempotency.get_record(db, idem_key)
         if existing is not None:
             if existing.status == "completed":
+                # 同一 Key 必须对应同一请求：参数变了说明客户端复用了 Key，
+                # 直接返回旧任务会让调用方以为新请求成功（静默丢任务）。
+                if existing.request_hash and existing.request_hash != incoming_hash:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="相同 Idempotency-Key 的请求参数不一致",
+                    )
                 task_id = (existing.result_ref or {}).get("task_id")
                 if task_id:
                     task = await get_task(db, task_id)
@@ -48,7 +56,7 @@ async def create_task(
         _, first = await idempotency.begin(
             db,
             idem_key,
-            req_hash=idempotency.request_hash(data.model_dump()),
+            req_hash=incoming_hash,
             owner_id=user["id"],
         )
         if not first:
@@ -66,6 +74,11 @@ async def create_task(
         if idem_key:
             await idempotency.fail(db, idem_key, str(exc))
         raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        # 任何创建失败都要释放幂等记录（否则同 Key 重试永远 409 processing）
+        if idem_key:
+            await idempotency.fail(db, idem_key, f"{type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=500, detail="创建任务失败") from exc
 
     if idem_key:
         await idempotency.complete(db, idem_key, {"task_id": task.id})
