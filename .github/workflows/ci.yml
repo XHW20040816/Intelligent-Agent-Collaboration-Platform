@@ -94,7 +94,11 @@ jobs:
         with:
           python-version: '3.11'
       - name: 校验 docker compose
-        run: docker compose -f iacp/docker-compose.yml config -q
+        run: |
+          docker compose -f iacp/docker-compose.yml config -q
+          ENV_FILE=.env.production.example docker compose \
+            -f iacp/deploy/aliyun/docker-compose.prod.yml \
+            --env-file iacp/deploy/aliyun/.env.production.example config -q
       - name: 校验 k8s 清单
         run: |
           pip install PyYAML==6.0.3

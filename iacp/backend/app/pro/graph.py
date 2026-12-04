@@ -483,7 +483,10 @@ async def run_pro_execution(task_id: str, preclaimed: bool = False) -> dict:
         )
         return {"status": state.get("current_node"), "backend": state.get("graph_backend")}
     except asyncio.CancelledError:
-        await _fail_task(task_id, "Pro 执行被取消")
+        # 进程关闭 / 用户取消：不把 running 直接判 failed。
+        # 用户取消时 API 已把任务置为 cancelled；进程关闭时保留 running，
+        # 由心跳看门狗按重投上限恢复，避免每次滚动发布都制造一批失败任务。
+        logger.warning(f"[Pro] 任务 {task_id} 执行协程被取消，保留状态交给取消信号/看门狗")
         raise
     except Exception as exc:  # noqa: BLE001
         logger.exception(f"[Pro] 任务 {task_id} 执行异常")
