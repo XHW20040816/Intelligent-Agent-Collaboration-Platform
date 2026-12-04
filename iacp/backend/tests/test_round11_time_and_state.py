@@ -154,9 +154,9 @@ async def test_intermediate_transition_respects_cancelled():
 
 def test_background_execution_task_is_strongly_referenced():
     """事件循环只弱引用任务，必须自行持有，否则执行中途可能被 GC 掉。"""
-    from app.api.v1 import executions
+    from app.core import execution_runner
 
-    src = inspect.getsource(executions.start_execution)
+    src = inspect.getsource(execution_runner.dispatch_background)
     assert "_background_tasks.add(bg_task)" in src
     assert "_background_tasks.discard(t)" in src
 
@@ -205,10 +205,10 @@ async def test_double_start_second_call_returns_409(monkeypatch):
     task_id, owner = f"r11-start-{suffix}", f"r11-owner-{suffix}"
     started: list[tuple[str, bool]] = []
 
-    async def fake_run(task_id_: str, preclaimed: bool = False):
+    def fake_run(task_id_: str, preclaimed: bool = False):
         started.append((task_id_, preclaimed))
 
-    monkeypatch.setattr(executions, "_run_execution_with_timeout", fake_run)
+    monkeypatch.setattr(executions, "dispatch_background", fake_run)
     try:
         async with factory() as db:
             db.add(Task(id=task_id, owner_id=owner, dag_definition={}, status="pending"))

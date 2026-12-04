@@ -3,8 +3,9 @@
 机制：
 - 看门狗周期统计排队中的子任务数（queue depth）；
 - 深度超过 scale_up_threshold → 把 paused 的同类型 Agent 恢复 online（扩容）；
-- 深度低于 scale_down_threshold 且 Agent 空闲超过 idle_minutes → 暂停为
-  paused（缩容）：心跳保持、调度器跳过，不销毁进程，扩容时立即恢复；
+- 深度低于 scale_down_threshold 且 Agent 真正空闲超过 idle_minutes → 暂停为
+  paused（缩容）：判据是「没有在跑的子任务」+「最近一次任务结束已超阈值」，
+  心跳保持、调度器跳过，不销毁进程，扩容时立即恢复；
 - 动作事件写入 Redis 列表（TTL 保留），供运维接口/前端查看。
 
  paused 是调度器感知的"软下线"：单机部署下自动拉起/杀掉 Agent 进程
@@ -70,18 +71,31 @@ async def evaluate(db: AsyncSession) -> dict:
             await db.commit()
             logger.warning(f"[Autoscaler] 队列积压 {depth}，已恢复 {len(actions)} 个暂停实例")
     elif depth <= settings.autoscaler_scale_down_threshold:
-        # 缩容：空闲超时的 online 实例暂停（每轮至多 1 个，避免振荡）
+        # 缩容：真正空闲的 online 实例暂停（每轮至多 1 个，避免振荡）。
+        # 空闲判据不能用心跳：正常 Agent 会持续续心跳，"在线且很久没心跳"
+        # 不存在。改为「没有在跑的子任务」+「最近一次任务结束已超过空闲阈值」，
+        # 从未跑过任务的实例以创建时间起算，避免刚上线就被暂停。
         idle_before = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
             minutes=settings.autoscaler_idle_minutes
         )
+        busy_subtask = (
+            select(SubTask.id)
+            .where(
+                SubTask.agent_id == Agent.id,
+                SubTask.status.in_(("pending", "queued", "running", "healing", "verifying", "waiting")),
+            )
+            .exists()
+        )
+        idle_since = func.coalesce(Agent.last_task_finished_at, Agent.created_at)
         idle = (
             await db.execute(
                 select(Agent)
                 .where(
                     Agent.status == AgentStatus.ONLINE.value,
-                    Agent.last_heartbeat < idle_before,
+                    ~busy_subtask,
+                    idle_since < idle_before,
                 )
-                .order_by(Agent.last_heartbeat.asc())  # 最空闲的先暂停
+                .order_by(idle_since.asc())  # 最久没干活的先暂停
                 .limit(1)
             )
         ).scalars().first()

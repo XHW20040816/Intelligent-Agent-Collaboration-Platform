@@ -1,20 +1,20 @@
 # IACP 测试文档
 
 > 项目：IACP 智能体协同平台（Intelligent Agent Collaboration Platform）
-> 更新日期：2026-12-03
+> 更新日期：2026-12-04
 
 ## 1. 测试体系总览
 
 | 层级 | 框架 | 规模 | 运行入口 |
 | --- | --- | --- | --- |
-| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 66 个测试模块，510 条收集（**509 passed / 1 skipped**） | `iacp/backend` 下 `python -m pytest tests` |
-| 前端组件测试 | Vitest + Testing Library | 9 个测试文件 | `iacp/frontend` 下 `npm test` |
+| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 67 个测试模块，515 条收集（**514 passed / 1 skipped**） | `iacp/backend` 下 `python -m pytest tests` |
+| 前端组件测试 | Vitest + Testing Library | 9 个测试文件 | `iacp/frontend` 下 `npm run test:coverage` |
 | 前端静态检查 | ESLint / Prettier / lint-staged | 全量源码 | `npm run lint` |
-| 端到端测试（E2E） | Playwright | 8 个 spec，**26 条用例** | `iacp/frontend` 下 `npm run e2e` |
+| 端到端测试（E2E） | Playwright | 8 个 spec，**26 条用例**（另 1 条 `LIVE_MODEL=1` 真实链路用例，默认跳过） | `iacp/frontend` 下 `npm run e2e` |
 | 后端静态检查 | Ruff（版本锁定 0.8.4） | `app scripts tests` | `ruff check app scripts tests` |
 | 变异测试 | mutmut（build_changes 专项） | 1 个专项测试集 | `test_build_changes_mutation.py` |
 
-覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **64.48%**。
+覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **65.34%**（6837/10463）。
 
 依赖锁定：`iacp/backend/requirements.lock` 以 pip 约束文件（`-c`）方式将直接依赖锁定为验证过的精确版本，CI 两个后端相关 job 安装依赖时统一施加，防止解析漂移（Ruff 未锁版本导致 CI 失败事件的制度化防线）。
 
@@ -49,7 +49,8 @@
 | `test_llm_client.py` / `test_rag.py` / `test_kms.py` | LLM 客户端、RAG 检索、KMS 密钥源抽象（file/env 后端）及其接入 jwt_keys 主链路（含只读后端轮换跳过） |
 | `test_validator.py` | 执行结果验证器 |
 | `test_self_healing.py` | 自愈模块：断路器、降级策略、自适应参数 |
-| `test_autoscaler.py` / `test_scheduler_version.py` | 扩缩容看门狗、调度器版本协商与暂停过滤 |
+| `test_autoscaler.py` / `test_scheduler_version.py` | 扩缩容看门狗（空闲判据用 `last_task_finished_at`，心跳新鲜但刚干完活的实例不会被暂停）、调度器版本协商与暂停过滤 |
+| `test_task_queue.py` | 任务持久化队列：Task+SubTask 原子创建（中途异常不留空任务）、孤儿任务自动重投（running→pending 累计次数）、超上限才收敛 failed |
 | `test_metrics_smoothing.py` | 成功率贝叶斯平滑（冷启动/低样本权重稳定） |
 | `test_health.py` | 健康检查端点 |
 | `test_execution_contracts.py` | 执行结果契约（信封结构与回退语义） |
@@ -76,7 +77,20 @@
 - `test_build_changes_mutation.py`：`build_changes` 字段级 diff 专项测试集，作为 mutmut 变异测试的 runner 目标，衡量 diff 逻辑对等价变异体的鲁棒性。
 - `test_build_changes_copy_sync.py`：守护测试，保证变异目标副本与真实实现逐字同步，防止双源漂移。
 
+### 2.5 真实模型全链路验收（可选）
+
+CI 的 E2E 会拦截业务接口返回桩数据，证明的是"页面与接口流程可用"。要证明"多 Agent 真能拼出可编译项目"，在配好模型 Key、后端与 Agent 已启动的本地/预发环境运行：
+
+```bash
+cd iacp/backend
+python scripts/live_fullchain_check.py      # 走真实 /intents → /tasks → /executions 全链路
+```
+
+脚本输出意图解析耗时、子任务完成率、项目文件数与各验证阶段错误数；任务未达 `completed` 时以非零码退出。前端对应有一条 `LIVE_MODEL=1` 的 Playwright 用例（`e2e/fullchain.spec.ts`），默认跳过。
+
 ## 3. 前端组件测试（Vitest）
+
+> 项目 IDE 已并入主前端（`/ide`），只读的 `iacp/ide-frontend` 已移除，前端只保留一套 API/登录/编辑器代码。
 
 | 测试文件 | 覆盖内容 |
 | --- | --- |
@@ -103,7 +117,7 @@
 | `mobile.spec.ts` | 2 | 390×844 视口：窄屏无横向溢出、侧栏收起（轮询等待 antd 0.2s 宽度过渡落定）、表格容器内横向滚动 |
 | `i18n.spec.ts` | 2 | 登录页英文切换、15 个页面无残留中文文案 |
 | `draft.spec.ts` | 1 | 意图离线草稿：刷新恢复、丢弃后不再提示 |
-| `fullchain.spec.ts` | 1 | 意图提交 → 编排 → 任务完成态可视化全链路 |
+| `fullchain.spec.ts` | 1（+1 可选） | 桩模式：意图提交 → 编排 → 任务完成态可视化全链路；`LIVE_MODEL=1` 时改跑真实模型全链路（默认跳过） |
 
 E2E 数据准备：CI 用全新库走 Alembic 迁移 + `scripts/seed_e2e_users.py` 建 admin/demo_user；`mobile.spec.ts` 内置 `seedProjects()` 经 `/api/v1/projects/upload` 用最小合法 ZIP 种项目，保证表格断言在空库下有据可依。
 
@@ -114,7 +128,7 @@ E2E 数据准备：CI 用全新库走 Alembic 迁移 + `scripts/seed_e2e_users.p
 | Job | 环境 | 步骤 |
 | --- | --- | --- |
 | 后端 pytest | Python 3.11 + PostgreSQL 16 + Redis 7 service 容器 | 装依赖（`-c requirements.lock` 锁定版本）→ Ruff（0.8.4）→ Alembic 迁移 → 导入技能库 → pytest + 覆盖率门禁（≥55%） |
-| 前端 lint / 组件测试 / 构建 | Node 22 | `npm ci` → ESLint → Vitest → `npm run build` |
+| 前端 lint / 组件测试 / 构建 | Node 22 | `npm ci` → ESLint → `npm run test:coverage`（v8 覆盖率阈值生效）→ `npm run build` |
 | Playwright 端到端 | Node 22 + Python 3.11 + PG/Redis 容器 | 装依赖（`-c requirements.lock`）→ 安装 Chromium（`--with-deps`）→ 迁移 → 启动后端（健康检查等待）→ `seed_e2e_users.py` → `npm run e2e`（CI 下 1 次重试） → 失败上传 playwright-report |
 
 ## 6. 本地运行方式
@@ -128,9 +142,9 @@ set SECRET_KEY=ci-test-secret
 set BOOTSTRAP_ADMIN_TOKEN=ci-bootstrap-token
 venv\Scripts\python.exe -m pytest tests --cov=app --cov-fail-under=55
 
-# 前端组件测试与构建
+# 前端组件测试（含覆盖率阈值）与构建
 cd iacp/frontend
-npm test
+npm run test:coverage
 npm run build
 
 # E2E（CI 等价模式：Chromium + 8010 后端；本地复现可用 8011 实例）

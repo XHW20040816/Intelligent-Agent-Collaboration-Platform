@@ -66,8 +66,10 @@ async def create_task_from_intent(
         status="pending",
     )
     db.add(task)
-    await db.commit()
-    await db.refresh(task)
+    # 只 flush 拿 task.id，不提交：Task 与 SubTask 必须在同一事务里落库。
+    # 之前先 commit Task 再逐条插子任务，中途异常会留下"没有子任务的任务"，
+    # 前端看到一条永远无法执行的空任务。
+    await db.flush()
 
     for node in dag.nodes:
         matched = await _match_best_agent(node.description, node.agent_type, agents_by_type)

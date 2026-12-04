@@ -1,0 +1,197 @@
+"""LLM 输出解析：把 Agent 返回的文本/JSON/多代码块解析成结构化产物。
+
+从 execution_engine 抽出（原文件 2500+ 行），便于独立测试与复用。
+"""
+from __future__ import annotations
+
+import json
+
+LANG_EXT = {
+    "python": "py", "py": "py",
+    "typescript": "ts", "ts": "ts", "tsx": "tsx",
+    "javascript": "js", "js": "js", "jsx": "jsx",
+    "go": "go", "golang": "go",
+    "rust": "rs", "rs": "rs",
+    "java": "java",
+    "kotlin": "kt", "kt": "kt",
+    "swift": "swift",
+    "ruby": "rb", "rb": "rb",
+    "php": "php",
+    "c": "c", "cpp": "cpp", "c++": "cpp",
+    "csharp": "cs", "cs": "cs", "c#": "cs",
+    "sh": "sh", "bash": "sh",
+    "yaml": "yaml", "yml": "yml",
+    "json": "json",
+    "sql": "sql",
+    "html": "html", "css": "css",
+    "dockerfile": "dockerfile",
+    "markdown": "md", "md": "md",
+}
+
+
+FILE_MARKER_PREFIXES = ("### file:", "// file:", "-- file:", "# file:")
+
+
+def _file_marker_from_text(text: str) -> str:
+    """从紧邻代码块前的文本中提取 `### file: path` 标记。
+
+    LLM 常按示例把标记写在围栏外（而不是代码块内首行），两种都要兼容。
+    """
+    for line in reversed((text or "").strip().splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        for prefix in FILE_MARKER_PREFIXES:
+            if line.lower().startswith(prefix):
+                return line.split(":", 1)[1].strip()
+        break  # 只看紧挨代码块的最后一个非空行
+    return ""
+
+
+def _json_output(raw: str) -> dict | None:
+    """从 LLM 响应里提出 `{"files": ...}` / `{"code": ...}` 形式的 JSON 产物。
+
+    只认「整段是 JSON」是不够的：模型经常把 JSON 包在 ```json 围栏里、前后再
+    加一句"以下是代码"。原来的实现遇到这种情况会一路走到代码块解析，把整段
+    JSON 当成代码，最后写成 `1.py` —— 项目里躺着一段 JSON。
+
+    这里依次尝试：围栏内 json 块 → 原文整体 → 首尾花括号之间的片段。
+    响应里出现 `### file:` 标记时直接放弃 JSON 解析，交给文件标记解析器
+    （否则项目里的 package.json 代码块可能被误当成整个响应的信封）。
+    """
+    if "### file:" in raw:
+        return None
+
+    candidates: list[str] = []
+    if "```" in raw:
+        blocks = raw.split("```")
+        for i in range(1, len(blocks), 2):
+            header, sep, body = blocks[i].partition("\n")
+            if not sep:
+                continue
+            if header.strip().lower() not in ("json", ""):
+                continue
+            candidates.append(body)
+    candidates.append(raw.strip())
+    if "{" in raw and "}" in raw:
+        candidates.append(raw[raw.index("{"): raw.rindex("}") + 1])
+
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if not candidate.startswith("{"):
+            continue
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if isinstance(data.get("files"), dict) or isinstance(data.get("code"), str):
+            return data
+    return None
+
+
+def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") -> dict:
+    """解析 LLM 输出，支持多文件代码块。
+
+    格式:
+    1. LLM 在一个响应中使用多个 ``` 代码块，每个块开头可标注语言
+    2. LLM 返回 JSON 格式的文件映射: {"files": {"path/to/file": "content", ...}, "language": "..."}
+    3. LLM 在代码块前使用注释标注文件路径: // file: path/to/main.go
+
+    Returns:
+        - code_agent: {"files": {"main.py": "...", "utils.py": "..."}, "language": "python"}
+        - 或兼容旧格式: {"code": "...", "language": "python"}
+    """
+    raw = raw.strip()
+
+    # 评审/文档/规划类 Agent 只产出文本，不产出 files（否则校验器必然失败）
+    if agent_type not in ("code_agent", "test_agent"):
+        if agent_type == "review_agent":
+            return {"review": raw}
+        if agent_type == "doc_agent":
+            return {"documentation": raw}
+        if agent_type == "plan_agent":
+            return {"plan": raw}
+
+    # 尝试 JSON 格式（兼容 ```json 围栏与前后夹带解释文字）
+    data = _json_output(raw)
+    if data is not None:
+        if isinstance(data.get("files"), dict):
+            return {"files": data["files"], "language": data.get("language", fallback_language)}
+        return {"code": data["code"], "language": data.get("language", fallback_language)}
+
+    # 解析多代码块
+    if "```" in raw:
+        blocks = raw.split("```")
+        files_output: dict[str, str] = {}
+        primary_code = ""
+        detected_lang = fallback_language
+        current_file = ""
+
+        for i in range(1, len(blocks), 2):
+            if i >= len(blocks):
+                break
+            header_line, *code_lines = blocks[i].split("\n", 1)
+            header = header_line.strip().lower()
+            code = code_lines[0] if code_lines else ""
+
+            # 检测语言
+            if header and header in LANG_EXT:
+                detected_lang = header
+
+            # 优先取代码块外部的文件标记（如示例中的 `### file: path` 写在围栏前）
+            if not current_file:
+                current_file = _file_marker_from_text(blocks[i - 1])
+
+            # 检测代码块内部的文件路径标记: ### file: path/to/x.py 或 // file: path/to/x.py
+            lines = code.split("\n")
+            if lines:
+                first_line = lines[0].strip()
+                if first_line.startswith("### file:") or first_line.startswith("// file:") or first_line.startswith("-- file:") or first_line.startswith("# file:"):
+                    current_file = first_line.split("file:", 1)[1].strip()
+                    code = "\n".join(lines[1:]).strip()
+                elif first_line.startswith("// "):
+                    parts = first_line[3:].strip()
+                    if not parts.startswith("file:") and "/" in parts and "." in parts and len(parts) < 80:
+                        current_file = parts
+                        code = "\n".join(lines[1:]).strip()
+
+            code = code.strip()
+            if code:
+                if current_file:
+                    files_output[current_file] = code
+                    current_file = ""
+                elif not primary_code:
+                    primary_code = code
+                else:
+                    # 没有文件标记的额外代码块 → 用序号命名
+                    ext = LANG_EXT.get(detected_lang, "txt")
+                    files_output[f"code_{len(files_output) + 1}.{ext}"] = code
+
+        if files_output:
+            files_output["_language"] = detected_lang
+            if primary_code and not any(k.startswith("main.") for k in files_output):
+                ext = LANG_EXT.get(detected_lang, "txt")
+                files_output[f"main.{ext}"] = primary_code
+            return {"files": files_output, "language": detected_lang}
+
+        if agent_type == "code_agent":
+            return {"code": primary_code or raw, "language": detected_lang}
+        elif agent_type == "test_agent":
+            return {"tests": primary_code or raw, "language": detected_lang}
+        else:
+            return {"code": primary_code or raw}
+
+    # 无代码块
+    if agent_type == "code_agent":
+        return {"code": raw, "language": fallback_language}
+    elif agent_type == "test_agent":
+        return {"tests": raw, "language": fallback_language}
+    elif agent_type == "review_agent":
+        return {"review": raw}
+    elif agent_type == "doc_agent":
+        return {"documentation": raw}
+    elif agent_type == "plan_agent":
+        return {"plan": raw}
+    return {"code": raw, "language": fallback_language}

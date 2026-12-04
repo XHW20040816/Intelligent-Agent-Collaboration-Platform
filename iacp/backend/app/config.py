@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     execution_timeout: int = 300
     task_timeout: int = 3600
     max_retries: int = 3
+    # 执行进程崩溃后，看门狗把 running 任务重新投递（DB 行即持久化队列）。
+    # 超过重试上限才收敛为 failed，避免"必崩任务"无限重投。
+    orphan_requeue_enabled: bool = True
+    orphan_requeue_max_attempts: int = 3
     # Agent 注册/心跳共享令牌（为空则拒绝匿名自注册）
     agent_token: str = ""
     # 编排器调用 Agent /task 的任务令牌（为空则回退 agent_token）

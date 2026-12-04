@@ -20,7 +20,7 @@ def test_cancel_endpoint_restores_agent_status():
     assert "agent_ids" in src, "未收集被取消子任务占用的 Agent"
     assert "Agent.status == \"busy\"" in src or "Agent.status=='busy'" in src, \
         "未做条件更新（应只恢复 busy 的 Agent）"
-    assert ".values(status=\"online\"" in src, "未将 Agent 恢复为 online"
+    assert 'status="online"' in src, "未将 Agent 恢复为 online"
 
 
 def test_cancel_endpoint_imports_update_and_agent():

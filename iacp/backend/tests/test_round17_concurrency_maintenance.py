@@ -215,9 +215,9 @@ def test_subtask_execution_takes_slot_before_session():
 
 
 def test_task_entry_uses_gate_and_keeps_heartbeat():
-    from app.api.v1 import executions
+    from app.core import execution_runner
 
-    src = inspect.getsource(executions._run_execution_with_timeout)
+    src = inspect.getsource(execution_runner.run_execution_with_timeout)
     assert "task_gate()" in src
     assert "ConcurrencyWaitTimeout" in src
     # 排队中续心跳，避免看门狗把排队任务当孤儿回收
@@ -307,7 +307,7 @@ async def test_execute_task_applies_subtask_gate(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_execution_entry_holds_task_slot(monkeypatch):
     """API 入口要真正占住任务槽位，结束后归还。"""
-    from app.api.v1 import executions
+    from app.core import execution_runner
 
     concurrency.reset_gates()
     gate = concurrency.task_gate()
@@ -317,9 +317,9 @@ async def test_execution_entry_holds_task_slot(monkeypatch):
         seen["in_flight"] = gate.in_flight
         return {"status": "completed"}
 
-    monkeypatch.setattr(executions, "execute_task", fake_execute)
+    monkeypatch.setattr(execution_runner, "execute_task", fake_execute)
 
-    await executions._run_execution_with_timeout("t-1", preclaimed=True)
+    await execution_runner.run_execution_with_timeout("t-1", preclaimed=True)
 
     assert seen["in_flight"] == 1
     assert gate.in_flight == 0
@@ -328,7 +328,7 @@ async def test_execution_entry_holds_task_slot(monkeypatch):
 @pytest.mark.asyncio
 async def test_execution_entry_fails_task_when_queue_timeout(monkeypatch):
     """排队超时要把任务明确置为 failed（"系统繁忙"），而不是让它一直挂着。"""
-    from app.api.v1 import executions
+    from app.core import execution_runner
 
     monkeypatch.setattr(settings, "concurrency_max_tasks", 1)
     monkeypatch.setattr(settings, "concurrency_wait_timeout", 0)
@@ -344,11 +344,11 @@ async def test_execution_entry_fails_task_when_queue_timeout(monkeypatch):
     async def should_not_run(*args, **kwargs):
         raise AssertionError("排队超时后不应再执行任务")
 
-    monkeypatch.setattr(executions, "_fail_task", fake_fail)
-    monkeypatch.setattr(executions, "execute_task", should_not_run)
+    monkeypatch.setattr(execution_runner, "_fail_task", fake_fail)
+    monkeypatch.setattr(execution_runner, "execute_task", should_not_run)
 
     try:
-        await executions._run_execution_with_timeout("t-2", preclaimed=True)
+        await execution_runner.run_execution_with_timeout("t-2", preclaimed=True)
     finally:
         gate.release()
 

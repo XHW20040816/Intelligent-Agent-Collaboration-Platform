@@ -218,7 +218,7 @@ async def test_resume_resets_only_unfinished_nodes(tmp_path, monkeypatch):
 
     started = []
 
-    async def fake_run(task_id, preclaimed=False):
+    def fake_run(task_id, preclaimed=False):
         started.append(task_id)
 
     cleared = []
@@ -226,7 +226,7 @@ async def test_resume_resets_only_unfinished_nodes(tmp_path, monkeypatch):
     async def fake_clear(task_id):
         cleared.append(task_id)
 
-    monkeypatch.setattr(ex, "_run_execution_with_timeout", fake_run)
+    monkeypatch.setattr(ex, "dispatch_background", fake_run)
     monkeypatch.setattr(ex, "clear_cancellation", fake_clear)
 
     async with Session() as s:
