@@ -280,18 +280,31 @@ def _pro_model_caller() -> Callable[[list[dict]], Awaitable[str]]:
 
 
 def _pro_extension_model_config():
-    """为 AutoGen/CrewAI 真实后端解析模型配置；未启用/未配置时返回 None。"""
+    """为 AutoGen 真实后端解析模型配置；未启用/未配置时返回 None。
+
+    凭据来源与 Flash 一致：前端 Agents 页注册的 model/api_key/base_url
+    加密入库，这里解密后交给 AutoGen，不依赖 backend/.env 的 LLM_* 变量。
+    """
     from app.pro.extensions import autogen_available
 
     if not settings.pro_autogen_enabled or not autogen_available():
         return None
 
     async def _resolve():
-        from app.core.llm_client import resolve_first_agent_config
+        from app.core.llm_client import resolve_registered_agent_config
         from app.db import async_session
 
         async with async_session() as db:
-            return await resolve_first_agent_config(db)
+            config = await resolve_registered_agent_config(db)
+        if config is None:
+            return None
+        # AutoGen 0.4.9+ 同时支持 OpenAI 兼容与 Anthropic 两种格式；
+        # 其他非法格式不进入 AutoGen，交给内置流程。
+        fmt = getattr(config, "api_format", "openai_chat")
+        fmt = getattr(fmt, "value", fmt)
+        if str(fmt) not in ("openai_chat", "anthropic_messages"):
+            return None
+        return config
 
     return _resolve()
 
@@ -759,12 +772,30 @@ async def run_pro_execution(task_id: str, preclaimed: bool = False) -> dict:
         if langgraph_available():
             try:
                 compiled = _build_langgraph()
-                state["graph_backend"] = "langgraph"
-                state = await compiled.ainvoke(state, {"recursion_limit": 5000})
-            except Exception as exc:  # noqa: BLE001 - 依赖/版本异常时回退
-                logger.warning(f"[Pro] LangGraph 执行失败，回退确定性循环: {exc}")
+            except Exception as exc:  # noqa: BLE001 - 仅在导入/编译失败时回退
+                logger.warning(f"[Pro] LangGraph 构建失败（导入/编译），回退确定性循环: {exc}")
                 state["graph_backend"] = "builtin-loop"
-                state["done"] = False
+            else:
+                state["graph_backend"] = "langgraph"
+                try:
+                    state = await compiled.ainvoke(state, {"recursion_limit": 5000})
+                except Exception as exc:  # noqa: BLE001 - 节点运行时异常
+                    # 不能整段重放：已完成的节点可能已经产生副作用。这里从最近
+                    # Checkpoint 恢复状态，确定性循环只会继续未完成的节点。
+                    logger.warning(
+                        f"[Pro] LangGraph 节点执行异常，从最近 Checkpoint 恢复: {exc}"
+                    )
+                    async with async_session() as db:
+                        task_row = await db.get(TaskModel, task_id)
+                        restored = (
+                            await checkpoint_store.load(db, task_row.execution_id)
+                            if task_row is not None
+                            else {}
+                        )
+                        if task_row is not None:
+                            state = _new_state(task_row, restored)
+                    state["graph_backend"] = "builtin-loop"
+                    state["done"] = False
         if not state.get("done") and state.get("graph_backend") == "builtin-loop":
             # 确定性循环与 LangGraph 图共享同一组阶段函数，语义一致
             while not state.get("done"):

@@ -143,16 +143,32 @@ async def refresh_all_agent_status(db: AsyncSession, force: bool = False) -> int
     return changed
 
 
-async def activate_all_agents(db: AsyncSession) -> int:
+async def activate_all_agents(
+    db: AsyncSession,
+    agent_ids: list[str] | None = None,
+) -> int:
+    """管理员批量审批 pending Agent。
+
+    旧实现把所有 Agent 直接置为 online 并刷新心跳，会让已经死掉的 Agent
+    在页面上"复活"，调度器随后把任务派给它。现在只处理待审批实例，
+    已在线/离线状态由真实心跳决定，UI 不伪造运行状态。
+
+    agent_ids 仅用于限定审批范围（测试或定向审批）；为空表示全部 pending。
+    """
     count = 0
-    result = await db.execute(select(Agent))
+    stmt = select(Agent).where(Agent.status == "pending")
+    if agent_ids is not None:
+        stmt = stmt.where(Agent.id.in_(agent_ids))
+    result = await db.execute(stmt)
     for agent in result.scalars().all():
+        if not agent.endpoint:
+            continue
         agent.status = "online"
-        agent.last_heartbeat = _utcnow_naive()
-        await asyncio.sleep(0.001)
+        agent.last_error = None
         count += 1
-    await db.commit()
-    schedule_discovery_index_rebuild()
+    if count:
+        await db.commit()
+        schedule_discovery_index_rebuild()
     return count
 
 

@@ -254,9 +254,10 @@ async def test_ops_metrics_requires_admin(seed_users):
 def test_k8s_manifests_cover_required_workloads():
     """方案 7.6 九类工作负载必须在 manifests 中可追溯。"""
     deploy_dir = Path("../deploy/k8s")
+    # 清单已按 kustomize 标准布局拆为 base/ + overlays/，递归收集才能覆盖 base
     joined = "\n".join(
         p.read_text(encoding="utf-8")
-        for p in deploy_dir.glob("*.yaml")
+        for p in deploy_dir.rglob("*.yaml")
     )
     for name in (
         "iacp-api", "flash-worker", "pro-worker", "notification-worker",

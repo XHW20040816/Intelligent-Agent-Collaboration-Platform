@@ -174,8 +174,9 @@ async def test_concurrent_register_produces_exactly_one_admin(auth_db, with_boot
         assert row == admins[0].username
 
 
-def test_client_ip_behind_proxy():
-    """反代后限流桶不能全挤到代理 IP：优先 X-Real-IP / X-Forwarded-For。"""
+def test_client_ip_behind_proxy(monkeypatch):
+    """仅声明可信代理后才信任转发头，直连时忽略客户端伪造的 IP。"""
+    from app.api.v1 import auth as auth_module
     from app.api.v1.auth import _client_ip
 
     class FakeRequest:
@@ -183,11 +184,18 @@ def test_client_ip_behind_proxy():
             self.headers = headers
             self.client = type("C", (), {"host": host})()
 
-    # 无代理头：用直连地址
+    # 未声明可信代理（后端被直连）：一律用 TCP 对端地址，忽略转发头
+    monkeypatch.setattr(auth_module.settings, "trust_proxy_headers", False)
+    assert _client_ip(FakeRequest({"x-real-ip": "1.2.3.4"})) == "10.0.0.1"
+    assert (
+        _client_ip(FakeRequest({"x-forwarded-for": "6.6.6.6, 10.0.0.9"}))
+        == "10.0.0.1"
+    )
+
+    # 可信代理后：X-Real-IP 优先，XFF 取最后一跳（不受最左侧伪造头影响）
+    monkeypatch.setattr(auth_module.settings, "trust_proxy_headers", True)
     assert _client_ip(FakeRequest({})) == "10.0.0.1"
-    # X-Real-IP 优先
     assert _client_ip(FakeRequest({"x-real-ip": "1.2.3.4"})) == "1.2.3.4"
-    # XFF 取最后一跳（最靠近服务端），不受最左侧伪造头影响
     assert (
         _client_ip(FakeRequest({"x-forwarded-for": "6.6.6.6, 10.0.0.9"}))
         == "10.0.0.9"

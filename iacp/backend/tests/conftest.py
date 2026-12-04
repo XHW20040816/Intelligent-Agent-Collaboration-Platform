@@ -6,16 +6,52 @@
 from __future__ import annotations
 
 import asyncio
+import os
 
 import pytest
 import pytest_asyncio
 
+# 测试库隔离：显式提供 TEST_DATABASE_URL / TEST_REDIS_URL 时优先使用，
+# 避免测试直接读写开发/生产库。未提供时保持原有行为，避免破坏本地流程。
+if os.environ.get("TEST_DATABASE_URL"):
+    os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
+if os.environ.get("TEST_REDIS_URL"):
+    os.environ["REDIS_URL"] = os.environ["TEST_REDIS_URL"]
+
 from app.config import settings
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _warn_non_isolated_test_env():
+    """未指定测试库时给出明确告警，提醒本次测试会改真实数据。"""
+    if os.environ.get("TEST_DATABASE_URL"):
+        return
+    db_name = (settings.database_url or "").rsplit("/", 1)[-1].split("?", 1)[0]
+    if "test" not in db_name.lower():
+        import warnings
+
+        warnings.warn(
+            f"测试未使用独立数据库（当前 {db_name!r}），会读写开发库数据；"
+            "建议设置 TEST_DATABASE_URL / TEST_REDIS_URL。",
+            stacklevel=1,
+        )
 
 
 @pytest.fixture(autouse=True)
 def _no_docker_in_tests(monkeypatch):
     monkeypatch.setattr(settings, "sandbox_docker_isolation", "off")
+
+
+@pytest.fixture(autouse=True)
+def _stable_pro_extensions(monkeypatch):
+    """测试不依赖本地 backend/.env 的 Pro 扩展开关。
+
+    开发环境可能为了让 Pro 真实执行 AutoGen/CrewAI 而打开这些开关；
+    单元测试统一从关闭状态开始，需要真实后端的用例在用例体内显式打开。
+    """
+    monkeypatch.setattr(settings, "pro_autogen_enabled", False)
+    monkeypatch.setattr(settings, "pro_crewai_enabled", False)
+    monkeypatch.setattr(settings, "pro_plan_review_enabled", False)
 
 
 @pytest.fixture(autouse=True)

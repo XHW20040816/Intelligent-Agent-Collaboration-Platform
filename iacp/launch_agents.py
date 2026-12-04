@@ -10,12 +10,17 @@
     "type": "code_agent",           # 智能体类型
     "script": "agents/code_agent/main.py",  # 启动脚本路径 (相对于项目根目录)
     "port": 8001,                   # 监听端口
-    "provider": "deepseek"          # 模型提供商
+    "provider": "deepseek",         # 模型提供商（可选，模型由平台代理时留空）
+    "endpoint": "http://agents:8001"  # 可选：显式注册端点
   }
 ]
 
 环境变量:
-    PLATFORM_URL  - 后端平台地址 (默认 http://localhost:8000/api/v1)
+    PLATFORM_URL        - 后端平台地址 (默认 http://localhost:8000/api/v1)
+    AGENT_HOST          - Agent HTTP 监听地址（容器内应设 0.0.0.0）
+    AGENT_ENDPOINT_BASE - 注册端点前缀，按端口生成 {base}:{port}，
+                          例如容器部署设为 http://agents
+    AGENT_ENDPOINT      - 旧版全局端点覆盖；多 Agent 时请用 {port} 占位
 """
 import subprocess
 import sys
@@ -30,6 +35,10 @@ PLATFORM_URL = os.environ.get("PLATFORM_URL", "http://localhost:8000/api/v1")
 
 # 模型配置在 backend/.env 中的键名后缀（如 DEEPSEEK_API_KEY）
 _MODEL_ENV_SUFFIXES = ("API_KEY", "MODEL", "BASE_URL", "API_FORMAT")
+
+# 子进程崩溃后的重启退避（秒）：1,2,4,8,16,30 封顶
+_MAX_RESTART_DELAY = 30
+_HEALTHY_RESET_SECONDS = 60
 
 
 def _read_env_value(path: str, key: str) -> str:
@@ -86,8 +95,101 @@ def load_agents() -> list[dict]:
             "script": script,
             "port": str(port),
             "provider": (agent.get("provider") or "").strip(),
+            "endpoint": (agent.get("endpoint") or "").strip(),
         })
     return validated
+
+
+def _agent_endpoint(agent: dict) -> str:
+    """计算该 Agent 注册到平台的端点。
+
+    优先级：agents.json 显式 endpoint > AGENT_ENDPOINT_BASE + 端口 >
+    旧版 AGENT_ENDPOINT（支持 {port} 占位）> localhost + 端口。
+    容器部署时 base 用服务名（如 http://agents），避免后端把 localhost
+    解析成自己。
+    """
+    explicit = (agent.get("endpoint") or "").strip()
+    if explicit:
+        return explicit
+    base = (os.environ.get("AGENT_ENDPOINT_BASE") or "").strip()
+    if base:
+        return f"{base.rstrip('/')}:{agent['port']}"
+    override = (os.environ.get("AGENT_ENDPOINT") or "").strip()
+    if override:
+        return override.replace("{port}", str(agent["port"]))
+    return f"http://localhost:{agent['port']}"
+
+
+def _build_child_env(agent: dict) -> dict:
+    """构造单个 Agent 子进程环境（每个子进程端点不同）。"""
+    name = agent["name"]
+    env = os.environ.copy()
+    env.setdefault("PLATFORM_URL", PLATFORM_URL)
+    env["AGENT_NAME"] = name
+    env["AGENT_TYPE"] = agent["type"]
+    env["AGENT_PORT"] = agent["port"]
+    env["AGENT_ENDPOINT"] = _agent_endpoint(agent)
+
+    # 专属令牌落盘目录：重启后 Agent 优先用自己的令牌注册/心跳。
+    state_dir = env.get(
+        "AGENT_STATE_DIR", os.path.join(os.path.expanduser("~"), ".iacp_agents")
+    )
+    env.setdefault("AGENT_STATE_DIR", state_dir)
+
+    # 共享令牌只用于“首次注册”和“平台侧记录丢失后的重新注册”；
+    # Agent 的 /task 与 /cancel 已不再接受它（见 agent_server._check_task_auth），
+    # 因此即使泄露也无法横向驱动其他 Agent。
+    agent_token = (
+        os.environ.get("AGENT_API_TOKEN")
+        or os.environ.get("AGENT_TOKEN")
+        or _read_env_value(BACKEND_ENV_FILE, "AGENT_TOKEN")
+    )
+    if agent_token:
+        env["AGENT_API_TOKEN"] = agent_token
+
+    # 单独配置任务令牌时，后端向 Agent /task 发送该令牌。
+    agent_task_token = os.environ.get("AGENT_TASK_TOKEN") or _read_env_value(
+        BACKEND_ENV_FILE, "AGENT_TASK_TOKEN"
+    )
+    if agent_task_token:
+        env["AGENT_TASK_TOKEN"] = agent_task_token
+
+    # Pro 扩展开关从 backend/.env 透传给 Agent 子进程
+    for pro_flag in ("PRO_AUTOGEN_ENABLED", "PRO_CREWAI_ENABLED"):
+        value = os.environ.get(pro_flag) or _read_env_value(BACKEND_ENV_FILE, pro_flag)
+        if value:
+            env[pro_flag] = value
+
+    # 按 agents.json 的 provider 从 backend/.env 注入模型配置；
+    # 模型由平台代理时 provider 为空，无需本地凭据。
+    provider = agent.get("provider") or os.environ.get("LLM_PROVIDER", "")
+    if provider:
+        prefix = provider.upper()
+        model_env = _provider_model_env(provider)
+        if model_env.get(f"{prefix}_API_KEY") and model_env.get(f"{prefix}_MODEL"):
+            env["LLM_PROVIDER"] = provider
+            env.update(model_env)
+        else:
+            print(
+                f"[WARN] {name}: backend/.env 缺少 {prefix}_API_KEY / {prefix}_MODEL，"
+                f"请通过进程环境变量补齐模型配置；启动器不会读取 Agent 本地 .env"
+            )
+    return env
+
+
+def _spawn(agent: dict) -> subprocess.Popen:
+    """拉起一个 Agent 子进程。"""
+    agent_path = os.path.join(ROOT, agent["script"])
+    proc = subprocess.Popen(
+        [sys.executable, agent_path],
+        cwd=ROOT,
+        env=_build_child_env(agent),
+        stdout=None,
+        stderr=None,
+        text=True,
+    )
+    proc._started_at = time.time()  # type: ignore[attr-defined]
+    return proc
 
 
 def main():
@@ -96,112 +198,59 @@ def main():
         print("[FATAL] 没有可启动的 Agent，请检查 agents.json 配置")
         sys.exit(1)
 
-    # ── 启动前模型配置预检 ────────────────────────────────────────
-    # provider 为空且进程环境也没有 LLM_PROVIDER 的 Agent，注册后一调用
-    # /task 就会 RuntimeError，整条链路没有模型。全部缺失时直接拒绝启动，
-    # 并给出修复步骤，而不是等运行时才报错。
+    # 启动前模型配置预检：模型凭据由用户在前端注册，后端通过 LLM 代理下发
+    # 调用权；Agent 本地 provider 为空不再阻断启动。
     env_provider = (os.environ.get("LLM_PROVIDER") or "").strip()
     unconfigured = [
-        a["name"]
-        for a in agents
-        if not (a.get("provider") or env_provider)
+        a["name"] for a in agents if not (a.get("provider") or env_provider)
     ]
     if unconfigured:
-        if len(unconfigured) == len(agents):
-            print("[FATAL] 所有 Agent 均未配置模型，整条链路无法调用 LLM，拒绝启动。")
-            print("  修复方式（二选一）：")
-            print("    1. 在 agents.json 中给每个 Agent 填 provider（如 deepseek/anthropic），")
-            print("       并在 backend/.env 加对应 <PROVIDER>_API_KEY 与 <PROVIDER>_MODEL")
-            print("    2. 或设置进程环境变量 LLM_PROVIDER 及对应模型配置后重新运行")
-            sys.exit(1)
         print(
-            f"[ERROR] 以下 Agent 未配置模型，启动后调用 /task 会失败: "
+            f"[WARN] 以下 Agent 未配置本地 provider（将使用平台 LLM 代理）: "
             f"{', '.join(unconfigured)}"
         )
 
-    print(f"=== IACP Agent Launcher ===")
-    print(f"  平台地址: {PLATFORM_URL}")
-    print(f"  配置来源: {AGENTS_CONFIG_FILE}\n")
-
-    processes = []
-    for agent in agents:
-        agent_path = os.path.join(ROOT, agent["script"])
-        name = agent["name"]
-
-        print(f"[START] {name} (type={agent['type']}, port={agent['port']})...")
-
-        env = os.environ.copy()
-        env.setdefault("PLATFORM_URL", PLATFORM_URL)
-        env["AGENT_NAME"] = name
-        env["AGENT_TYPE"] = agent["type"]
-        env["AGENT_PORT"] = agent["port"]
-        # 与后端 .env 中的 AGENT_TOKEN 保持一致时，Agent /task 接口会校验该令牌
-        agent_token = os.environ.get("AGENT_API_TOKEN") or _read_env_value(
-            os.path.join(ROOT, "backend", ".env"), "AGENT_TOKEN"
-        )
-        if agent_token:
-            env["AGENT_API_TOKEN"] = agent_token
-
-        # 单独配置任务令牌时，后端向 Agent /task 发送该令牌。
-        # 必须显式注入，否则 Agent 只接受 AGENT_API_TOKEN 而返回 401。
-        agent_task_token = os.environ.get("AGENT_TASK_TOKEN") or _read_env_value(
-            BACKEND_ENV_FILE, "AGENT_TASK_TOKEN"
-        )
-        if agent_task_token:
-            env["AGENT_TASK_TOKEN"] = agent_task_token
-
-        # 按 agents.json 的 provider 从 backend/.env 注入模型配置，
-        # 避免 Agent /task 因缺少 LLM_PROVIDER 直接报错后再触发自愈重试
-        provider = agent.get("provider") or os.environ.get("LLM_PROVIDER", "")
-        if provider:
-            prefix = provider.upper()
-            model_env = _provider_model_env(provider)
-            if model_env.get(f"{prefix}_API_KEY") and model_env.get(f"{prefix}_MODEL"):
-                env["LLM_PROVIDER"] = provider
-                env.update(model_env)
-                print(f"        模型: {provider} / {model_env[f'{prefix}_MODEL']} (来自 backend/.env)")
-            else:
-                print(
-                    f"[WARN] {name}: backend/.env 缺少 {prefix}_API_KEY / {prefix}_MODEL，"
-                    f"请通过进程环境变量补齐模型配置；启动器不会读取 Agent 本地 .env"
-                )
-        else:
+    if len(agents) > 1 and (os.environ.get("AGENT_ENDPOINT") or "").strip():
+        if "{port}" not in os.environ["AGENT_ENDPOINT"]:
             print(
-                f"[WARN] {name}: 未配置 provider，请通过进程环境变量设置 "
-                f"LLM_PROVIDER 及对应模型配置；启动器不会读取 Agent 本地 .env"
+                "[WARN] 检测到全局 AGENT_ENDPOINT 且存在多个 Agent：所有实例会注册同一端点。"
+                "请改用 AGENT_ENDPOINT_BASE 或在 AGENT_ENDPOINT 中使用 {port} 占位。"
             )
 
-        # 交给子进程直接继承控制台输出，避免 PIPE 缓冲区写满导致子进程阻塞
-        proc = subprocess.Popen(
-            [sys.executable, agent_path],
-            cwd=ROOT,
-            env=env,
-            stdout=None,
-            stderr=None,
-            text=True,
-        )
-        processes.append((name, proc))
-        time.sleep(1)
+    print("=== IACP Agent Launcher ===")
+    print(f"  平台地址: {PLATFORM_URL}")
+    print(f"  配置来源: {AGENTS_CONFIG_FILE}")
+    print(f"  监听地址: {os.environ.get('AGENT_HOST', '127.0.0.1')}\n")
+
+    agents_by_name = {a["name"]: a for a in agents}
+    processes: dict[str, subprocess.Popen | None] = {}
+    restarts: dict[str, dict] = {}
+
+    for agent in agents:
+        processes[agent["name"]] = _spawn(agent)
+        time.sleep(0.6)
 
     print(f"\n已启动 {len(processes)} 个 Agent\n")
     print("Agent 列表:")
     for agent in agents:
-        ep = os.environ.get("AGENT_ENDPOINT", "")
-        base = ep if ep else f"http://localhost:{agent['port']}"
-        print(f"  {agent['name']:24s} -> {base}  ({agent['type']})")
+        print(
+            f"  {agent['name']:24s} -> {_agent_endpoint(agent)}"
+            f"  ({agent['type']})"
+        )
     print("\n按 Ctrl+C 停止所有 Agent...\n")
 
     def stop_all():
         """可靠地停止所有子进程，避免留下孤儿进程。"""
-        for name, proc in processes:
-            if proc.poll() is None:
+        for proc in processes.values():
+            if proc is not None and proc.poll() is None:
                 try:
                     proc.terminate()
                 except OSError:
                     pass
-        # 给子进程一点时间正常退出，超时再强制 kill
         deadline = time.time() + 5
-        for name, proc in processes:
+        for proc in processes.values():
+            if proc is None:
+                continue
             remaining = max(0, deadline - time.time())
             try:
                 proc.wait(timeout=remaining)
@@ -213,19 +262,46 @@ def main():
                     pass
 
     try:
-        # 旧实现的 for proc.wait() 只盯着第一个进程：第一个退出后其它进程
-        # 可能已崩溃或成孤儿却无人察觉。改为轮询全部进程，任一退出立即报告。
         while True:
-            alive = [(n, p) for n, p in processes if p.poll() is None]
-            if not alive:
-                print("\n所有 Agent 进程均已退出。")
-                break
-            for name, proc in processes:
+            now = time.time()
+            for name, proc in processes.items():
+                if proc is None:
+                    continue
                 rc = proc.poll()
-                if rc is not None and not getattr(proc, "_reported", False):
-                    proc._reported = True  # type: ignore[attr-defined]
-                    level = "INFO" if rc == 0 else "ERROR"
-                    print(f"[{level}] Agent {name} 已退出，退出码={rc}")
+                if rc is None:
+                    # 稳定运行一段时间后清零退避，避免偶发失败导致一直慢重启
+                    info = restarts.setdefault(name, {"count": 0, "next": 0.0})
+                    started = getattr(proc, "_started_at", now)
+                    if info["count"] and now - started >= _HEALTHY_RESET_SECONDS:
+                        info["count"] = 0
+                    continue
+
+                info = restarts.setdefault(name, {"count": 0, "next": 0.0})
+                delay = min(_MAX_RESTART_DELAY, 2 ** min(info["count"], 5))
+                info["next"] = now + delay
+                info["count"] += 1
+                level = "INFO" if rc == 0 else "ERROR"
+                print(
+                    f"[{level}] Agent {name} 已退出，退出码={rc}；"
+                    f"{delay}s 后重启（第 {info['count']} 次）"
+                )
+                processes[name] = None
+
+            for name, proc in processes.items():
+                if proc is not None:
+                    continue
+                info = restarts[name]
+                if now < info["next"]:
+                    continue
+                print(f"[RESTART] 重新拉起 {name} ...")
+                try:
+                    processes[name] = _spawn(agents_by_name[name])
+                except Exception as exc:  # noqa: BLE001 - 启动失败继续退避
+                    delay = min(_MAX_RESTART_DELAY, 2 ** min(info["count"], 5))
+                    info["next"] = time.time() + delay
+                    info["count"] += 1
+                    print(f"[ERROR] 重启 {name} 失败: {exc}；{delay}s 后重试")
+
             time.sleep(0.5)
     except KeyboardInterrupt:
         print("\n正在停止所有 Agent...")

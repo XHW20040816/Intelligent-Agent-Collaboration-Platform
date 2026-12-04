@@ -320,7 +320,6 @@ export default function Health() {
                 { path: 'POST /api/v1/intents', desc: '提交意图' },
                 { path: 'GET /api/v1/tasks', desc: '任务列表' },
                 { path: 'POST /api/v1/executions/{id}/start', desc: '启动任务执行' },
-                { path: 'GET /api/v1/config', desc: '系统配置' },
                 { path: 'GET /api/v1/knowledge/stats', desc: '知识库统计' },
                 { path: 'GET /api/v1/messages', desc: '消息日志' },
                 { path: 'GET /api/v1/skills', desc: '技能配置' },

@@ -14,6 +14,7 @@ export interface Agent {
   type: string;
   model: string;
   api_format: string;
+  base_url?: string;
   api_key_masked: string;
   capabilities: AgentCapability[];
   description: string;
@@ -99,10 +100,6 @@ export interface Task {
   engine_version?: string;
   execution_id?: string;
   state_version?: number;
-}
-
-export interface Config {
-  mode: 'demo' | 'standard';
 }
 
 export interface KnowledgeStats {

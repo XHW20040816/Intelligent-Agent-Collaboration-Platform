@@ -9,6 +9,7 @@ from app.api.v1.conflicts import router as conflicts_router
 from app.api.v1.executions import router as executions_router
 from app.api.v1.intents import router as intents_router
 from app.api.v1.knowledge import router as knowledge_router
+from app.api.v1.llm_proxy import router as llm_proxy_router
 from app.api.v1.messages import router as messages_router
 from app.api.v1.ops import router as ops_router
 from app.api.v1.permission_admin import router as permission_admin_router
@@ -27,10 +28,14 @@ api_router = APIRouter()
 
 @api_router.get("/health")
 async def health():
-    return await check_system_health()
+    # 公开探活只暴露整体状态；数据库/Redis/存储细节放鉴权后的运维接口，
+    # 避免未认证访问者获取内部路径与部署信息。
+    result = await check_system_health()
+    return {"status": result.get("status", "unknown")}
 
 
 api_router.include_router(agents_router)
+api_router.include_router(llm_proxy_router)
 api_router.include_router(intents_router)
 api_router.include_router(tasks_router)
 api_router.include_router(executions_router)

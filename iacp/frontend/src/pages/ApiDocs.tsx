@@ -165,8 +165,6 @@ const FALLBACK_ENDPOINTS: EndpointItem[] = [
     desc: '上传 SKILL.md',
     body: 'multipart/form-data: file',
   },
-  { method: 'GET', path: '/api/v1/config', desc: '获取系统配置' },
-  { method: 'PUT', path: '/api/v1/config', desc: '更新系统配置', body: '{mode}' },
   { method: 'POST', path: '/api/v1/config/activate-all', desc: '批量激活智能体' },
   { method: 'WS', path: '/api/v1/ws', desc: 'WebSocket 实时推送' },
   { method: 'GET', path: '/docs', desc: 'Swagger UI' },

@@ -202,8 +202,11 @@ async def knowledge_organize(
         articles = await knowledge_base.organize_pending(
             db, top_n=body.top_n or 10, owner_id=_owner_scope(request)
         )
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=f"知识整理失败：{e}")
+    except Exception:  # noqa: BLE001 - 详细原因只进服务端日志
+        from loguru import logger
+
+        logger.exception("[Knowledge] 知识整理失败")
+        raise HTTPException(status_code=400, detail="知识整理失败，请稍后重试")
     user = require_user(request)
     await record(
         db,

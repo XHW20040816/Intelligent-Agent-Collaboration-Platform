@@ -319,28 +319,49 @@ def autogen_available() -> bool:
 
 
 def _autogen_model_client(model_config):
-    """把 IACP 的 OpenAI 兼容模型配置转成 AutoGen 模型客户端。"""
-    from autogen_ext.models.openai import OpenAIChatCompletionClient
+    """把 IACP 的模型配置转成 AutoGen 模型客户端。
+
+    支持两种 API 格式：
+    - ``openai_chat``：OpenAIChatCompletionClient；
+    - ``anthropic_messages``：AnthropicChatCompletionClient（AutoGen 0.4.9+）。
+
+    非官方模型名（如 deepseek/glm/qwen/claude）必须显式提供 ``model_info``，
+    否则 0.4.x 会直接报 "model_info is required"。
+    """
+    model_info = {
+        "vision": False,
+        "function_calling": True,
+        "json_output": True,
+        "family": "unknown",
+    }
+    fmt = getattr(model_config, "api_format", "openai_chat")
+    fmt = str(getattr(fmt, "value", fmt) or "openai_chat")
 
     kwargs: dict[str, Any] = {
         "model": model_config.model,
         "api_key": model_config.api_key,
+        "model_info": model_info,
     }
     if model_config.base_url:
         kwargs["base_url"] = model_config.base_url
-    try:
-        return OpenAIChatCompletionClient(**kwargs)
-    except TypeError:
-        # 旧/新版本对非官方模型要求显式 model_info
-        return OpenAIChatCompletionClient(
-            model_info={
-                "vision": False,
-                "function_calling": True,
-                "json_output": True,
-                "family": "unknown",
-            },
-            **kwargs,
-        )
+
+    if fmt == "anthropic_messages":
+        from autogen_ext.models.anthropic import AnthropicChatCompletionClient
+
+        # Anthropic SDK 固定拼 /v1/messages；base_url 自带 /v1 会变成 /v1/v1/messages。
+        # 与 llm_client 的兼容处理保持一致，这里去掉尾部 /v1。
+        base = str(kwargs.get("base_url") or "").rstrip("/")
+        if base.endswith("/v1"):
+            base = base[:-3]
+        if base:
+            kwargs["base_url"] = base
+        else:
+            kwargs.pop("base_url", None)
+        return AnthropicChatCompletionClient(**kwargs)
+
+    from autogen_ext.models.openai import OpenAIChatCompletionClient
+
+    return OpenAIChatCompletionClient(**kwargs)
 
 
 def _review_accepted(review_text: str) -> bool:
@@ -659,8 +680,14 @@ def _generate_document_with_crewai_sync(
     """CrewAI Crew（sequential）四阶段流水线，同步执行，调用方包 to_thread。"""
     from crewai import Agent, Crew, Process, Task
 
+    fmt = getattr(model_config, "api_format", "openai_chat")
+    api_format = str(getattr(fmt, "value", fmt) or "openai_chat")
+    prefix = "anthropic" if api_format == "anthropic_messages" else "openai"
+    model_name = model_config.model
+    if "/" not in model_name:
+        model_name = f"{prefix}/{model_name}"
     llm_kwargs: dict[str, Any] = {
-        "model": f"openai/{model_config.model}",
+        "model": model_name,
         "api_key": model_config.api_key,
         "temperature": 0.2,
     }

@@ -38,6 +38,23 @@ _producer = None
 _producer_lock = asyncio.Lock()
 
 
+def _kafka_security_kwargs() -> dict:
+    """按配置生成 aiokafka 的认证参数，兼容自建与托管 Kafka。
+
+    自建（compose）走 PLAINTEXT；阿里云/Confluent/MSK 等托管实例通常要求
+    SASL_PLAINTEXT 或 SASL_SSL，凭据从环境变量注入，避免写死在代码里。
+    """
+    protocol = (settings.kafka_security_protocol or "PLAINTEXT").upper()
+    if protocol == "PLAINTEXT":
+        return {}
+    kwargs: dict = {"security_protocol": protocol}
+    if protocol.startswith("SASL"):
+        kwargs["sasl_mechanism"] = (settings.kafka_sasl_mechanism or "PLAIN").upper()
+        kwargs["sasl_plain_username"] = settings.kafka_sasl_username
+        kwargs["sasl_plain_password"] = settings.kafka_sasl_password
+    return kwargs
+
+
 def _kafka_importable() -> bool:
     try:
         import aiokafka  # noqa: F401
@@ -58,6 +75,7 @@ async def _get_kafka_producer():
                 bootstrap_servers=settings.kafka_bootstrap_servers,
                 acks="all",
                 enable_idempotence=True,
+                **_kafka_security_kwargs(),
             )
             await producer.start()
             _producer = producer
@@ -227,6 +245,7 @@ async def _kafka_consume(topic: str, group: str, consumer_id: str, handler, stop
         client_id=consumer_id,
         auto_offset_reset=settings.kafka_auto_offset_reset,
         enable_auto_commit=False,
+        **_kafka_security_kwargs(),
     )
     await consumer.start()
     try:

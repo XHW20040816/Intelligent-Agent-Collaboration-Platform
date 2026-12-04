@@ -12,6 +12,7 @@ import {
   Alert,
   Steps,
   Select,
+  Segmented,
   Checkbox,
   App,
   Tooltip,
@@ -27,6 +28,17 @@ interface SkillTriggerOption {
   trigger: string;
   display_name?: string;
   description?: string;
+}
+
+/** 执行面选择：跟随用户上次选择，刷新后保持，不强制回落到 Flash。 */
+const RUNTIME_PROFILE_KEY = 'iacp-runtime-profile';
+
+function readStoredProfile(): 'flash' | 'pro' {
+  try {
+    return localStorage.getItem(RUNTIME_PROFILE_KEY) === 'pro' ? 'pro' : 'flash';
+  } catch {
+    return 'flash';
+  }
 }
 
 function renderSemanticContext(ctx: SemanticContext | undefined | null) {
@@ -109,7 +121,7 @@ export default function Intents() {
   const [creatingTask, setCreatingTask] = useState(false);
   const [taskId, setTaskId] = useState<string | null>(null);
   // 档位在创建任务时固定：Flash=低延迟轻量，Pro=LangGraph 持久化编排
-  const [runtimeProfile, setRuntimeProfile] = useState<'flash' | 'pro'>('flash');
+  const [runtimeProfile, setRuntimeProfile] = useState<'flash' | 'pro'>(readStoredProfile);
   const [executionResult, setExecutionResult] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -119,6 +131,24 @@ export default function Intents() {
   const [createNew, setCreateNew] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
   const [skillTriggers, setSkillTriggers] = useState<SkillTriggerOption[]>([]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(RUNTIME_PROFILE_KEY, runtimeProfile);
+    } catch {
+      // 隐私模式下 localStorage 不可用时仅影响"记住选择"，不影响建任务
+    }
+  }, [runtimeProfile]);
+
+  const handleRuntimeProfileChange = (value: 'flash' | 'pro') => {
+    setRuntimeProfile(value);
+    // 已为当前意图建过任务时，切档表示"用新档位再建一个任务"：
+    // 旧任务保留在任务列表，这里只清空本地 taskId，让主按钮重新创建。
+    if (taskId) {
+      setTaskId(null);
+      setExecutionResult(null);
+    }
+  };
 
   useEffect(() => {
     projectApi
@@ -229,6 +259,31 @@ export default function Intents() {
       </div>
 
       <Card title="提交开发意图" style={{ marginBottom: 16 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: 12,
+          }}
+        >
+          <Typography.Text strong>档位</Typography.Text>
+          <Segmented
+            value={runtimeProfile}
+            onChange={(value) => handleRuntimeProfileChange(value as 'flash' | 'pro')}
+            disabled={submitting || creatingTask}
+            options={[
+              { value: 'flash', label: 'Flash · 低延迟' },
+              { value: 'pro', label: 'Pro · 持久化编排' },
+            ]}
+          />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            {runtimeProfile === 'pro'
+              ? 'Pro：LangGraph 持久化编排、可恢复'
+              : 'Flash：原版 DAG，低延迟轻量'}
+          </Typography.Text>
+        </div>
         <Space.Compact style={{ width: '100%' }}>
           <Input.TextArea
             value={userInput}
@@ -452,16 +507,6 @@ export default function Intents() {
             >
               {taskId ? '重新启动执行' : '创建任务并执行'}
             </Button>
-            <Select
-              value={runtimeProfile}
-              onChange={setRuntimeProfile}
-              disabled={creatingTask || !!taskId}
-              style={{ width: 190 }}
-              options={[
-                { value: 'flash', label: 'Flash · 低延迟' },
-                { value: 'pro', label: 'Pro · 持久化编排' },
-              ]}
-            />
             {taskId && (
               <Alert type="info" message={`任务已创建: ${taskId.slice(0, 12)}...`} showIcon />
             )}

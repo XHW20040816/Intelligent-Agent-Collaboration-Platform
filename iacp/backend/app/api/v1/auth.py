@@ -22,19 +22,19 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 def _client_ip(request: Request) -> str:
     """取真实客户端 IP，作为注册/登录风控的桶维度。
 
-    部署在 nginx 等反向代理后面时 request.client.host 永远是代理地址，
-    直接用它会把所有用户挤进同一个限流桶——一个人触发注册限流，
-    全站都注册不了。优先取代理注入的 X-Real-IP / X-Forwarded-For
-    （取最后一个跳，即最靠近服务端的一跳，避免伪造最左侧头绕过限流）。
+    只有 TRUST_PROXY_HEADERS=true（部署在 nginx/Ingress 之后）才信任代理注入
+    的 X-Real-IP / X-Forwarded-For（取最后一跳，避免伪造最左侧头绕过限流）。
+    后端被直接访问时保持 False，否则任意调用方都能伪造请求头绕过 IP 封禁。
     """
-    real = (request.headers.get("x-real-ip") or "").strip()
-    if real:
-        return real
-    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
-    if forwarded:
-        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
-        if hops:
-            return hops[-1]
+    if settings.trust_proxy_headers:
+        real = (request.headers.get("x-real-ip") or "").strip()
+        if real:
+            return real
+        forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+        if forwarded:
+            hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+            if hops:
+                return hops[-1]
     return request.client.host if request.client else "unknown"
 
 

@@ -32,13 +32,11 @@ const PATTERNS: Array<[RegExp, string]> = [
     /^共 (\d+) 个接口 · OpenAPI 加载失败，当前显示静态路由清单$/,
     '$1 endpoints · OpenAPI failed to load, showing the static route list',
   ],
-  // Agents 页心跳状态标签（HeartbeatTag 的动态文案）
-  [/^即将心跳 (\d+)s$/, 'Heartbeat due in $1s'],
-  [/^剩余 (\d+)s$/, '$1s remaining'],
-  [/^(\d+)s 前应心跳，(\d+)s 后离线$/, 'Overdue by $1s, offline in $2s'],
+  // Agents 页“最近心跳”标签（HeartbeatTag 的动态文案）
+  [/^(\d+)s 前$/, '$1s ago'],
+  [/^已失联 (\d+)s$/, 'Lost for $1s'],
   // Examples 页子任务依赖提示（Tooltip title 为动态拼接，无法做静态词条）
   [/^依赖: (.+)$/, 'Depends on: $1'],
-  [/^心跳失联 (\d+)s$/, 'Heartbeat lost for $1s'],
   // IDE 项目选择器的选项标签：项目名是业务数据，只翻译计数后缀
   [/^(.{1,60})[ ]{2}\((\d+) 文件\)$/, '$1  ($2 files)'],
 ];

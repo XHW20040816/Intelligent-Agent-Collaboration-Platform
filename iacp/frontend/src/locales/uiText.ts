@@ -185,13 +185,11 @@ export const EN_TEXT: Record<string, string> = {
 
   // ── 智能体 / 项目 / IDE ─────────────────────────────────
   一键激活: 'Activate all',
-  停止心跳: 'Stop heartbeat',
-  心跳未启动: 'Heartbeat not started',
+  未上报: 'Never reported',
   加载项目列表失败: 'Failed to load project list',
   注册智能体: 'Register agent',
-  演示模式: 'Demo mode',
   模型: 'Model',
-  心跳周期: 'Heartbeat interval',
+  最近心跳: 'Last heartbeat',
   上传项目: 'Upload project',
   选择文件夹: 'Choose folder',
   '选择整个项目文件夹，递归包含所有子目录':

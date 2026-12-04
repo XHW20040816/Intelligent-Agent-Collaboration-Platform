@@ -93,6 +93,11 @@ class Settings(BaseSettings):
     message_cleanup_batch: int = 500
     message_cleanup_max_sessions: int = 50
 
+    # ── 部署环境与安全默认值 ────────────────────────────────────────
+    # development / production。production 下缺少关键安全配置时启动失败，
+    # 而不是带病运行（生成临时 JWT 密钥、允许首个注册者成为管理员）。
+    environment: str = "development"
+
     # ── Agent 配置 ──────────────────────────────────────────────────
     agent_heartbeat_interval: int = 30
     agent_offline_timeout: int = 90
@@ -133,6 +138,12 @@ class Settings(BaseSettings):
     kafka_bootstrap_servers: str = ""
     kafka_consumer_group: str = "iacp-pro"
     kafka_auto_offset_reset: str = "earliest"
+    # 托管 Kafka（阿里云消息队列 / Confluent / MSK 等）通常要求 SASL/SSL。
+    # 取值：PLAINTEXT / SASL_PLAINTEXT / SASL_SSL / SSL
+    kafka_security_protocol: str = "PLAINTEXT"
+    kafka_sasl_mechanism: str = "PLAIN"
+    kafka_sasl_username: str = ""
+    kafka_sasl_password: str = ""
     # 主题名固定，避免各环境漂移
     kafka_topic_execution_requested: str = "iacp.execution.requested"
     kafka_topic_execution_cancel: str = "iacp.execution.cancel_requested"
@@ -162,6 +173,19 @@ class Settings(BaseSettings):
     agent_token: str = ""
     # 编排器调用 Agent /task 的任务令牌（为空则回退 agent_token）
     agent_task_token: str = ""
+    # 匿名自注册的端点主机白名单（逗号分隔）。为空时只允许回环 / 私网 IP /
+    # 无点号的内网服务名；公网域名与公网 IP 一律拒绝，防止把任务流量劫持到
+    # 任意外部服务。
+    agent_allowed_endpoint_hosts: str = ""
+    # 匿名自注册 Agent 的单次任务硬超时（秒）：超过后 Agent 侧取消 LLM 调用
+    agent_task_timeout_seconds: int = 300
+    # Pro 模型代理令牌有效期（秒）：Agent 用它调用后端 LLM 代理，不再持有厂商密钥
+    agent_llm_proxy_token_ttl: int = 900
+    # 代理请求体上限：messages 条数、单条 content 与总字符数（防止超大请求打爆内存）
+    agent_llm_proxy_max_messages: int = 50
+    agent_llm_proxy_max_chars: int = 200000
+    # 单 Agent 每分钟调用次数上限；超限返回 429，<=0 表示关闭限流
+    agent_llm_proxy_max_requests_per_minute: int = 120
     # 流式调用：Agent 支持 /task/stream（SSE）时，编排器边生成边把文本增量
     # 推到 WS（iacp:subtask:stream 频道）；Agent 未提供该端点时自动回退 /task。
     # 新版 agent_server.py 已内置 /task/stream，旧版 Agent 自动回退。
@@ -238,6 +262,10 @@ class Settings(BaseSettings):
     # 默认 False——浏览器通道仅凭 Cookie 鉴权，避免 XSS 通过公开的 /auth/refresh
     # 再取回 token 抵消 HttpOnly Cookie 的收益；需要响应体的调用方显式开启。
     auth_tokens_in_body: bool = False
+    # 仅在可信反向代理（nginx/Ingress）后开启：开启后才信任 X-Real-IP /
+    # X-Forwarded-For 作为客户端 IP。后端被直接访问时必须保持 False，
+    # 否则调用方可伪造请求头绕过登录限流与 IP 封禁。
+    trust_proxy_headers: bool = False
 
     # ── 登录风控 ──────────────────────────────────────────────────────
     # 单用户名 5 次失败锁定 300s；同一 IP 20 次、同一设备 10 次失败限流；
@@ -303,14 +331,28 @@ settings = Settings()
 DEFAULT_JWT_SECRET = "change-me-to-a-random-secret"
 
 
+def is_production() -> bool:
+    """是否为生产部署（决定安全配置是否 fail-fast）。"""
+    return (settings.environment or "").strip().lower() in ("production", "prod")
+
+
 def _ensure_jwt_secret() -> None:
     """避免使用公开的默认 JWT 密钥。
 
     未配置 JWT_SECRET_KEY 时，生成一次随机密钥并持久化到 backend/.jwt_secret，
     保证重启后 token 仍然有效；该文件已被 .gitignore 排除。
+
+    生产环境不生成进程本地密钥：多副本部署时各自生成会导致登录态互不认，
+    且密钥散落在容器文件系统里。此时直接拒绝启动，要求显式配置。
     """
     if settings.jwt_secret_key and settings.jwt_secret_key != DEFAULT_JWT_SECRET:
         return
+
+    if is_production():
+        raise RuntimeError(
+            "生产环境必须显式配置 JWT_SECRET_KEY（且不能使用默认值）。"
+            "多副本部署时本地生成的 .jwt_secret 会导致各实例登录态互不认。"
+        )
 
     import secrets as _secrets
 
@@ -338,6 +380,68 @@ def _ensure_jwt_secret() -> None:
 
     # 理论上不可达；兜底避免继续使用默认值
     settings.jwt_secret_key = _secrets.token_urlsafe(48)
+
+
+def _ensure_encryption_key() -> None:
+    """校验 Agent 密钥加密所用的 ENCRYPTION_KEY。
+
+    未配置时不再让应用"能启动但注册 Agent 必 500"：
+    - 生产环境直接拒绝启动（多副本/重启后必须能解开已存密文）；
+    - 开发环境生成一次随机密钥并持久化到 backend/.encryption_key，
+      保证重启后已下发的 Agent 专属令牌仍可解密。
+    """
+    if (settings.encryption_key or "").strip():
+        return
+
+    if is_production():
+        raise RuntimeError(
+            "生产环境必须显式配置 ENCRYPTION_KEY（用于加密 Agent API Key 与专属令牌）。"
+            "生成方式: python -c \"from cryptography.fernet import Fernet; "
+            "print(Fernet.generate_key().decode())\""
+        )
+
+    from cryptography.fernet import Fernet
+
+    secret_path = os.path.join(os.path.dirname(__file__), "..", ".encryption_key")
+    for _ in range(2):
+        try:
+            with open(secret_path, "r", encoding="utf-8") as f:
+                existing = f.read().strip()
+            if existing:
+                settings.encryption_key = existing
+                return
+        except FileNotFoundError:
+            pass
+        try:
+            fd = os.open(secret_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                key = Fernet.generate_key().decode()
+                f.write(key)
+            settings.encryption_key = key
+            print("[config] 未配置 ENCRYPTION_KEY，已生成 backend/.encryption_key")
+            return
+        except FileExistsError:
+            continue
+        except OSError as e:
+            logger.warning(
+                f"[config] 无法写入 .encryption_key，将使用进程内随机密钥: {e}"
+            )
+            settings.encryption_key = Fernet.generate_key().decode()
+            return
+
+    settings.encryption_key = Fernet.generate_key().decode()
+
+
+def _ensure_cookie_security() -> None:
+    """生产环境强制认证 Cookie 走 HTTPS。
+
+    Cookie 是浏览器主认证通道，COOKIE_SECURE=false 时会在明文 HTTP 上传输，
+    可被中间人直接窃取。这类配置错误无法在运行期补救，只能启动时拒绝。
+    """
+    if is_production() and not settings.cookie_secure:
+        raise RuntimeError(
+            "生产环境必须设置 COOKIE_SECURE=true（HttpOnly 认证 Cookie 仅经 HTTPS 传输）。"
+        )
 
 
 def get_worker_count() -> int:
@@ -378,3 +482,5 @@ logger.add(
 )
 
 _ensure_jwt_secret()
+_ensure_encryption_key()
+_ensure_cookie_security()

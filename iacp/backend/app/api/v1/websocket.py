@@ -33,8 +33,10 @@ def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
     """读取客户端 token。
 
     优先级：`Sec-WebSocket-Protocol: iacp-auth, <token>`（显式传递）→
-    HttpOnly Cookie（浏览器同源握手自动携带，前端主通道）→
-    `?token=`（兼容旧客户端）。Cookie/query 不影响 accept 的子协议。
+    HttpOnly Cookie（浏览器同源握手自动携带，前端主通道）。
+
+    不再接受 `?token=`：URL 会进入代理日志与浏览器历史，令牌容易被旁路
+    泄露；前端已统一走 Cookie。
 
     返回 (token, 是否来自子协议)。
     """
@@ -45,7 +47,7 @@ def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
     cookie_token = (websocket.cookies.get(ACCESS_COOKIE) or "").strip()
     if cookie_token:
         return cookie_token, False
-    return (websocket.query_params.get("token") or "").strip(), False
+    return "", False
 
 
 async def _ws_user(token: str) -> dict | None:
@@ -165,8 +167,8 @@ async def websocket_status(
     """WebSocket 实时状态推送。
 
     连接需携带 access token：优先 `Sec-WebSocket-Protocol: iacp-auth, <token>`，
-    其次 HttpOnly Cookie（浏览器同源握手自动携带），兼容旧客户端 `?token=`；
-    未通过校验直接以 1008 关闭。
+    其次 HttpOnly Cookie（浏览器同源握手自动携带）；不接受 URL 查询参数
+    传递令牌，未通过校验直接以 1008 关闭。
     连接后自动订阅 task_status、subtask_status 与 subtask_stream（生成增量）
     三个 Redis 频道，普通用户只会收到自己任务的事件。
     """
@@ -240,6 +242,16 @@ async def websocket_status(
         try:
             while True:
                 await asyncio.sleep(_WS_PING_INTERVAL)
+                # 长连接期间也要复查账号状态：禁用/角色变更应立即生效，
+                # 不能等客户端主动断开或空闲超时才回收。
+                current = await _ws_user(token)
+                if current is None:
+                    logger.info("[WebSocket] 用户已禁用或失效，关闭连接")
+                    await websocket.close(code=1008)
+                    return
+                if current.get("role") != user.get("role"):
+                    user.update(current)
+                    auth_cache.clear()
                 await safe_send({"type": "ping"})
         except asyncio.CancelledError:
             pass

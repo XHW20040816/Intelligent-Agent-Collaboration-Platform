@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import AsyncIterator
 
@@ -29,10 +29,16 @@ class ModelConfig:
     base_url: str
     model: str
     api_format: ApiFormat = ApiFormat.OPENAI_CHAT
+    # 配置来源 Agent（用于故障时标记具体实例）；环境变量配置为空
+    agent_id: str = ""
+    # 首选配置失败时的备用候选（来自其他已注册 Agent）
+    fallbacks: list["ModelConfig"] = field(default_factory=list)
 
 
 _openai_clients: dict[str, AsyncOpenAI] = {}
 _MAX_CACHED_CLIENTS = 32
+# 进程内记录模型调用已明确失败的 Agent（401/404/模型不存在），后续排序靠后
+_bad_agent_ids: set[str] = set()
 
 
 def _get_or_create_openai_client(config: ModelConfig) -> AsyncOpenAI:
@@ -133,6 +139,7 @@ def resolve_model_config(agent) -> ModelConfig | None:
         base_url=base_url,
         model=agent.model,
         api_format=api_format,
+        agent_id=str(getattr(agent, "id", "") or ""),
     )
 
 
@@ -163,35 +170,87 @@ def resolve_env_model_config() -> ModelConfig | None:
     )
 
 
+async def _registered_agent_configs(db) -> list[ModelConfig]:
+    """按优先级返回所有可用 Agent 的模型配置（不读环境变量）。
+
+    在线/忙碌的 Agent 优先，近期模型调用报错的 Agent 排到最后，避免首选
+    配置失效时每次都先撞一次 401/404。
+    """
+    from sqlalchemy import case, or_, select
+
+    from app.models.agent import Agent
+
+    online_first = case((Agent.status.in_(("online", "busy")), 0), else_=1)
+    healthy_first = case(
+        (or_(Agent.last_error.is_(None), Agent.last_error == ""), 0), else_=1
+    )
+    result = await db.execute(
+        select(Agent)
+        .where(Agent.model != "")
+        .order_by(online_first, healthy_first, Agent.created_at)
+    )
+    configs: list[tuple] = []
+    for agent in result.scalars().all():
+        cfg = resolve_model_config(agent)
+        if cfg:
+            configs.append((agent, cfg))
+    # 进程内已知失效的 Agent 排到最后，避免每次都先撞一次 401/404
+    healthy = [cfg for agent, cfg in configs if str(agent.id) not in _bad_agent_ids]
+    unhealthy = [cfg for agent, cfg in configs if str(agent.id) in _bad_agent_ids]
+    return healthy + unhealthy
+
+
+async def _first_registered_agent_config(db) -> ModelConfig | None:
+    """从数据库里第一个有模型配置的可用 Agent 解析配置（不读环境变量）。"""
+    configs = await _registered_agent_configs(db)
+    return configs[0] if configs else None
+
+
+async def resolve_registered_agent_config(db) -> ModelConfig | None:
+    """只从「前端 Agents 页注册」的数据库配置解析模型（不读 .env）。
+
+    Pro 的 AutoGen/CrewAI 真实后端用这个入口：凭据必须来自用户注册，
+    backend/.env 不再需要任何 LLM 密钥。返回的首选配置会附带其余候选，
+    调用失败时可自动切换。
+    """
+    configs = await _registered_agent_configs(db)
+    if not configs:
+        return None
+    primary, fallbacks = configs[0], configs[1:]
+    primary.fallbacks = fallbacks
+    logger.info(
+        f"[LLM] Pro 扩展使用前端注册的模型: {primary.model}"
+        + (f"（备用候选 {len(fallbacks)} 个）" if fallbacks else "")
+    )
+    return primary
+
+
 async def resolve_first_agent_config(db) -> ModelConfig:
     """解析意图解析用的模型配置。
 
     优先级：
       1. 后端环境变量 LLM_MODEL + LLM_API_KEY（显式声明的"意图解析专用模型"，
          不依赖注册顺序——想用最强模型做解析，直接在 .env 配置即可）
-      2. 数据库里第一个有模型配置的可用 Agent（在线/忙碌优先，再按注册时间）
+      2. 数据库里第一个有模型配置的可用 Agent（在线/忙碌优先，再按注册时间）；
+         首选失败时自动尝试其余候选 Agent
+
+    环境变量只提供一个来源，无法运行时切换；数据库候选会全部挂到
+    ``fallbacks`` 上，由 chat_completion_with_config 逐个尝试。
     """
-    from sqlalchemy import case, select
-
-    from app.models.agent import Agent
-
     env_config = resolve_env_model_config()
     if env_config:
         logger.info(f"[LLM] 意图解析使用环境变量专用模型: {env_config.model}")
         return env_config
 
-    # 在线/忙碌的 Agent 优先，避免意图解析选中已离线实例；都不可用时再退回全表
-    online_first = case((Agent.status.in_(("online", "busy")), 0), else_=1)
-    result = await db.execute(
-        select(Agent)
-        .where(Agent.model != "")
-        .order_by(online_first, Agent.created_at)
-    )
-    for agent in result.scalars().all():
-        cfg = resolve_model_config(agent)
-        if cfg:
-            logger.info(f"[LLM] 意图解析使用 Agent {agent.name}({agent.id[:8]}) 的模型: {cfg.model}")
-            return cfg
+    configs = await _registered_agent_configs(db)
+    if configs:
+        primary, fallbacks = configs[0], configs[1:]
+        primary.fallbacks = fallbacks
+        logger.info(
+            f"[LLM] 意图解析使用 Agent 注册的模型: {primary.model}"
+            + (f"（备用候选 {len(fallbacks)} 个）" if fallbacks else "")
+        )
+        return primary
 
     raise RuntimeError(
         "未找到可用模型配置。请注册并配置 Agent 的 model/api_key，"
@@ -201,18 +260,56 @@ async def resolve_first_agent_config(db) -> ModelConfig:
 
 # ─── API 调用 ───────────────────────────────────────────────────────
 
-async def chat_completion_with_config(
+_CONFIG_ERROR_HINTS = (
+    "401",
+    "403",
+    "404",
+    "unauthorized",
+    "invalid api key",
+    "invalid_api_key",
+    "permission",
+    "not found",
+    "does not exist",
+    "model_not_found",
+    "model not found",
+    "no such model",
+)
+
+
+def _looks_like_config_error(error: Exception) -> bool:
+    text = f"{type(error).__name__}: {error}".lower()
+    return any(hint in text for hint in _CONFIG_ERROR_HINTS)
+
+
+async def _mark_agent_model_error(config: ModelConfig, error: Exception) -> None:
+    """把模型调用失败写回 Agent（best-effort，独立 session 不干扰调用方事务）。"""
+    if not config.agent_id:
+        return
+    if _looks_like_config_error(error):
+        _bad_agent_ids.add(config.agent_id)
+    try:
+        from sqlalchemy import update
+
+        from app.db import async_session
+        from app.models.agent import Agent
+
+        async with async_session() as db:
+            await db.execute(
+                update(Agent)
+                .where(Agent.id == config.agent_id)
+                .values(last_error=f"模型调用失败: {str(error)[:200]}")
+            )
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - 标记失败不影响主调用链
+        logger.debug(f"[LLM] 标记 Agent {config.agent_id[:8]} 模型错误失败: {exc}")
+
+
+async def _call_once(
     config: ModelConfig,
     messages: list[dict],
-    temperature: float = 0.3,
-    profile: str = "flash",
+    temperature: float,
+    profile: str,
 ) -> str:
-    """使用指定 ModelConfig 调用 LLM。
-
-    ``profile="pro"`` 时优先走 LangChain 适配层（方案 7.2）；
-    依赖缺失或调用失败时由适配层回落到本模块的原版封装。
-    Flash 调用保持原版路径，行为不变。
-    """
     if profile == "pro":
         from app.pro.llm_adapter import pro_chat_completion
 
@@ -220,10 +317,46 @@ async def chat_completion_with_config(
         return call.text
     if config.api_format == ApiFormat.OPENAI_CHAT:
         return await _chat_openai(config, messages, temperature)
-    elif config.api_format == ApiFormat.ANTHROPIC_MESSAGES:
+    if config.api_format == ApiFormat.ANTHROPIC_MESSAGES:
         return await _chat_anthropic(config, messages, temperature)
-    else:
-        raise ValueError(f"不支持的 API 格式: {config.api_format}")
+    raise ValueError(f"不支持的 API 格式: {config.api_format}")
+
+
+async def chat_completion_with_config(
+    config: ModelConfig,
+    messages: list[dict],
+    temperature: float = 0.3,
+    profile: str = "flash",
+) -> str:
+    """使用指定 ModelConfig 调用 LLM；首选失败时依次尝试 fallbacks。
+
+    ``profile="pro"`` 时优先走 LangChain 适配层（方案 7.2）；
+    依赖缺失或调用失败时由适配层回落到本模块的原版封装。
+    Flash 调用保持原版路径，行为不变。
+
+    401/404/模型不存在等配置类错误会把对应 Agent 标记为 last_error，
+    并在进程内排到候选末尾，避免每次请求都先撞同一个坏配置。
+    """
+    candidates = [config, *getattr(config, "fallbacks", [])]
+    last_error: Exception | None = None
+    for index, candidate in enumerate(candidates):
+        try:
+            result = await _call_once(candidate, messages, temperature, profile)
+        except Exception as exc:  # noqa: BLE001 - 需要尝试后续候选
+            last_error = exc
+            logger.warning(
+                f"[LLM] 模型调用失败（{candidate.provider}/{candidate.model}）: {exc}"
+            )
+            await _mark_agent_model_error(candidate, exc)
+            if index + 1 < len(candidates):
+                logger.warning("[LLM] 切换到下一个候选 Agent")
+                continue
+            raise
+        # 调用成功后解除失效标记：用户修好密钥/模型后不必重启进程才恢复优先级
+        if candidate.agent_id:
+            _bad_agent_ids.discard(candidate.agent_id)
+        return result
+    raise last_error or RuntimeError("没有可用的模型配置")
 
 
 async def _chat_openai(
