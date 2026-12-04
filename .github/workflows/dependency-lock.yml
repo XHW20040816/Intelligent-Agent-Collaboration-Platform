@@ -1,0 +1,43 @@
+name: dependency-lock
+
+# 依赖输入变化时在 Linux 上重新生成带 sha256 的锁文件，并校验已提交的锁
+# 是否过期，防止“改了 requirements.txt 但忘记更新带 hash 的 lock”进入构建。
+#
+# 锁必须按 Linux（Docker 目标平台）生成：torch 在 Linux 会引入 nvidia-*
+# 运行期依赖，Windows 生成的锁会在 Docker 构建时被 --require-hashes 拒绝。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - iacp/backend/requirements.txt
+      - iacp/backend/requirements-base-constraints.txt
+      - iacp/agents/shared/requirements.txt
+  pull_request:
+    paths:
+      - iacp/backend/requirements.txt
+      - iacp/backend/requirements-base-constraints.txt
+      - iacp/agents/shared/requirements.txt
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          # 缓存 pip 下载：生成哈希需要下载全部 wheel/sdist（含 torch/nvidia）。
+          cache-dependency-path: |
+            iacp/backend/requirements.txt
+            iacp/backend/requirements-base-constraints.txt
+            iacp/agents/shared/requirements.txt
+      - name: Install pip-tools
+        run: python -m pip install "pip-tools>=7.4,<8"
+      - name: Regenerate hashed locks
+        run: python iacp/scripts/lock_requirements.py
+      - name: Fail if committed locks are stale
+        run: |
+          git diff --exit-code -- \
+            iacp/backend/requirements.lock \
+            iacp/agents/shared/requirements.lock.txt
