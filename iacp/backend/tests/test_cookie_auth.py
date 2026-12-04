@@ -7,8 +7,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from app.api.deps import engine
 from app.core import redis_client
+from app.db import engine
 from app.main import app
 
 BASE = "http://testserver"
@@ -40,10 +40,11 @@ async def test_login_sets_httponly_cookies(seed_users):
         resp = await _login(client)
         assert resp.status_code == 200, resp.text
 
-        # 响应体仍保留 token（Bearer 兼容：脚本/Agent/测试）
+        # 默认浏览器通道：响应体不含 token 明文（防 XSS 经 refresh 回取）
         body = resp.json()
-        assert body["access_token"]
-        assert body["refresh_token"]
+        assert "access_token" not in body
+        assert "refresh_token" not in body
+        assert body["user"]["username"] == "admin"
 
         joined = "\n".join(resp.headers.get_list("set-cookie"))
         assert "iacp_access_token=" in joined
@@ -51,6 +52,21 @@ async def test_login_sets_httponly_cookies(seed_users):
         assert "httponly" in joined.lower()
         assert "samesite=lax" in joined.lower()
         assert "path=/" in joined.lower()
+
+
+@pytest.mark.asyncio
+async def test_bearer_compat_switch_returns_tokens_in_body(seed_users, monkeypatch):
+    """AUTH_TOKENS_IN_BODY=true：脚本/CLI 显式开关，响应体回传 token 明文。"""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "auth_tokens_in_body", True)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        resp = await _login(client)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["access_token"]
+        assert body["refresh_token"]
 
 
 @pytest.mark.asyncio
@@ -75,10 +91,11 @@ async def test_refresh_via_cookie_rotates(seed_users):
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
         assert (await _login(client)).status_code == 200
 
-        # 请求体留空，refresh token 由 Cookie 携带；轮换结果写回 Cookie
+        # 请求体留空，refresh token 由 Cookie 携带；轮换结果写回 Cookie，
+        # 响应体默认不含 token 明文
         resp = await client.post("/api/v1/auth/refresh", json={"refresh_token": ""})
         assert resp.status_code == 200, resp.text
-        assert resp.json()["access_token"]
+        assert "access_token" not in resp.json()
         joined = "\n".join(resp.headers.get_list("set-cookie"))
         assert "iacp_access_token=" in joined
         assert "iacp_refresh_token=" in joined
@@ -98,7 +115,9 @@ async def test_logout_clears_cookies_and_revokes_refresh(seed_users):
     async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
         login = await _login(client)
         assert login.status_code == 200, login.text
-        refresh_token = login.json()["refresh_token"]
+        # 响应体无 token 明文，从 Set-Cookie 取 refresh token 验证注销撤销
+        refresh_token = login.cookies.get("iacp_refresh_token")
+        assert refresh_token
 
         resp = await client.post("/api/v1/auth/logout", json={})
         assert resp.status_code == 200, resp.text

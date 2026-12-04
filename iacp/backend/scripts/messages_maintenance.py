@@ -36,7 +36,7 @@ def _fmt_dt(value) -> str:
 
 
 async def main(args: argparse.Namespace) -> int:
-    from app.api.deps import async_session
+    from app.db import async_session
     from app.services.maintenance import message_stats, purge_messages
 
     stats = await message_stats(

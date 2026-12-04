@@ -14,6 +14,7 @@ from app.api.deps import check_system_health
 from app.api.v1.router import api_router
 from app.config import get_worker_count, settings
 from app.core.auth_middleware import BearerAuthMiddleware
+from app.core.origin_guard import OriginGuardMiddleware
 from app.core.redis_client import (
     close_redis,
     redis_health_check,
@@ -444,7 +445,7 @@ async def lifespan(app: FastAPI):
 
         # 自定义角色从数据库加载到进程内权限缓存
         try:
-            from app.api.v1.roles import load_roles
+            from app.core.role_sync import load_roles
             from app.db import async_session
 
             async with async_session() as session:
@@ -540,6 +541,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(OriginGuardMiddleware)
 app.add_middleware(BearerAuthMiddleware)
 
 

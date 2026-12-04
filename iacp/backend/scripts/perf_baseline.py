@@ -3,9 +3,9 @@
 - 每个端点发 REQUESTS_PER_ENDPOINT 次 GET（并发 CONCURRENCY），统计 p50/p95/max；
 - /health 免认证；/api/v1/projects 与 /api/v1/knowledge/stats 用管理员 JWT
   （admin.id 从数据库查 User.role=='admin' 第一条，只 SELECT，不写任何数据）；
-- 结果以对齐表格打到 stdout，并追加写入 docs/perf_baseline.md（不存在则创建，
-  文件头带测量时间与机器口径说明：本机开发环境；每次运行追加一节）；
-- 后端不可达时打印 BLOCKED、退出码 1，docs 中记录"待运行"。脚本可重复运行。
+- 结果以对齐表格打到 stdout，并追加写入项目根 docs/文档汇编/12_后端性能基线.md
+  （不存在则创建，文件头带测量时间与机器口径说明：本机开发环境；每次运行追加一节）；
+- 后端不可达时打印 BLOCKED、退出码 1，文档中记录"待运行"。脚本可重复运行。
 
 用法（backend 目录下）::
     $env:PYTHONIOENCODING = "utf-8"
@@ -28,7 +28,7 @@ import httpx  # noqa: E402
 BASE_URL = "http://127.0.0.1:8010"
 REQUESTS_PER_ENDPOINT = 30
 CONCURRENCY = 5
-DOC_PATH = BACKEND_ROOT / "docs" / "perf_baseline.md"
+DOC_PATH = BACKEND_ROOT.parent.parent / "docs" / "文档汇编" / "12_后端性能基线.md"
 TZ_LOCAL = timezone(timedelta(hours=8))
 
 DOC_HEADER = """\
@@ -59,7 +59,7 @@ async def get_admin_id() -> str:
     """只读查询：数据库中第一个 admin 的 id。"""
     from sqlalchemy import select
 
-    from app.api.deps import async_session
+    from app.db import async_session
     from app.models.user import User
 
     async with async_session() as session:

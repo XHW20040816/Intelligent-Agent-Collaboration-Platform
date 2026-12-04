@@ -234,6 +234,10 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     cookie_domain: str = ""
     cookie_samesite: str = "lax"
+    # Bearer 兼容开关：True 时登录/刷新响应体回传 token 明文（脚本/CLI 用）。
+    # 默认 False——浏览器通道仅凭 Cookie 鉴权，避免 XSS 通过公开的 /auth/refresh
+    # 再取回 token 抵消 HttpOnly Cookie 的收益；需要响应体的调用方显式开启。
+    auth_tokens_in_body: bool = False
 
     # ── 登录风控 ──────────────────────────────────────────────────────
     # 单用户名 5 次失败锁定 300s；同一 IP 20 次、同一设备 10 次失败限流；

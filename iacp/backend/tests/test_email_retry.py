@@ -14,8 +14,8 @@ from app.services import email_notifier
 @pytest_asyncio.fixture(autouse=True)
 async def _dispose_engine_between_loops():
     """ASGI/DB 连接池可能绑在旧事件循环上，测试间重置避免 greenlet 报错。"""
-    from app.api.deps import engine
     from app.core import redis_client
+    from app.db import engine
 
     redis_client._pool = None
     redis_client._pubsub_pool = None
@@ -143,8 +143,8 @@ async def test_delivery_log_records_task_id(monkeypatch):
 async def _last_delivery(recipient: str):
     from sqlalchemy import select
 
-    from app.api.deps import async_session
-    from app.api.deps import engine as _engine
+    from app.db import async_session
+    from app.db import engine as _engine
     from app.models.email_delivery import EmailDeliveryLog
 
     try:

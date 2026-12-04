@@ -43,7 +43,7 @@ async def _ensure_seed_users() -> tuple[object, object]:
     """
     from sqlalchemy import select
 
-    from app.api.deps import async_session
+    from app.db import async_session
     from app.models.user import User
     from app.services.auth_service import _hash_password
     async with async_session() as db:

@@ -36,7 +36,7 @@
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
 - **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
-- **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `iacp/backend/docs/dual_runtime.md`。
+- **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `docs/文档汇编/13_双执行面设计.md`。
 - **持久化事件与幂等**：Pro 的执行命令、状态变更先写 `outbox_events` 并与业务状态同事务提交，由 Relay 发布到 Kafka（本地可回退 Redis Streams）；节点按 `execution_id + node_id + invocation_seq` 幂等，重放不会重复调用 Agent。
 - **独立 Worker 拓扑**：生产模式下 API 只做路由，Flash Worker 消费 Redis 队列、Pro Worker 消费执行命令、Notification Worker 统一扇出 WebSocket 事件；Kubernetes 清单见 `iacp/deploy/k8s/`。
 - **三层知识库**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系。三层协同为意图解析与执行提供上下文增强。
@@ -57,7 +57,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 68 个测试文件、539 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
+| 测试 | pytest + pytest-asyncio（后端 72 个测试文件、579 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、27 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -105,7 +105,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（68 个 test_*.py，539 条用例：538 通过 + 1 环境条件跳过）
+│   │   ├── tests/                   # 单元测试（72 个 test_*.py，579 条用例：578 通过 + 1 环境条件跳过）
 │   │   ├── docs/                    # 质量基线、变异测试与双执行面设计文档
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
@@ -324,7 +324,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-测试规模：**68 个测试文件、539 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `backend/docs/dual_runtime.md`。
+测试规模：**72 个测试文件、579 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`docs/文档汇编/12_后端性能基线.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`docs/文档汇编/11_变异测试报告.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `docs/文档汇编/13_双执行面设计.md`。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -354,7 +354,7 @@ Vite 构建通过 manualChunks + 路由懒加载控制首屏体积：入口 chun
 首屏必需资源约 1.56MB（index + antd + react-vendor + vendor）；Monaco 编辑器
 （3.8MB + 语言 worker）与流程图画布（@xyflow，graph 124KB）拆为独立 chunk，
 仅在进入对应路由（`/ide`、`/tasks`）时按需加载。口径详见
-`iacp/backend/docs/perf_baseline.md`（注意区分"入口 chunk"与"首屏总下载量"）。
+`docs/文档汇编/12_后端性能基线.md`（注意区分"入口 chunk"与"首屏总下载量"）。
 
 ### 静态检查（ESLint 9）
 
@@ -438,7 +438,7 @@ cd iacp/frontend && npm run e2e
 
 本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）。
 分支保护已在 GitHub 上以 Ruleset 启用（`Required CI`）：main 禁止删除与 force push，且 `backend` / `frontend` /
-`e2e` 三个必需检查通过后更新才被接受；配置细则见 `docs/BRANCH_PROTECTION.md`。
+`e2e` 三个必需检查通过后更新才被接受；配置细则见 `docs/文档汇编/15_分支保护配置指南.md`。
 
 
 `analysis/output/` 包含按智能体、模块、级别、标签等维度的统计报表（CSV）及图表（PNG）。`backend/logs/` 下的

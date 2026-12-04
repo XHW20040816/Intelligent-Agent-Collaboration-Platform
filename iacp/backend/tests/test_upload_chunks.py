@@ -10,8 +10,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from app.api.deps import engine
 from app.core import jwt_keys, redis_client
+from app.db import engine
 from app.main import app
 from app.models.user import User
 

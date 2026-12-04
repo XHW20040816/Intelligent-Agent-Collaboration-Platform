@@ -92,7 +92,7 @@ async def main() -> int:
         print(f"    Subject={subject}")
 
         # ── 投递留痕 ──
-        from app.api.deps import async_session
+        from app.db import async_session
         from app.models.email_delivery import EmailDeliveryLog
 
         async with async_session() as db:

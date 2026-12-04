@@ -15,9 +15,9 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import delete, select
 
-from app.api.deps import async_session, engine
 from app.config import settings
 from app.core import redis_client
+from app.db import async_session, engine
 from app.models.agent import Agent
 from app.services import agent_service
 

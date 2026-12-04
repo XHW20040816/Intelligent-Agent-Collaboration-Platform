@@ -4,6 +4,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
+from app.config import settings
 from app.core.auth_cookies import REFRESH_COOKIE, clear_auth_cookies, set_auth_cookies
 from app.core.captcha import create_captcha
 from app.schemas.auth import (
@@ -58,9 +59,22 @@ async def get_captcha():
     return await create_captcha()
 
 
-def _set_cookies(response: Response, result: dict) -> None:
-    """token 同时以响应体（Bearer 兼容）与 HttpOnly Cookie（浏览器主通道）下发。"""
+def _auth_payload(response: Response, result: dict) -> dict:
+    """Cookie 始终下发；响应体默认不回传 token 明文。
+
+    浏览器主通道是 HttpOnly Cookie（同源自动携带）。若把 token 继续放响应体，
+    XSS 脚本只要调公开的 /auth/refresh（浏览器自动带 Cookie）就能拿到新 token，
+    抵消 Cookie 的防窃收益。Bearer 兼容由 AUTH_TOKENS_IN_BODY 显式开启，
+    供脚本/CLI/CI 使用。
+    """
     set_auth_cookies(response, result.get("access_token", ""), result.get("refresh_token"))
+    if settings.auth_tokens_in_body:
+        return result
+    payload: dict = {}
+    if result.get("user") is not None:
+        payload["user"] = result["user"]
+    payload["token_type"] = "bearer"
+    return payload
 
 
 @router.post("/register", status_code=201)
@@ -80,8 +94,7 @@ async def register(
         bootstrap_token=request.headers.get("X-Bootstrap-Token"),
         client_id=_client_ip(request),
     )
-    _set_cookies(response, result)
-    return result
+    return _auth_payload(response, result)
 
 
 @router.post("/login")
@@ -91,9 +104,10 @@ async def login(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
-    """登录，返回 access_token + refresh_token；高风险时要求验证码或 MFA。
+    """登录；高风险时要求验证码或 MFA。
 
-    成功后同时以 HttpOnly Cookie 下发 token，浏览器后续请求免带 Authorization。
+    成功后以 HttpOnly Cookie 下发 token，浏览器后续请求免带 Authorization；
+    响应体默认不含 token 明文（见 _auth_payload）。
     """
     result = await auth_service.login(
         db,
@@ -106,8 +120,7 @@ async def login(
         mfa_code=data.mfa_code,
         recovery_code=data.recovery_code,
     )
-    _set_cookies(response, result)
-    return result
+    return _auth_payload(response, result)
 
 
 @router.post("/recovery-codes")
@@ -156,8 +169,7 @@ async def totp_recovery_login(
         client_id=_client_ip(request),
         device_id=_device_id(request),
     )
-    _set_cookies(response, result)
-    return result
+    return _auth_payload(response, result)
 
 
 @router.get("/mfa/status")
@@ -226,8 +238,7 @@ async def refresh_token(
     if not token:
         raise HTTPException(status_code=401, detail="缺少 refresh_token")
     result = await auth_service.refresh(db, token)
-    _set_cookies(response, result)
-    return result
+    return _auth_payload(response, result)
 
 
 @router.post("/logout")
