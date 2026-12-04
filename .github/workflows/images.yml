@@ -1,0 +1,92 @@
+name: Images
+
+# 构建并推送运行镜像到 GHCR。
+#
+# 之前的问题：清单里的镜像名是 `iacp-backend:latest`，仓库里没有任何
+# 构建/推送步骤，部署时只能在集群节点上手工 build，无法回溯某个 Pod
+# 跑的是哪次提交。这里用 git sha 作为不可变 tag，`kubectl rollout undo`
+# 才有意义。
+#
+# 需要的仓库权限：packages: write（GITHUB_TOKEN 自带，无需额外 secret）。
+# 首次推送后到 Packages 设置里把可见性改成 private，避免镜像公开。
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    name: 构建 ${{ matrix.name }} 镜像
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 后端镜像承载 API / 5 类 Worker / WebSocket / 迁移 Job，
+          # 生产必须装 Pro 可选依赖（LangGraph / LangChain / 双执行面）。
+          - name: backend
+            context: iacp/backend
+            file: iacp/backend/Dockerfile
+            build_args: INSTALL_PRO_EXTRAS=1
+          # Agent 镜像只含 Agent 运行所需最小依赖
+          - name: agents
+            context: iacp
+            file: iacp/agents/Dockerfile
+            build_args: ""
+          - name: frontend
+            context: iacp/frontend
+            file: iacp/frontend/Dockerfile
+            build_args: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 计算镜像前缀与 tag
+        id: meta
+        run: |
+          # GHCR 要求全小写：仓库名带大写时直接 push 会被拒绝
+          echo "prefix=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "ref_tag=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-args: ${{ matrix.build_args }}
+          # 只允许在非 PR 上推送：PR 分支没有写包权限，也避免污染仓库
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ steps.meta.outputs.prefix }}/${{ matrix.name }}:${{ steps.meta.outputs.sha_tag }}
+            ${{ steps.meta.outputs.prefix }}/${{ matrix.name }}:${{ steps.meta.outputs.ref_tag }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: 输出镜像引用
+        run: |
+          echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.meta.outputs.prefix }}/${{ matrix.name }}:${{ steps.meta.outputs.sha_tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

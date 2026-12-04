@@ -1,0 +1,163 @@
+name: Deploy (Kubernetes)
+
+# 把镜像真正部署进集群，并在集群里验证结果。
+#
+# 触发：
+#   1. 手动触发（workflow_dispatch）——首发一次必走这条；
+#   2. CI 在 main 上成功后自动触发，但要求仓库变量 AUTO_DEPLOY=true，
+#      否则只在手动触发时部署，避免凭据没配好就一路红灯。
+#
+# 需要的配置（仓库 Settings → Secrets and variables → Actions）：
+#   secrets.KUBE_CONFIG_B64   集群 kubeconfig 的 base64（推荐）
+#   或 secrets.KUBE_CONFIG    原始 kubeconfig 文本
+#   vars.AUTO_DEPLOY          "true" 时才允许 CI 成功后自动部署
+#   vars.K8S_NAMESPACE        默认 iacp
+#
+# 集群侧准备（只需一次）：
+#   kubectl create namespace iacp
+#   kubectl create secret generic iacp-secrets -n iacp --from-env-file=.env.k8s
+#   kubectl create secret docker-registry regcred -n iacp \
+#     --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT>
+#
+# 注意：GHCR 私有镜像的拉取凭据不能复用 GITHUB_TOKEN（集群外无法验证），
+# 必须用带 read:packages 的 PAT 建 docker-registry secret。
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 镜像 tag（留空使用本次提交的 sha-<12>）
+        required: false
+      namespace:
+        description: 目标命名空间
+        default: iacp
+      overlay:
+        description: kustomize overlay
+        default: prod
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-k8s-${{ github.event.inputs.namespace || 'iacp' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 部署到 Kubernetes
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && vars.AUTO_DEPLOY == 'true')
+    runs-on: ubuntu-latest
+    # 建议在仓库里建同名 Environment 并配置审批人：
+    # 生产发布的最后一道人工闸门不放在脚本里。
+    environment: production
+    env:
+      NAMESPACE: ${{ github.event.inputs.namespace || vars.K8S_NAMESPACE || 'iacp' }}
+      OVERLAY: ${{ github.event.inputs.overlay || 'prod' }}
+      KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+      KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: 解析部署版本
+        id: tag
+        run: |
+          SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+          TAG="${{ github.event.inputs.image_tag }}"
+          if [ -z "$TAG" ]; then TAG="sha-${SHA::12}"; fi
+          echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "部署版本: ${TAG} (${SHA})"
+
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.32.2
+
+      - uses: imranismail/setup-kustomize@v2
+        with:
+          kustomize-version: 5.5.0
+
+      - name: 写入集群凭据
+        run: |
+          mkdir -p "$HOME/.kube"
+          if [ -n "${KUBE_CONFIG_B64}" ]; then
+            printf '%s' "${KUBE_CONFIG_B64}" | base64 -d > "$HOME/.kube/config"
+          elif [ -n "${KUBE_CONFIG}" ]; then
+            printf '%s' "${KUBE_CONFIG}" > "$HOME/.kube/config"
+          else
+            echo "缺少 KUBE_CONFIG_B64 / KUBE_CONFIG，无法部署" >&2
+            exit 1
+          fi
+          chmod 600 "$HOME/.kube/config"
+          kubectl cluster-info
+
+      - name: 记录当前版本（回滚基线）
+        run: |
+          kubectl get deploy -n "$NAMESPACE" \
+            -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.template.spec.containers[0].image}{"\n"}{end}' \
+            | tee /tmp/previous-images.txt || true
+
+      - name: 注入不可变镜像 tag
+        working-directory: iacp/deploy/k8s/overlays/${{ env.OVERLAY }}
+        run: |
+          # GHCR 路径必须全小写
+          PREFIX="ghcr.io/${GITHUB_REPOSITORY,,}"
+          TAG="${{ steps.tag.outputs.value }}"
+          kustomize edit set image iacp-backend="${PREFIX}/backend:${TAG}"
+          kustomize edit set image iacp-agents="${PREFIX}/agents:${TAG}"
+          kustomize edit set image iacp-web="${PREFIX}/frontend:${TAG}"
+          echo "--- 渲染出的镜像 ---"
+          kustomize build . | grep -E "^\s+image:" | sort -u
+
+      - name: 发布
+        working-directory: iacp
+        run: |
+          # Job 不可变：同名 Job 带新镜像 apply 会被拒绝，必须先删除
+          kubectl delete job iacp-migrate -n "$NAMESPACE" --ignore-not-found
+          kubectl apply -k "deploy/k8s/overlays/${OVERLAY}"
+          # 迁移完成前不放流量：新版本跑到旧 schema 上会产生 500
+          kubectl wait --for=condition=complete job/iacp-migrate -n "$NAMESPACE" --timeout=300s
+
+      - name: 集群内验证
+        id: verify
+        working-directory: iacp
+        run: |
+          python scripts/k8s_verify.py \
+            --namespace "$NAMESPACE" \
+            --json-out "../k8s-evidence/deploy.json"
+
+      - name: 归档验证证据
+        if: always() && steps.verify.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: k8s-evidence-${{ steps.tag.outputs.value }}
+          path: k8s-evidence/
+          retention-days: 30
+
+      - name: 失败时收集现场
+        if: failure()
+        run: |
+          kubectl get pods -n "$NAMESPACE" -o wide || true
+          kubectl describe pods -n "$NAMESPACE" | tail -200 || true
+          kubectl logs -n "$NAMESPACE" -l app=iacp-api --tail=100 --all-containers || true
+
+      - name: 回滚到发布前版本
+        if: failure()
+        run: |
+          echo "回滚基线："
+          cat /tmp/previous-images.txt || true
+          # 逐个 Deployment 回退到上一个 ReplicaSet；对未变更的负载执行 undo
+          # 只会切回上一个版本，如已是最旧版本则报错并由 || true 忽略。
+          while read -r name _image; do
+            [ -z "$name" ] && continue
+            kubectl rollout undo "deployment/${name}" -n "$NAMESPACE" || true
+          done < /tmp/previous-images.txt
+          kubectl rollout status deployment -n "$NAMESPACE" --timeout=180s || true
