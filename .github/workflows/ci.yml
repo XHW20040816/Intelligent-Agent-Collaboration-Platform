@@ -134,6 +134,11 @@ jobs:
       - name: 导入镜像
         run: |
           kind load docker-image iacp-backend:local iacp-agents:local iacp-web:local --name iacp
+          # 镜像已进 kind 节点，宿主这份副本（后端 6.6GB）不再需要。
+          # runner 根分区只有 ~14GB，留着会和节点里的副本一起把 kubelet 逼到
+          # DiskPressure，随后 Pod 被驱逐——迁移 Job 就是这样消失的。
+          docker image prune -af
+          df -h /
       - name: 准备命名空间与 Secret
         run: |
           kubectl create namespace iacp --dry-run=client -o yaml | kubectl apply -f -
@@ -149,9 +154,15 @@ jobs:
             --from-literal=NEO4J_AUTH="neo4j/ci-neo4j-pass"
       - name: 部署到集群
         run: |
+          kubectl apply -k iacp/deploy/k8s/overlays/local
+          # 先等数据平面就绪，再让迁移 Job 开工：apply 时 postgres 还没起来，
+          # Job 会连着几次连不上库把 backoffLimit 用光，随后一直等不到
+          # condition=complete。删掉重投一次，给迁移一个干净的开始。
+          kubectl wait --for=condition=ready pod -l app=postgres -n iacp --timeout=300s
+          kubectl wait --for=condition=ready pod -l app=redis -n iacp --timeout=300s
           kubectl delete job iacp-migrate -n iacp --ignore-not-found
           kubectl apply -k iacp/deploy/k8s/overlays/local
-          kubectl wait --for=condition=complete job/iacp-migrate -n iacp --timeout=300s
+          kubectl wait --for=condition=complete job/iacp-migrate -n iacp --timeout=600s
       - name: 集群内验证
         run: python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/kind.json
       - name: 归档验证证据
@@ -164,9 +175,13 @@ jobs:
       - name: 失败时收集现场
         if: failure()
         run: |
-          kubectl get pods -n iacp -o wide || true
+          kubectl get pods,jobs -n iacp -o wide || true
+          kubectl describe job iacp-migrate -n iacp || true
+          kubectl logs -n iacp job/iacp-migrate --tail=200 || true
           kubectl describe pods -n iacp | tail -200 || true
           kubectl logs -n iacp -l app=iacp-api --tail=100 --all-containers || true
+          kubectl get events -n iacp --sort-by=.lastTimestamp | tail -40 || true
+          df -h / || true
 
   e2e:
     name: Playwright 端到端
