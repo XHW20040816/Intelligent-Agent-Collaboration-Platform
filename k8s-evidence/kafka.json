@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-04T20:55:30.350483+00:00",
+  "checked_at": "2026-12-04T21:33:59.831675+00:00",
   "namespace": "iacp",
   "scenario": "kafka",
   "passed": 8,
@@ -13,7 +13,7 @@
     {
       "name": "kafka_group_joined",
       "ok": true,
-      "detail": "种子消息已消费，LAG=0，成员=['knowledge-1-603d6b-5753e218-fb67-457a-b261-f8ace16e31a2', 'notification-1-4171f3-db8c0397-244a-4baa-afd1-35c3d6ae62fe', 'pro-worker-1-b41c5b-70c6d2e1-a099-499d-bc21-af1c3da7df2b', 'pro-worker-1-b41c5b-bf2ac34a-bce3-4b7b-95a4-617b3db75193']"
+      "detail": "种子消息已消费，LAG=0，成员=['pro-worker-1-3d8dd3-97d1dad8-9485-4d73-a037-6cb628a4685c']"
     },
     {
       "name": "kafka_produced",
@@ -38,7 +38,7 @@
     {
       "name": "kafka_rebalanced",
       "ok": true,
-      "detail": "成员 ['knowledge-1-603d6b-5753e218-fb67-457a-b261-f8ace16e31a2', 'notification-1-4171f3-db8c0397-244a-4baa-afd1-35c3d6ae62fe', 'pro-worker-1-5bba15-158a04bf-1c6f-4e85-b7d0-60f6356ea661', 'pro-worker-1-5bba15-2b1ca3c6-f94d-4302-abf3-69fc150ca7a7'] → ['knowledge-1-603d6b-5753e218-fb67-457a-b261-f8ace16e31a2', 'notification-1-4171f3-db8c0397-244a-4baa-afd1-35c3d6ae62fe', 'pro-worker-1-f0133f-74f60086-7123-4d43-a700-2d26e5aa9e02', 'pro-worker-1-f0133f-dd2d7f60-66ad-4768-88c4-6ed770b01b75']"
+      "detail": "成员 ['pro-worker-1-d72c33-63c3baac-95e2-4901-8909-6ea775689e9c'] → ['pro-worker-1-f352a5-dc8a132d-1f4a-4456-9ffd-ebc32018e2f9']"
     },
     {
       "name": "kafka_consumes_after_rebalance",
