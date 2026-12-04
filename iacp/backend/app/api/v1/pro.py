@@ -42,11 +42,16 @@ def _model_caller(db: AsyncSession):
 
 
 def _extension_model_config(db: AsyncSession, enabled: bool, dependency_available: bool):
-    """扩展真实后端需要 OpenAI 兼容模型配置；未启用/依赖缺失/未配置时返回 None（走内置后端）。"""
+    """扩展真实后端需要模型配置；未启用/依赖缺失/未配置时返回 None（走内置后端）。
+
+    凭据只取前端 Agents 页注册并加密入库的配置，不读 backend/.env。
+    """
     if not enabled or not dependency_available:
         return None
     try:
-        return resolve_first_agent_config(db)
+        from app.core.llm_client import resolve_registered_agent_config
+
+        return resolve_registered_agent_config(db)
     except Exception:  # noqa: BLE001 - 模型未配置时内置后端仍可用
         return None
 
@@ -67,8 +72,11 @@ async def draft_plan(
             max_rounds=body.max_rounds,
             model_config=_extension_model_config(db, settings.pro_autogen_enabled, autogen_available()),
         )
-    except Exception as exc:  # noqa: BLE001 - 模型未配置/不可用时给出明确 503
-        raise HTTPException(status_code=503, detail=f"规划模型不可用: {exc}")
+    except Exception:  # noqa: BLE001 - 详细原因只进服务端日志
+        import logging
+
+        logging.getLogger(__name__).exception("规划模型调用失败")
+        raise HTTPException(status_code=503, detail="规划模型不可用，请稍后重试")
 
 
 @router.post("/documents/generate")
@@ -87,5 +95,8 @@ async def draft_document(
             filename=body.filename,
             model_config=_extension_model_config(db, settings.pro_crewai_enabled, crewai_available()),
         )
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=503, detail=f"文档模型不可用: {exc}")
+    except Exception:  # noqa: BLE001 - 详细原因只进服务端日志
+        import logging
+
+        logging.getLogger(__name__).exception("文档模型调用失败")
+        raise HTTPException(status_code=503, detail="文档模型不可用，请稍后重试")

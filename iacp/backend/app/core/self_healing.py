@@ -365,7 +365,6 @@ async def self_healing_execute(
     on_attempt: Callable[[AttemptContext, Exception | None], Awaitable[None]] | None = None,
     query_text: str = "",
     task_id: str = "",
-    max_attempts: int | None = None,
 ) -> dict:
     """自愈编排：断路器 + 故障转移 + 降级策略 的完整执行流程。
 
@@ -383,7 +382,6 @@ async def self_healing_execute(
         execute_with_agent: 使用特定 Agent 执行的函数 (agent_id, agent_type, attempt) -> dict
         execute_llm_fallback: LLM 兜底函数 (agent_type, attempt) -> dict
         on_attempt: 每次尝试后的回调，参数 (AttemptContext, 异常或 None)
-        max_attempts: 最大尝试次数；demo 模式传 1 以跳过故障转移与降级
 
     Returns:
         执行结果 dict
@@ -429,22 +427,6 @@ async def self_healing_execute(
                 logger.warning(
                     f"[SelfHealing] 主 Agent {primary_agent_id[:8]} 失败: {e}"
                 )
-
-    # ─── demo 快速模式: 主 Agent 失败后直接 LLM 兜底，不重试/不降级 ───
-    if max_attempts is not None and max_attempts <= 1:
-        if await _check_task_cancelled(task_id):
-            raise TaskCancelledError(f"任务 {task_id} 已被取消")
-        ctx.attempt = 1
-        ctx.is_degraded = True
-        try:
-            result = await execute_llm_fallback(agent_type, ctx.attempt)
-            if on_attempt:
-                await on_attempt(ctx, None)
-            return result
-        except Exception as e:
-            if on_attempt:
-                await on_attempt(ctx, e)
-            raise
 
     # ─── 阶段 2: 故障转移 — 查找同类型备用 Agent ────────────────────────
     online_agents = await list_online_agents(db)

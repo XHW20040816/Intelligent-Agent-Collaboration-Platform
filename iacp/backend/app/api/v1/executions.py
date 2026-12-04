@@ -1,12 +1,14 @@
 import uuid
 from datetime import datetime, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from loguru import logger
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import can_access_owned, get_db, require_user
+from app.config import settings
 from app.core.execution_router import (
     dispatch_after_commit,
     enqueue_pro_command,
@@ -233,6 +235,45 @@ async def resume_execution(task_id: str, request: Request, db: AsyncSession = De
     }
 
 
+async def _cancel_remote_agents(db: AsyncSession, task_id: str, agent_ids: set[str]) -> None:
+    """通知正在执行任务的 Agent 取消 LLM 调用（best-effort）。
+
+    只写 Redis 取消信号不够：Agent 的 /task 一旦进入 LLM 调用就没有出口，
+    长调用会继续占用实例；重试后还可能与旧请求并发。
+    """
+    if not agent_ids:
+        return
+    rows = await db.execute(select(Agent).where(Agent.id.in_(agent_ids)))
+    agents = rows.scalars().all()
+    shared = (settings.agent_task_token or settings.agent_token or "").strip()
+    async with httpx.AsyncClient(timeout=5) as client:
+        for agent in agents:
+            endpoint = (agent.endpoint or "").strip()
+            if not endpoint:
+                continue
+            token = shared
+            if getattr(agent, "auth_token_enc", ""):
+                try:
+                    from app.schemas.agent import decrypt_api_key
+
+                    token = decrypt_api_key(agent.auth_token_enc) or shared
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        f"[Cancel] 解密 Agent {agent.id[:8]} 令牌失败: {exc}"
+                    )
+            headers = {"X-Agent-Token": token} if token else {}
+            try:
+                await client.post(
+                    endpoint.rstrip("/") + "/cancel",
+                    json={"task_id": task_id, "session_id": task_id},
+                    headers=headers,
+                )
+            except Exception as exc:  # noqa: BLE001 - Agent 不可达不影响取消事实
+                logger.warning(
+                    f"[Cancel] 通知 Agent {agent.id[:8]} 取消失败: {exc}"
+                )
+
+
 @router.post("/{task_id}/cancel")
 async def cancel_execution(task_id: str, request: Request, db: AsyncSession = Depends(get_db)):
     user = require_user(request)
@@ -294,6 +335,10 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
         )
 
     await db.commit()
+
+    # 通知 Agent 真正停止正在进行的 LLM 调用，避免取消后旧请求继续占用实例，
+    # 以及重试时与旧调用并发。
+    await _cancel_remote_agents(db, task_id, agent_ids)
 
     # 取消也要实时推送到前端：Pro 走 Outbox 的是“取消命令”，
     # 前端需要的是 task.status_changed；这里统一直接发 Redis 频道。

@@ -10,6 +10,7 @@ from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.models.audit_log import AuditLog
 
 
@@ -18,6 +19,15 @@ def _utcnow_naive():
 
 
 _TARGET_RE = re.compile(r"^/api/v1/([a-zA-Z0-9_-]+)")
+
+# asyncio 只对任务持弱引用，不保存强引用时后台审计任务可能在执行前被 GC。
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 def parse_target(path: str) -> tuple[str, str]:
@@ -222,14 +232,18 @@ def schedule_from_request(request, response) -> None:
         action = f"{method} {target_type}"
         ip = ""
         try:
-            ip = (
-                request.headers.get("x-real-ip")
-                or (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
-                or (request.client.host if request.client else "")
-            )
+            if settings.trust_proxy_headers:
+                ip = (
+                    request.headers.get("x-real-ip")
+                    or (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+                    or (request.client.host if request.client else "")
+                )
+            else:
+                # 未声明可信代理时只记录 TCP 对端地址，避免伪造头污染审计溯源
+                ip = request.client.host if request.client else ""
         except Exception:
             pass
-        asyncio.create_task(
+        _spawn_background(
             record_background(
                 actor_id=str(user.get("id") or ""),
                 actor_name=str(user.get("username") or ""),

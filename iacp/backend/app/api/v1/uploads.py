@@ -69,8 +69,19 @@ def _to_response(s: UploadSession) -> dict:
     }
 
 
-async def _get_owned_session(db: AsyncSession, session_id: str, user: dict) -> UploadSession:
-    result = await db.execute(select(UploadSession).where(UploadSession.id == session_id))
+async def _get_owned_session(
+    db: AsyncSession,
+    session_id: str,
+    user: dict,
+    *,
+    for_update: bool = False,
+) -> UploadSession:
+    stmt = select(UploadSession).where(UploadSession.id == session_id)
+    if for_update:
+        # 分片并发上传时串行化对 received_chunks 的读改写，避免后提交者
+        # 用旧数组覆盖掉其它分片刚登记的下标。
+        stmt = stmt.with_for_update()
+    result = await db.execute(stmt)
     session = result.scalar_one_or_none()
     if not session or session.owner_id != user["id"]:
         # 不区分"不存在"与"不是你的"，避免泄露他人会话
@@ -145,7 +156,7 @@ async def upload_chunk(
     db: AsyncSession = Depends(get_db),
 ):
     user = require_user(request)
-    session = await _get_owned_session(db, session_id, user)
+    session = await _get_owned_session(db, session_id, user, for_update=True)
     if session.status != "uploading":
         raise HTTPException(status_code=409, detail=f"会话状态为 {session.status}，不能再传分片")
     if not 0 <= index < session.total_chunks:

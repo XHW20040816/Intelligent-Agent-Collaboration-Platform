@@ -27,4 +27,4 @@ exec uvicorn app.main:app \
     --port 8000 \
     --workers "${WEB_CONCURRENCY}" \
     --proxy-headers \
-    --forwarded-allow-ips "*"
+    --forwarded-allow-ips "${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}"

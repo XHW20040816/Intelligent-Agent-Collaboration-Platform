@@ -10,7 +10,8 @@ import os
 import secrets
 import sys
 
-from fastapi import FastAPI, Header, HTTPException
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import uvicorn
@@ -112,6 +113,11 @@ ANTHROPIC_MESSAGES = "anthropic_messages"
 _llm_client = None
 _llm_config = None
 
+# 正在执行的 /task 与 /task/stream 任务（按 session_id 索引）。
+# 编排器取消任务时调用 /cancel 直接终止，避免旧的 LLM 调用继续占用 Agent。
+_active_task_runs: dict[str, "asyncio.Task"] = {}
+_cancel_events: dict[str, asyncio.Event] = {}
+
 
 _openai_client_cache: dict[tuple[str, str], "AsyncOpenAI"] = {}
 
@@ -192,17 +198,24 @@ async def _call_llm(
     temperature: float = 0.3,
     override_config: dict | None = None,
     tools: list[dict] | None = None,
+    proxy: dict | None = None,
 ):
     """调用 LLM。
 
-    override_config: 兼容旧版编排器传入的模型配置（当前版本不再下发）。
-    正常情况下配置来自 Agent 本地 .env（LLM_PROVIDER / *_API_KEY / *_MODEL）。
+    proxy: 后端 LLM 代理信息（token/model）。提供时优先使用，Agent 不接触
+    厂商 api_key；否则回退 override_config / Agent 本地 .env。
 
     tools: OpenAI 风格工具定义（可选）。传入时返回归一化结果 dict：
         {"content": str, "tool_calls": [{"id","name","arguments"}],
          "finish_reason": str}
     不传时保持旧行为，返回纯文本 str。
     """
+    if proxy and proxy.get("token"):
+        content = await _call_llm_via_proxy(messages, proxy, temperature)
+        if tools:
+            return {"content": content, "tool_calls": [], "finish_reason": "stop"}
+        return content
+
     if override_config and override_config.get("api_key") and override_config.get("model"):
         cfg = override_config
     else:
@@ -217,6 +230,40 @@ async def _call_llm(
         return await _call_anthropic(cfg, messages, temperature, tools=tools)
     else:
         raise ValueError(f"不支持的 API 格式: {cfg['api_format']}")
+
+
+def _platform_url() -> str:
+    return (
+        os.environ.get("PLATFORM_URL", "http://localhost:8000/api/v1").strip()
+        or "http://localhost:8000/api/v1"
+    ).rstrip("/")
+
+
+async def _call_llm_via_proxy(
+    messages: list[dict],
+    proxy: dict,
+    temperature: float = 0.3,
+) -> str:
+    """通过后端 LLM 代理完成调用；请求体里只有消息，没有厂商密钥。"""
+    token = (proxy.get("token") or "").strip()
+    if not token:
+        raise RuntimeError("缺少后端 LLM 代理令牌")
+    timeout = float(os.environ.get("AGENT_LLM_PROXY_TIMEOUT_SECONDS", "300"))
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(
+            f"{_platform_url()}/llm/chat",
+            json={"messages": messages, "temperature": temperature},
+            headers={"X-Agent-Task-Token": token},
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"LLM 代理返回 {resp.status_code}: {resp.text[:300]}"
+            )
+        data = resp.json()
+    content = data.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("LLM 代理返回空内容")
+    return content
 
 
 def _normalize_openai_tool_calls(message) -> list[dict]:
@@ -345,11 +392,17 @@ async def _call_llm_stream(
     messages: list[dict],
     temperature: float = 0.3,
     override_config: dict | None = None,
+    proxy: dict | None = None,
 ):
     """流式调用 LLM，逐段产出正文文本增量。
 
     与 _call_llm 相同的配置解析；只支持纯文本流，工具调用走 _call_llm(tools=...)。
+    代理模式不支持逐 token 流式，一次性产出完整文本（契约不变）。
     """
+    if proxy and proxy.get("token"):
+        yield await _call_llm_via_proxy(messages, proxy, temperature)
+        return
+
     if override_config and override_config.get("api_key") and override_config.get("model"):
         cfg = override_config
     else:
@@ -701,23 +754,35 @@ def _crewai_enabled() -> bool:
     return os.environ.get("PRO_CREWAI_ENABLED", "").strip().lower() in ("1", "true", "yes")
 
 
-def _crewai_document_raw(description: str, task_context: str, dependency_context: str) -> str | None:
+def _crewai_document_raw(
+    description: str,
+    task_context: str,
+    dependency_context: str,
+    model_config: dict | None = None,
+) -> str | None:
     """CrewAI 四阶段文档流水线（提纲 → 正文 → 审查 → 修订）。
 
     未启用 / 未安装 / 模型配置缺失 / 执行失败时返回 None，调用方回退
     原版单次 LLM 调用——CrewAI 故障绝不阻断 Doc Agent 主链路。
     返回最终 Markdown 文档（与原版输出契约无损对接）。
+
+    model_config 来自编排器下发的 Pro 模型配置（前端 Agents 页注册后加密
+    入库）；缺失时回退 Agent 本地 .env 的 LLM_PROVIDER 配置。
     """
-    if not _crewai_enabled():
-        return None
     try:
         import crewai  # noqa: F401
     except Exception:
         return None
     try:
-        cfg = _llm_config or _load_agent_model_config()
+        override = bool(model_config and model_config.get("api_key") and model_config.get("model"))
+        cfg = model_config if override else (_llm_config or _load_agent_model_config())
+        api_format = (cfg.get("api_format") or OPENAI_COMPATIBLE).strip()
+        prefix = "anthropic" if api_format == ANTHROPIC_MESSAGES else "openai"
+        model_name = cfg["model"]
+        if "/" not in model_name:
+            model_name = f"{prefix}/{model_name}"
         llm_kwargs = {
-            "model": f"openai/{cfg['model']}",
+            "model": model_name,
             "api_key": cfg["api_key"],
             "temperature": 0.3,
         }
@@ -725,7 +790,13 @@ def _crewai_document_raw(description: str, task_context: str, dependency_context
             llm_kwargs["base_url"] = cfg["base_url"]
         from crewai import Agent, Crew, LLM, Process, Task
 
-        llm = LLM(**llm_kwargs)
+        try:
+            llm = LLM(**llm_kwargs)
+        except TypeError:
+            llm_kwargs.pop("temperature", None)
+            if llm_kwargs.get("base_url"):
+                llm_kwargs["api_base"] = llm_kwargs.pop("base_url")
+            llm = LLM(**llm_kwargs)
         architect = Agent(
             role="文档架构师",
             goal="根据需求与依赖上下文输出清晰的文档提纲",
@@ -788,22 +859,76 @@ def _crewai_document_raw(description: str, task_context: str, dependency_context
         return None
 
 
-async def _maybe_crewai_document(envelope: "IoAEnvelope", for_agent_type: str) -> str | None:
+async def _maybe_crewai_document(
+    envelope: "IoAEnvelope",
+    for_agent_type: str,
+    override_config: dict | None = None,
+) -> str | None:
     """Pro 档 doc 任务的 CrewAI 入口；其余情形一律返回 None。"""
     if for_agent_type != "doc_agent":
         return None
     content = envelope.content or {}
     if content.get("runtime_profile") != "pro":
         return None
+    # 代理模式：Agent 没有厂商密钥，CrewAI 无法构造 LLM，直接回退单次调用
+    if (content.get("model_proxy") or {}).get("token"):
+        return None
+    # 编排器随信封下发的开关优先（backend/.env 的 PRO_CREWAI_ENABLED），
+    # 未下发时回退 Agent 本地环境变量
+    if not (content.get("pro_crewai_enabled") or _crewai_enabled()):
+        return None
     return await asyncio.to_thread(
         _crewai_document_raw,
         content.get("description", ""),
         content.get("task_context", ""),
         content.get("context", ""),
+        override_config,
     )
 
 
 # ─── FastAPI 应用工厂 ──────────────────────────────────────────────
+
+def _log_task_failure(agent_name: str, exc: BaseException) -> None:
+    """完整异常只写 Agent 本地日志，不回传给编排器/前端。"""
+    print(
+        f"[{agent_name}] task failed: {type(exc).__name__}: {exc}",
+        file=sys.stderr,
+    )
+
+
+def _safe_task_error(exc: BaseException) -> dict:
+    """把内部异常映射成不含上游响应体的通用错误。"""
+    text = str(exc).lower()
+    if "timeout" in text:
+        return {"error": "agent task timeout", "code": "timeout"}
+    if "cancel" in text:
+        return {"error": "agent task cancelled", "code": "cancelled"}
+    if "disconnect" in text:
+        return {"error": "client disconnected", "code": "client_disconnected"}
+    return {"error": "agent task failed", "code": "task_failed"}
+
+
+async def _await_with_cancel(awaitable, timeout: float, cancel_event: asyncio.Event):
+    """等待一个协程，同时响应硬超时与 /cancel 事件（用于 CrewAI 等非流式步骤）。"""
+    task = asyncio.ensure_future(awaitable)
+    cancel_task = asyncio.create_task(cancel_event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {task, cancel_task},
+            timeout=max(0.0, timeout),
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if not done:
+            raise RuntimeError("agent task timeout")
+        if cancel_task in done and not task.done():
+            raise RuntimeError("agent task cancelled")
+        return task.result()
+    finally:
+        if not cancel_task.done():
+            cancel_task.cancel()
+        if not task.done():
+            task.cancel()
+
 
 def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
     app = FastAPI(title=f"IACP {agent_name}", version="1.0.0")
@@ -824,11 +949,12 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
 
     def _check_task_auth(x_agent_token: str | None) -> None:
         """与 /task 一致的令牌校验：配置了令牌则比对，否则仅允许回环地址。"""
+        # /task 与 /cancel 只接受任务级凭据：专属令牌或独立 AGENT_TASK_TOKEN。
+        # 注册用共享 AGENT_TOKEN 不再参与任务面，避免任一 Agent 被攻破后
+        # 可以横向调用其他 Agent 的 /task。
         accepted_tokens = [
             _self_token,
             (os.environ.get("AGENT_TASK_TOKEN") or "").strip(),
-            (os.environ.get("AGENT_TOKEN") or "").strip(),
-            (os.environ.get("AGENT_API_TOKEN") or "").strip(),
         ]
         accepted_tokens = [t for t in accepted_tokens if t]
         provided = (x_agent_token or "").strip()
@@ -877,14 +1003,38 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
         ]
         return messages, language
 
+    def _envelope_model_config(envelope: IoAEnvelope) -> dict | None:
+        """读取编排器随信封下发的 Pro 模型配置（前端注册的密钥）。"""
+        cfg = (envelope.content or {}).get("model_config") or {}
+        if not (cfg.get("api_key") and cfg.get("model")):
+            return None
+        return {
+            "provider": cfg.get("provider") or "custom",
+            "api_key": cfg["api_key"],
+            "base_url": cfg.get("base_url") or "",
+            "model": cfg["model"],
+            "api_format": cfg.get("api_format") or OPENAI_COMPATIBLE,
+        }
+
+    def _envelope_model_proxy(envelope: IoAEnvelope) -> dict | None:
+        """读取编排器下发的 LLM 代理令牌（新协议，不含厂商密钥）。"""
+        proxy = (envelope.content or {}).get("model_proxy") or {}
+        if not (proxy.get("token") and proxy.get("model")):
+            return None
+        return {"token": str(proxy["token"]), "model": str(proxy["model"])}
+
     async def _execute_task_envelope(envelope: IoAEnvelope) -> dict:
         """执行 IoA REQUEST，返回 INFORM 或 REJECT 响应信封（非流式路径）。"""
         messages, language = _build_task_messages(envelope)
+        override = _envelope_model_config(envelope)
+        proxy = _envelope_model_proxy(envelope)
         try:
             # Pro 档 doc 任务优先走 CrewAI 多阶段流水线（7.9）；
-            # 未启用/失败时回退原版单次调用
-            crew_raw = await _maybe_crewai_document(envelope, agent_type)
-            raw = crew_raw if crew_raw else await _call_llm(messages)
+            # 代理模式下 Agent 不持有厂商密钥，CrewAI 无法构造 LLM，回退单次调用。
+            crew_raw = await _maybe_crewai_document(envelope, agent_type, override)
+            raw = crew_raw if crew_raw else await _call_llm(
+                messages, override_config=override, proxy=proxy
+            )
             output = _parse_output(raw, agent_type, fallback_language=language)
             return _build_response_envelope(
                 envelope,
@@ -892,23 +1042,80 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
                 content={"result": output},
             )
         except Exception as exc:
+            _log_task_failure(agent_name, exc)
             return _build_response_envelope(
                 envelope,
                 performative="REJECT",
-                content={"error": str(exc)},
+                content=_safe_task_error(exc),
             )
+
+    def _task_timeout() -> float:
+        try:
+            return max(1.0, float(os.environ.get("AGENT_TASK_TIMEOUT_SECONDS", "300")))
+        except ValueError:
+            return 300.0
+
+    def _task_key(envelope: IoAEnvelope) -> str:
+        return (envelope.session_id or envelope.msg_id or "").strip()
 
     @app.post("/task")
     async def handle_task(
         envelope: IoAEnvelope,
         x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
     ):
-        """接收 IoA REQUEST 信封，执行任务，返回 INFORM 或 REJECT。"""
+        """接收 IoA REQUEST 信封，执行任务，返回 INFORM 或 REJECT。
+
+        单次任务有硬超时；编排器可通过 /cancel 立即终止正在进行的 LLM 调用。
+        """
         _check_task_auth(x_agent_token)
-        return await _execute_task_envelope(envelope)
+        key = _task_key(envelope)
+        task = asyncio.create_task(_execute_task_envelope(envelope))
+        if key:
+            _active_task_runs[key] = task
+        try:
+            return await asyncio.wait_for(task, timeout=_task_timeout())
+        except asyncio.TimeoutError:
+            return _build_response_envelope(
+                envelope,
+                performative="REJECT",
+                content={"error": "agent task timeout"},
+            )
+        except asyncio.CancelledError:
+            return _build_response_envelope(
+                envelope,
+                performative="REJECT",
+                content={"error": "agent task cancelled"},
+            )
+        finally:
+            if key and _active_task_runs.get(key) is task:
+                _active_task_runs.pop(key, None)
+
+    class CancelRequest(BaseModel):
+        task_id: str = ""
+        session_id: str = ""
+
+    @app.post("/cancel")
+    async def cancel_task(
+        payload: CancelRequest,
+        x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
+    ):
+        """取消正在执行的任务：终止 LLM 调用并让重试不会与旧请求并发。"""
+        _check_task_auth(x_agent_token)
+        key = (payload.task_id or payload.session_id or "").strip()
+        cancelled = False
+        if key:
+            event = _cancel_events.pop(key, None)
+            if event is not None:
+                event.set()
+            task = _active_task_runs.pop(key, None)
+            if task is not None and not task.done():
+                task.cancel()
+                cancelled = True
+        return {"cancelled": cancelled, "task_id": key}
 
     @app.post("/task/stream")
     async def handle_task_stream(
+        request: Request,
         envelope: IoAEnvelope,
         x_agent_token: str | None = Header(default=None, alias="X-Agent-Token"),
     ):
@@ -926,14 +1133,27 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
 
         _check_task_auth(x_agent_token)
         messages, language = _build_task_messages(envelope)
+        override = _envelope_model_config(envelope)
+        proxy = _envelope_model_proxy(envelope)
+        key = _task_key(envelope)
+        cancel_event = asyncio.Event()
+        if key:
+            _cancel_events[key] = cancel_event
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _task_timeout()
 
         async def sse():
             buffer: list[str] = []
             size = 0
             try:
                 # Pro 档 doc 任务的 CrewAI 流水线不逐 token 流式：
-                # 直接产出最终文档后一次性返回 result 事件
-                crew_raw = await _maybe_crewai_document(envelope, agent_type)
+                # 直接产出最终文档后一次性返回 result 事件。
+                # 用 _await_with_cancel 同时覆盖硬超时与 /cancel。
+                crew_raw = await _await_with_cancel(
+                    _maybe_crewai_document(envelope, agent_type, override),
+                    deadline - loop.time(),
+                    cancel_event,
+                )
                 if crew_raw:
                     output = _parse_output(crew_raw, agent_type, fallback_language=language)
                     resp = _build_response_envelope(
@@ -943,8 +1163,26 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
                     )
                     yield f"event: result\ndata: {json.dumps(resp, ensure_ascii=False)}\n\n"
                     return
+
                 raw_parts: list[str] = []
-                async for delta in _call_llm_stream(messages):
+                iterator = _call_llm_stream(
+                    messages, override_config=override, proxy=proxy
+                ).__aiter__()
+                while True:
+                    if cancel_event.is_set():
+                        raise RuntimeError("agent task cancelled")
+                    if await request.is_disconnected():
+                        raise RuntimeError("client disconnected")
+                    remaining = deadline - loop.time()
+                    if remaining <= 0:
+                        raise RuntimeError("agent task timeout")
+                    try:
+                        # 单次等待也受剩余预算约束：代理一次性返回时不会无限挂起
+                        delta = await asyncio.wait_for(
+                            iterator.__anext__(), timeout=remaining
+                        )
+                    except StopAsyncIteration:
+                        break
                     raw_parts.append(delta)
                     buffer.append(delta)
                     size += len(delta)
@@ -970,12 +1208,16 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
                 )
                 yield f"event: result\ndata: {json.dumps(resp, ensure_ascii=False)}\n\n"
             except Exception as exc:
+                _log_task_failure(agent_name, exc)
                 resp = _build_response_envelope(
                     envelope,
                     performative="REJECT",
-                    content={"error": str(exc)},
+                    content=_safe_task_error(exc),
                 )
                 yield f"event: error\ndata: {json.dumps(resp, ensure_ascii=False)}\n\n"
+            finally:
+                if key:
+                    _cancel_events.pop(key, None)
 
         return StreamingResponse(
             sse(),

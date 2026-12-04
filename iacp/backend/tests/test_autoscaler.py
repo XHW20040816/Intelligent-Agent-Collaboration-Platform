@@ -13,6 +13,26 @@ from app.models.agent import Agent
 from app.models.task import SubTask
 from app.services import autoscaler
 
+# 每个测试进程使用独立前缀，teardown 只删自己创建的行，避免污染开发库
+# 里真实注册的 Agent。
+SUFFIX = uuid.uuid4().hex[:8]
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _cleanup_scale_agents():
+    yield
+    # 用独立引擎清理：全局连接池可能绑定到本测试已关闭的事件循环
+    engine = create_async_engine(settings.database_url, poolclass=NullPool)
+    try:
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        async with factory() as session:
+            await session.execute(
+                delete(Agent).where(Agent.name.like(f"scale-{SUFFIX}-%"))
+            )
+            await session.commit()
+    finally:
+        await engine.dispose()
+
 
 @pytest_asyncio.fixture
 async def db():
@@ -28,7 +48,7 @@ async def db():
 def _mk_agent(status: str, minutes_ago: int = 0, idle_minutes_ago: int | None = None) -> Agent:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     return Agent(
-        name=f"scale-{uuid.uuid4().hex[:8]}",
+        name=f"scale-{SUFFIX}-{uuid.uuid4().hex[:8]}",
         type="code_agent",
         endpoint="http://localhost:9",
         status=status,

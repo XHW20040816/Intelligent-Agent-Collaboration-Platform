@@ -168,19 +168,29 @@ async def test_refresh_skips_fresh_heartbeat():
 
 
 @pytest.mark.asyncio
-async def test_activate_all_agents_bring_online():
-    """一键上线：全部置 online 并写入新鲜心跳。"""
+async def test_activate_all_agents_only_approves_pending():
+    """批量审批只把 pending 置 online，不复活 offline/error，也不伪造心跳。"""
     async with async_session() as db:
-        await _make_agent(db, status="offline", heartbeat_age_seconds=None)
-        await _make_agent(db, status="error", heartbeat_age_seconds=9999)
-        count = await agent_service.activate_all_agents(db)
-        assert count >= 2
+        pending = await _make_agent(db, status="pending", heartbeat_age_seconds=1)
+        pending2 = await _make_agent(db, status="pending", heartbeat_age_seconds=1)
+        hb_by_id = {pending.id: pending.last_heartbeat, pending2.id: pending2.last_heartbeat}
+        offline = await _make_agent(db, status="offline", heartbeat_age_seconds=None)
+        # 限定只审批本用例创建的 pending，避免改动开发库里真实的 pending Agent
+        count = await agent_service.activate_all_agents(
+            db, agent_ids=[pending.id, pending2.id]
+        )
+        assert count == 2
         fresh = await db.execute(
             select(Agent).where(Agent.name.like(f"svc-{SUFFIX}-%"))
         )
         for agent in fresh.scalars().all():
-            assert agent.status == "online"
-            assert agent.last_heartbeat is not None
+            if agent.id == offline.id:
+                assert agent.status == "offline", "离线 Agent 不应被 UI 复活"
+                assert agent.last_heartbeat is None
+            else:
+                assert agent.status == "online"
+                # 审批不刷新心跳时间，健康状态仍由真实心跳决定
+                assert agent.last_heartbeat == hb_by_id[agent.id]
 
 
 @pytest.mark.asyncio
@@ -191,6 +201,8 @@ async def test_list_online_agents_excludes_offline():
         await _make_agent(db, status="offline", heartbeat_age_seconds=None)
         await _make_agent(db, status="error", heartbeat_age_seconds=1)
         rows = await agent_service.list_online_agents(db)
+        # 开发库可能同时运行着真实 Agent，只断言本测试造的数据
+        rows = [r for r in rows if str(r.get("name", "")).startswith(f"svc-{SUFFIX}-")]
         ids = [r["id"] for r in rows]
         assert online.id in ids
         assert len(ids) == 1
@@ -242,20 +254,22 @@ async def test_schedule_coalesces_concurrent_requests(monkeypatch):
     # build_index 经 asyncio.to_thread 调用，必须是同步函数；
     # 第一轮重建期间模拟一次新的变更请求（等价于 schedule 的 pending 置位）
     def fake_build_index(agent_dicts):
-        calls.append(len(agent_dicts))
+        calls.append(agent_dicts)
         if len(calls) == 1:
             agent_service._rebuild_pending = True
 
     monkeypatch.setattr("app.core.agent_discovery.build_index", fake_build_index)
     async with async_session() as db:
-        await _make_agent(db, status="online", heartbeat_age_seconds=1)
+        agent = await _make_agent(db, status="online", heartbeat_age_seconds=1)
 
         agent_service.schedule_discovery_index_rebuild()
         assert agent_service._rebuild_task is not None
 
         task = agent_service._rebuild_task
         await asyncio.wait_for(asyncio.shield(task), timeout=10)
-        assert calls == [1, 1]  # 第二轮补跑已完成
+        assert len(calls) == 2  # 第二轮补跑已完成
+        # 开发库可能混有真实 Agent，只确认本测试的 Agent 进入了两轮索引
+        assert all(any(a["id"] == agent.id for a in batch) for batch in calls)
         assert agent_service._rebuild_task is None
         assert agent_service._rebuild_pending is False
 

@@ -1,5 +1,9 @@
+import ipaddress
+import json
 import secrets
 from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -33,6 +37,75 @@ def _is_admin_request(request: Request) -> bool:
     return bool(user and user.get("role") == "admin")
 
 
+def _trusted_agent_names() -> set[str]:
+    """读取 agents.json 中声明的内置 Agent 名称。
+
+    这些名称由本地启动器拉起，属于已知拓扑；匿名自注册命中时自动通过，
+    其他新名称一律进入 pending 待管理员审批，避免任意进程注册"新 Agent"
+    后接收任务源码。
+    """
+    path = Path(__file__).resolve().parents[4] / "agents.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[AgentRegister] 读取 agents.json 失败，按无内置名单处理: {exc}")
+        return set()
+    if not isinstance(raw, list):
+        return set()
+    return {
+        str(item.get("name") or "").strip()
+        for item in raw
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    }
+
+
+def _validate_agent_endpoint(endpoint: str) -> None:
+    """匿名自注册端点只允许内网/回环地址。
+
+    如果不校验，任一被攻破的 Agent 进程都可以注册一个指向自己服务的
+    "新 Agent"，把后续任务源码与需求导流出去。
+    """
+    raw = (endpoint or "").strip()
+    if not raw:
+        return
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(status_code=400, detail="Agent 端点必须是 http(s) URL")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise HTTPException(status_code=400, detail="Agent 端点缺少主机名")
+
+    from app.config import settings
+
+    allowlist = {
+        item.strip().lower()
+        for item in (settings.agent_allowed_endpoint_hosts or "").split(",")
+        if item.strip()
+    }
+    if host in allowlist:
+        return
+    if host in ("localhost", "::1"):
+        return
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if ip.is_loopback or ip.is_private or ip.is_link_local:
+            return
+        raise HTTPException(status_code=400, detail="Agent 端点禁止使用公网 IP")
+
+    # 无点号的主机名通常是容器/内网服务名（如 agent-code）；公网域名必须显式白名单
+    if "." not in host:
+        return
+    raise HTTPException(
+        status_code=400,
+        detail="Agent 端点必须是内网地址；公网域名请加入 AGENT_ALLOWED_ENDPOINT_HOSTS",
+    )
+
+
 def _verify_agent_self_service(request: Request, agent: Agent | None = None) -> bool:
     """Agent 自注册/心跳的令牌校验。
 
@@ -50,7 +123,9 @@ def _verify_agent_self_service(request: Request, agent: Agent | None = None) -> 
 
     provided = request.headers.get("X-Agent-Token", "").strip()
 
-    # 1) 该 Agent 的专属令牌
+    # 1) 该 Agent 的专属令牌：已注册过的 Agent 只认自己的令牌。
+    # 共享令牌只用于"首次注册"，否则任一被攻破的 Agent 都能用共享令牌
+    # 顶替已知 Agent 名称（轮换其令牌、抢走后续任务）。
     if agent is not None and getattr(agent, "auth_token_enc", ""):
         try:
             expected_self = decrypt_api_key(agent.auth_token_enc)
@@ -58,8 +133,9 @@ def _verify_agent_self_service(request: Request, agent: Agent | None = None) -> 
             expected_self = ""
         if expected_self and provided and secrets.compare_digest(provided, expected_self):
             return False
+        raise HTTPException(status_code=401, detail="invalid agent token")
 
-    # 2) 共享令牌（新 Agent 首次注册或管理员未配置专属令牌时）
+    # 2) 共享令牌（新 Agent 首次注册，或管理员未为已有 Agent 配置专属令牌时）
     expected = (settings.agent_token or "").strip()
     if not expected:
         raise HTTPException(
@@ -69,6 +145,14 @@ def _verify_agent_self_service(request: Request, agent: Agent | None = None) -> 
     if not provided or not secrets.compare_digest(provided, expected):
         raise HTTPException(status_code=401, detail="invalid agent token")
     return False
+
+
+def _shared_token_matches(request: Request) -> bool:
+    from app.config import settings
+
+    expected = (settings.agent_token or "").strip()
+    provided = request.headers.get("X-Agent-Token", "").strip()
+    return bool(expected and provided and secrets.compare_digest(provided, expected))
 
 
 def _to_response(
@@ -98,7 +182,8 @@ def _to_response(
         "status": status_val.value if isinstance(status_val, AgentStatus) else status_val,
         "endpoint": (agent.endpoint or "") if include_internal else "",
         "registered_at": iso_utc(agent.created_at),
-        "last_heartbeat": iso_utc(agent.last_heartbeat),
+        # 最后心跳属于运行期拓扑信息，非管理员不下发（Dashboard 只用 status 计数）
+        "last_heartbeat": iso_utc(agent.last_heartbeat) if include_internal else None,
     }
 
 
@@ -112,7 +197,27 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     # 先按名称载入已有记录，才能用它的专属令牌做校验
     existing = await db.execute(select(Agent).where(Agent.name == data.name))
     agent = existing.scalars().first()
-    is_admin = _verify_agent_self_service(request, agent)
+    endpoint = data.endpoint.strip() if data.endpoint else ""
+
+    try:
+        is_admin = _verify_agent_self_service(request, agent)
+    except HTTPException:
+        # 升级/重启迁移：旧版本没有把专属令牌落盘，Agent 进程重启后只剩共享
+        # 令牌。仅对 agents.json 内置名称、且端点未变化的注册请求允许用共享
+        # 令牌重新领取专属令牌，避免升级后整条链路失联；心跳不适用此恢复。
+        if (
+            agent is not None
+            and data.name in _trusted_agent_names()
+            and endpoint
+            and endpoint == (agent.endpoint or "")
+            and _shared_token_matches(request)
+        ):
+            logger.warning(
+                f"[AgentRegister] {data.name} 用共享令牌恢复专属令牌（端点未变化）"
+            )
+            is_admin = False
+        else:
+            raise
 
     # 匿名自注册不得写入 API Key：密钥由 Agent 本地 .env 提供，避免被劫持注入
     raw_key = data.api_key.strip() if is_admin else ""
@@ -123,7 +228,11 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     if raw_key:
         encrypted_key, key_prefix = encrypt_api_key(raw_key)
 
-    endpoint = data.endpoint.strip() if data.endpoint else ""
+    if not is_admin:
+        _validate_agent_endpoint(endpoint)
+
+    # 内置拓扑（agents.json）自动通过；其他新名称进入 pending 待管理员审批
+    auto_approved = is_admin or data.name in _trusted_agent_names()
 
     caps = data.capabilities or []
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -166,7 +275,18 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
             agent.description = data.description
         if issued_token:
             agent.auth_token_enc = token_enc
-        agent.status = AgentStatus.ONLINE.value
+        # 新注册的匿名 Agent 只有内置拓扑才直接上线；其余保持 pending，
+        # 避免任意进程注册后立刻接收任务。
+        if auto_approved:
+            agent.status = AgentStatus.ONLINE.value
+        elif agent.status in (
+            AgentStatus.OFFLINE.value,
+            AgentStatus.ERROR.value,
+            AgentStatus.BUSY.value,
+        ):
+            # 只有掉线/报错的实例允许在重新注册时恢复；pending 仍需管理员
+            # 审批，paused 是扩缩容/管理员的软下线意图，不能被进程重启覆盖。
+            agent.status = AgentStatus.ONLINE.value
         agent.last_heartbeat = now
     else:
         agent = Agent(
@@ -180,7 +300,9 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
             capabilities=[c.model_dump() for c in caps],
             description=data.description,
             endpoint=endpoint,
-            status=AgentStatus.ONLINE.value,
+            status=(
+                AgentStatus.ONLINE.value if auto_approved else AgentStatus.PENDING.value
+            ),
             last_heartbeat=now,
             auth_token_enc=token_enc if issued_token else "",
         )
@@ -262,10 +384,10 @@ async def update_agent(agent_id: str, data: AgentUpdate, request: Request, db: A
 
         await db.commit()
         await db.refresh(agent)
-    except Exception as e:
+    except Exception:
         await db.rollback()
-        logger.error(f"PUT {agent_id} db error: {e}")
-        raise HTTPException(status_code=500, detail=f"更新失败: {e}")
+        logger.exception(f"PUT {agent_id} 更新失败")
+        raise HTTPException(status_code=500, detail="更新失败，请稍后重试")
 
     schedule_discovery_index_rebuild()
 
@@ -291,9 +413,9 @@ async def update_agent(agent_id: str, data: AgentUpdate, request: Request, db: A
             "last_heartbeat": iso_utc(agent.last_heartbeat),
         })
         return resp
-    except Exception as e:
-        logger.error(f"PUT {agent_id} response error: {e}")
-        raise HTTPException(status_code=500, detail=f"响应构建失败: {e}")
+    except Exception:
+        logger.exception(f"PUT {agent_id} 响应构建失败")
+        raise HTTPException(status_code=500, detail="更新成功但响应生成失败，请刷新列表")
 
 
 @router.post("/{agent_id}/heartbeat")
@@ -302,12 +424,20 @@ async def agent_heartbeat(agent_id: str, request: Request, db: AsyncSession = De
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
-    _verify_agent_self_service(request, agent)
+    if _verify_agent_self_service(request, agent):
+        # 心跳只允许 Agent 自己用专属令牌上报。浏览器/管理员令牌不能替
+        # Agent 刷新存活状态，否则页面开着就能让已经死掉的实例一直显示在线，
+        # 调度器会把任务派给不存在的实例。
+        raise HTTPException(status_code=403, detail="heartbeat 只能由 Agent 自身上报")
+
     agent.last_heartbeat = datetime.now(timezone.utc).replace(tzinfo=None)
-    status_changed = agent.status in (AgentStatus.OFFLINE.value, AgentStatus.ERROR.value)
-    if status_changed:
+    # 只有 Agent 自己的专属令牌心跳才能把 offline/error 恢复为 online；
+    # pending 未审批前始终保持 pending，paused 由扩缩容流程恢复。
+    status_changed = False
+    if agent.status in (AgentStatus.OFFLINE.value, AgentStatus.ERROR.value):
         agent.status = AgentStatus.ONLINE.value
         agent.last_error = None
+        status_changed = True
     # 心跳可携带运行期能力探测与版本：调度器据此做版本协商过滤
     try:
         body = await request.json()
@@ -342,6 +472,25 @@ async def agent_heartbeat(agent_id: str, request: Request, db: AsyncSession = De
     return {"status": "ok", "agent_id": agent_id}
 
 
+@router.post("/{agent_id}/approve")
+async def approve_agent(agent_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    """管理员审批待上线的自注册 Agent（pending → online）。"""
+    if not _is_admin_request(request):
+        raise HTTPException(status_code=403, detail="仅管理员可审批 Agent")
+    result = await db.execute(select(Agent).where(Agent.id == agent_id))
+    agent = result.scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    if not agent.endpoint:
+        raise HTTPException(status_code=400, detail="Agent 尚未上报端点，无法审批")
+    agent.status = AgentStatus.ONLINE.value
+    agent.last_error = None
+    await db.commit()
+    await db.refresh(agent)
+    schedule_discovery_index_rebuild()
+    return _to_response(agent)
+
+
 @router.delete("/{agent_id}")
 async def delete_agent(agent_id: str, db: AsyncSession = Depends(get_db)):
     """强制删除 Agent 及其关联的子任务和消息记录。"""
@@ -352,6 +501,20 @@ async def delete_agent(agent_id: str, db: AsyncSession = Depends(get_db)):
 
     from app.models.message import Message
     from app.models.task import SubTask
+
+    # 有正在执行的节点时拒绝删除：执行引擎还持有旧对象在调用该端点，
+    # 直接删掉会让任务只能等超时失败，且审计链出现空引用。
+    busy = await db.execute(
+        select(SubTask.id).where(
+            SubTask.agent_id == agent_id,
+            SubTask.status.in_(("running", "healing", "verifying")),
+        ).limit(1)
+    )
+    if busy.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Agent 正在执行任务，请先取消任务或等待其完成后再删除",
+        )
 
     # 批量删除，避免消息较多时逐行 IO 导致请求超时
     await db.execute(

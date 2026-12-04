@@ -44,6 +44,10 @@ const api = axios.create({
   withCredentials: true,
 });
 
+// 多轮规划/审查、慢模型或 CrewAI 多阶段可能超过 180s：这类接口单独放宽，
+// 避免客户端先断开而服务端仍在消耗 token（用户看不到任何结果）。
+export const LONG_RUNNING_TIMEOUT = 600000;
+
 let refreshPromise: Promise<boolean> | null = null;
 
 /** 用 Cookie 里的 refresh token 静默续期；成功返回 true。 */
@@ -214,6 +218,7 @@ export const agentApi = {
     type: string;
     model: string;
     api_format: string;
+    base_url?: string;
     api_key: string;
     description?: string;
     capabilities?: unknown[];
@@ -226,13 +231,13 @@ export const agentApi = {
       type?: string;
       model?: string;
       api_format?: string;
+      base_url?: string;
       api_key?: string;
       description?: string;
       capabilities?: unknown[];
       endpoint?: string;
     },
   ) => api.put(`/agents/${id}`, data).then((r) => r.data),
-  heartbeat: (id: string) => api.post(`/agents/${id}/heartbeat`).then((r) => r.data),
   delete: (id: string) => api.delete(`/agents/${id}`).then((r) => r.data),
 };
 
@@ -274,7 +279,7 @@ export const intentApi = {
           project_id: projectId || null,
           new_project_name: newProjectName || null,
         },
-        { headers: { 'Idempotency-Key': key } },
+        { headers: { 'Idempotency-Key': key }, timeout: LONG_RUNNING_TIMEOUT },
       )
       .then((r) => {
         sessionStorage.removeItem(PENDING_INTENT_KEY);
@@ -309,11 +314,9 @@ export const executionApi = {
   resume: (taskId: string) => api.post(`/executions/${taskId}/resume`).then((r) => r.data),
 };
 
-// ─── Config ─────────────────────────────────────────────────────────
+// ─── Agent 批量审批 ─────────────────────────────────────────────────
 
 export const configApi = {
-  get: () => api.get('/config').then((r) => r.data),
-  update: (mode: string) => api.put('/config', { mode }).then((r) => r.data),
   activateAll: () => api.post('/config/activate-all').then((r) => r.data),
 };
 
@@ -328,7 +331,10 @@ export const knowledgeApi = {
       .get('/knowledge/search', { params: { q, top_k: topK, agent_type: agentType } })
       .then((r) => r.data),
   clear: () => api.post('/knowledge/clear').then((r) => r.data),
-  organize: (topN = 10) => api.post('/knowledge/organize', { top_n: topN }).then((r) => r.data),
+  organize: (topN = 10) =>
+    api
+      .post('/knowledge/organize', { top_n: topN }, { timeout: LONG_RUNNING_TIMEOUT })
+      .then((r) => r.data),
   articles: (offset = 0, limit = 50) =>
     api.get('/knowledge/articles', { params: { offset, limit } }).then((r) => r.data),
   articleGet: (id: string) => api.get(`/knowledge/articles/${id}`).then((r) => r.data),

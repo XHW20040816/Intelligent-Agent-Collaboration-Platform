@@ -293,6 +293,30 @@ async def test_review_failure_builtin_parses_json():
 
 
 @pytest.mark.asyncio
+async def test_autogen_model_client_supports_anthropic():
+    pytest.importorskip("autogen_ext.models.anthropic")
+    from types import SimpleNamespace
+
+    from autogen_ext.models.anthropic import AnthropicChatCompletionClient
+
+    from app.pro.extensions import _autogen_model_client
+
+    config = SimpleNamespace(
+        model="claude-sonnet-4-5",
+        api_key="sk-test",
+        base_url="https://api.anthropic.com/v1",
+        api_format="anthropic_messages",
+    )
+    client = _autogen_model_client(config)
+    try:
+        assert isinstance(client, AnthropicChatCompletionClient)
+        # SDK 会自己拼 /v1/messages，base_url 的尾部 /v1 必须去掉
+        assert str(client._client.base_url).rstrip("/") == "https://api.anthropic.com"
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_review_failure_plain_text_fallback():
     from app.pro import extensions
 

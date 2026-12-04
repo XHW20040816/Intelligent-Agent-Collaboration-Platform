@@ -22,7 +22,12 @@ from app.core.code_index import (
 from app.core.concurrency import ConcurrencyWaitTimeout, evidence_slot, subtask_slot
 from app.core.ioa_protocol import Performative, create_envelope, validate_envelope
 from app.core.knowledge_base import ingest_evidence
-from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config, resolve_model_config
+from app.core.llm_client import (
+    chat_completion_with_config,
+    resolve_first_agent_config,
+    resolve_model_config,
+    resolve_registered_agent_config,
+)
 from app.core.project_manifest import merge_dependency_file, validate_project_files
 from app.core.redis_client import (
     acquire_lock,
@@ -201,6 +206,37 @@ async def _fail_task(task_id: str, reason: str) -> None:
                     )
     except Exception:
         logger.exception(f"任务 {task_id} 标记失败时再次异常")
+
+
+async def _cancel_agent_task(agent, task_id: str) -> None:
+    """向 Agent 发送取消请求，确保重试不会与上一次调用并发。
+
+    best-effort：Agent 不可达时只记日志；Agent 未在执行该任务时返回
+    cancelled=false，也不会影响新的调用。
+    """
+    endpoint = (getattr(agent, "endpoint", "") or "").strip()
+    if not endpoint:
+        return
+    token = ""
+    if getattr(agent, "auth_token_enc", ""):
+        try:
+            from app.schemas.agent import decrypt_api_key
+
+            token = decrypt_api_key(agent.auth_token_enc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[Retry] 解密 Agent 令牌失败: {exc}")
+    token = token or settings.agent_task_token or settings.agent_token
+    headers = {"X-Agent-Token": token} if token else {}
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            await client.post(
+                endpoint.rstrip("/") + "/cancel",
+                json={"task_id": task_id, "session_id": task_id},
+                headers=headers,
+            )
+        logger.info(f"[Retry] 已请求 Agent 取消旧调用 task={task_id[:8]}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[Retry] 取消旧调用失败 task={task_id[:8]}: {exc}")
 
 
 async def _fail_subtask_on_gate_timeout(subtask_id: str, reason: str) -> None:
@@ -1641,6 +1677,29 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
     _task_row = await db.get(TaskModel, subtask.task_id)
     runtime_profile = getattr(_task_row, "runtime_profile", None) or "flash"
 
+    # 模型调用统一走后端代理：不再把厂商密钥随信封下发。后端签发短期任务
+    # 令牌，Agent 凭它调用 /api/v1/llm/chat，由后端解密已注册模型并完成调用；
+    # Agent 进程、HTTP 传输和日志里都不会出现 api_key。未注册模型时保持原
+    # 行为（Agent 读取本地 .env），兼容纯本地开发。
+    _pro_llm_proxy: dict | None = None
+    try:
+        _cfg = await resolve_registered_agent_config(db)
+    except Exception as exc:  # noqa: BLE001 - 未注册模型时由 Agent 本地配置兜底
+        logger.warning(f"[LLM] 解析前端注册模型配置失败: {exc}")
+        _cfg = None
+    if _cfg is not None:
+        from app.api.v1.llm_proxy import create_agent_llm_token
+
+        _pro_llm_proxy = {
+            "token": create_agent_llm_token(
+                subtask.task_id,
+                subtask.agent_id or (agent.id if agent else ""),
+                settings.agent_llm_proxy_token_ttl,
+            ),
+            "model": _cfg.model,
+            "provider": _cfg.provider,
+        }
+
     # 标记 Agent 为 BUSY（执行中）
     if agent and agent_endpoint and subtask.agent_id:
         await set_agent_busy(db, subtask.agent_id)
@@ -1711,6 +1770,10 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         if not ag or not ag.endpoint:
             raise _AgentUnavailableError(f"Agent {agent_id[:8]} has no endpoint")
 
+        # 重试前先取消上一次可能仍在跑的 LLM 调用，避免新旧请求并发占用 Agent
+        if attempt > 0:
+            await _cancel_agent_task(ag, subtask.task_id)
+
         # 自适应参数调整（用于附带 hint 到请求中）
         adaptive = AdaptiveParams.for_attempt(attempt)
 
@@ -1721,37 +1784,44 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         _invocation_seq = attempt + 1  # 业务性调用序号：首次为 1，重试递增
         _node_key = node_id or subtask_id
 
-        # 不向 Agent 下发明文密钥：模型配置由各 Agent 本地 .env 提供，
-        # 避免端点和调用方被劫持后泄露后端保存的凭据。
+        # 模型凭据只下发给 Pro 档的可信 Agent 端点；Flash 不携带任何密钥。
+        _content = {
+            "description": subtask.description,
+            "task_context": subtask.input_data.get("task", ""),
+            "language": subtask.input_data.get("language", "python"),
+            "framework": subtask.input_data.get("framework", ""),
+            "context": context,
+            "runtime_profile": runtime_profile,
+            "execution_id": _exec_id,
+            "node_id": node_id or subtask_id,
+            "invocation_seq": _invocation_seq,
+            "idempotency_key": f"{_exec_id}:{_node_key}:{_invocation_seq}",
+            "trace_id": _trace,
+            "_attempt": attempt,
+            "_adaptive": adaptive,
+            "_skills": skills_prompt,
+        }
+        if _pro_llm_proxy is not None:
+            _content["model_proxy"] = _pro_llm_proxy
+            # CrewAI 需要厂商凭据构造 LLM；代理模式下 Agent 不再持有密钥，
+            # 由 Agent 侧回退单次代理调用（见 agent_server._maybe_crewai_document）。
+            _content["pro_crewai_enabled"] = False
         envelope = create_envelope(
             sender_id=ORCHESTRATOR_ID,
             receiver_id=agent_id,
             session_id=subtask.task_id,
             performative=Performative.REQUEST,
-            content={
-                "description": subtask.description,
-                "task_context": subtask.input_data.get("task", ""),
-                "language": subtask.input_data.get("language", "python"),
-                "framework": subtask.input_data.get("framework", ""),
-                "context": context,
-                "runtime_profile": runtime_profile,
-                "execution_id": _exec_id,
-                "node_id": node_id or subtask_id,
-                "invocation_seq": _invocation_seq,
-                "idempotency_key": f"{_exec_id}:{_node_key}:{_invocation_seq}",
-                "trace_id": _trace,
-                "_attempt": attempt,
-                "_adaptive": adaptive,
-                "_skills": skills_prompt,
-            },
+            content=_content,
         )
 
         # 信封里带着技能文本（可达上万字符），落库时只留体积标记：
-        # messages 是协议审计日志，不该为每个 REQUEST 存一份整库技能
+        # messages 是协议审计日志，不该为每个 REQUEST 存一份整库技能/密钥
         log_envelope = dict(envelope)
         log_content = dict(envelope.get("content") or {})
         if log_content.get("_skills"):
             log_content["_skills"] = f"<{len(skills_prompt)} chars，已省略>"
+        if log_content.get("model_proxy"):
+            log_content["model_proxy"] = "<已省略>"
         log_envelope["content"] = log_content
         if log_messages:
             _record_message_sync(db, log_envelope)
@@ -1912,13 +1982,6 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
             )
         await db.commit()
 
-    # demo 模式跳过故障转移/降级重试，减少演示等待
-    from app.services.config_service import get_mode
-    try:
-        mode = await get_mode(db)
-    except Exception:
-        mode = "standard"
-
     try:
         # 可选并行竞速：同类型多个在线 Agent 同时执行，校验后择优。
         # 默认关闭（AGENT_RACE_ENABLED=false），避免成本与耗时翻倍。
@@ -1989,7 +2052,6 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
                     on_attempt=_on_self_healing_attempt,
                     query_text=subtask.description or "",
                     task_id=subtask.task_id,
-                    max_attempts=1 if mode == "demo" else None,
                 ),
                 subtask.task_id,
             )

@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field, field_serializer, field_validator
 
 
 class AgentStatus(str, Enum):
+    # 自注册的新 Agent 默认待审批：管理员批准前调度器不会派任务
+    PENDING = "pending"
     ONLINE = "online"
     OFFLINE = "offline"
     BUSY = "busy"
@@ -22,26 +24,13 @@ class ApiFormat(str, Enum):
     ANTHROPIC_MESSAGES = "anthropic_messages"
 
 
-def _get_cipher():
-    """获取 Fernet 加密器。密钥通过 .env / 环境变量中的 ENCRYPTION_KEY 配置。
-
-    pydantic-settings 会把 .env 读入 settings，但不会写入 os.environ，
-    因此这里必须从 settings 读取，而不是 os.environ。
-
-    Raises:
-        RuntimeError: ENCRYPTION_KEY 未配置或无效
-    """
+def _build_cipher(raw_key: str):
+    """把一个 - 对应的密钥字符串转成 Fernet 实例。"""
     from cryptography.fernet import Fernet
 
-    from app.config import settings
-
-    key = (settings.encryption_key or "").strip()
+    key = (raw_key or "").strip()
     if not key:
-        raise RuntimeError(
-            "ENCRYPTION_KEY 未配置。请在 .env 中设置:\n"
-            "ENCRYPTION_KEY=<随机密钥>\n"
-            "生成方式: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
-        )
+        raise RuntimeError("ENCRYPTION_KEY 含空密钥项")
     # 兼容历史短密钥：非 44 字符的 Fernet key 通过 sha256 派生
     if len(key) < 44:
         key = base64.urlsafe_b64encode(hashlib.sha256(key.encode()).digest()).decode()
@@ -54,6 +43,36 @@ def _get_cipher():
         )
 
 
+def _get_ciphers() -> list:
+    """获取 Fernet 加密器列表（首个为当前写入密钥，其余用于轮换回退）。
+
+    ENCRYPTION_KEY 支持逗号分隔的轮换写法：`<新密钥>,<旧密钥>`。加密始终使用
+    第一个；解密依次尝试，保证换 key 后旧 Agent 密钥仍可读，避免所有已存
+    凭据一次性失效。
+
+    Raises:
+        RuntimeError: ENCRYPTION_KEY 未配置或无效
+    """
+    from app.config import settings
+
+    raw = (settings.encryption_key or "").strip()
+    if not raw:
+        raise RuntimeError(
+            "ENCRYPTION_KEY 未配置。请在 .env 中设置:\n"
+            "ENCRYPTION_KEY=<随机密钥>\n"
+            "生成方式: python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+        )
+    keys = [part.strip() for part in raw.split(",") if part.strip()]
+    if not keys:
+        raise RuntimeError("ENCRYPTION_KEY 未配置有效密钥")
+    return [_build_cipher(k) for k in keys]
+
+
+def _get_cipher():
+    """获取当前写入用的 Fernet 加密器（轮换时始终是最新密钥）。"""
+    return _get_ciphers()[0]
+
+
 def encrypt_api_key(key: str) -> tuple[str, str]:
     """对称加密 API 密钥，返回 (加密后的密钥, 前缀4位用于显示)。"""
     cipher = _get_cipher()
@@ -63,9 +82,14 @@ def encrypt_api_key(key: str) -> tuple[str, str]:
 
 
 def decrypt_api_key(encrypted: str) -> str:
-    """解密 API 密钥。"""
-    cipher = _get_cipher()
-    return cipher.decrypt(encrypted.encode()).decode()
+    """解密 API 密钥；密钥轮换期间依次尝试当前与历史密钥。"""
+    last_error: Exception | None = None
+    for cipher in _get_ciphers():
+        try:
+            return cipher.decrypt(encrypted.encode()).decode()
+        except Exception as exc:  # noqa: BLE001 - 换 key 后旧密文应由下一个 key 尝试
+            last_error = exc
+    raise RuntimeError(f"API 密钥解密失败（当前与历史 ENCRYPTION_KEY 均不匹配）: {last_error}")
 
 
 def hash_api_key(key: str) -> str:

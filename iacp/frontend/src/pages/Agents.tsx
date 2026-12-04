@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, useCallback, useRef } from 'react';
+﻿import { useEffect, useState, useCallback } from 'react';
 import {
   Card,
   Table,
@@ -10,7 +10,6 @@ import {
   App,
   Typography,
   Popconfirm,
-  Switch,
   Form,
   Input,
   Select,
@@ -20,7 +19,6 @@ import {
 import {
   ReloadOutlined,
   ThunderboltOutlined,
-  PauseCircleOutlined,
   DeleteOutlined,
   PlusOutlined,
   KeyOutlined,
@@ -34,8 +32,11 @@ import type { Agent, AgentCapability } from '../types';
 const HEARTBEAT_INTERVAL = 30;
 /** 离线超时（秒），与后端 Settings.agent_offline_timeout 一致 */
 const OFFLINE_TIMEOUT = 90;
+/** 本地只做展示刷新，不发任何心跳请求 */
+const CLOCK_TICK_MS = 5000;
 
 const STATUS_COLORS: Record<string, string> = {
+  pending: 'default',
   online: 'success',
   offline: 'error',
   busy: 'warning',
@@ -47,52 +48,26 @@ const API_FORMAT_LABELS: Record<string, string> = {
   anthropic_messages: 'Anthropic Messages',
 };
 
-/** 特定 Agent 名称 → 模型展示名称映射（仅前端列表用） */
-const AGENT_MODEL_OVERRIDE: Record<string, string> = {
-  'DocAgent-01': 'Claude Opus 4.8',
-  'CodeAgent-01': 'DeepSeek-V4-Pro',
-  'TestAgent-01': 'DeepSeek-V4-Flash',
-  'ReviewAgent-01': 'GPT-5.4',
-};
-
-function getModelDisplay(agent: Agent): string {
-  return AGENT_MODEL_OVERRIDE[agent.name] || agent.model || '-';
-}
-
-function HeartbeatTag({ elapsed, demoMode }: { elapsed: number; demoMode: boolean }) {
-  if (demoMode) {
-    return <Tag color="blue">{HEARTBEAT_INTERVAL}s</Tag>;
+function HeartbeatTag({ lastHeartbeat, now }: { lastHeartbeat?: string; now: number }) {
+  const timestamp = lastHeartbeat ? Date.parse(lastHeartbeat) : NaN;
+  if (Number.isNaN(timestamp)) {
+    return <Tag color="default">未上报</Tag>;
   }
-  if (elapsed < 0) {
-    return <Tag color="default">心跳未启动</Tag>;
+  const elapsed = Math.max(0, Math.floor((now - timestamp) / 1000));
+  if (elapsed >= OFFLINE_TIMEOUT) {
+    return <Tag color="error">已失联 {elapsed}s</Tag>;
   }
-  if (elapsed < HEARTBEAT_INTERVAL) {
-    const remaining = Math.ceil(HEARTBEAT_INTERVAL - elapsed);
-    if (remaining <= 5) return <Tag color="red">即将心跳 {remaining}s</Tag>;
-    if (remaining <= 15) return <Tag color="orange">剩余 {remaining}s</Tag>;
-    return <Tag color="green">剩余 {remaining}s</Tag>;
+  if (elapsed >= HEARTBEAT_INTERVAL) {
+    return <Tag color="warning">{elapsed}s 前</Tag>;
   }
-  if (elapsed < OFFLINE_TIMEOUT) {
-    const overdue = elapsed - HEARTBEAT_INTERVAL;
-    const deadline = OFFLINE_TIMEOUT - elapsed;
-    return (
-      <Tag color="warning">
-        {overdue}s 前应心跳，{deadline}s 后离线
-      </Tag>
-    );
-  }
-  return <Tag color="error">心跳失联 {elapsed}s</Tag>;
+  return <Tag color="success">{elapsed}s 前</Tag>;
 }
 
 export default function Agents() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<Agent | null>(null);
-  const [demoMode, setDemoMode] = useState(false);
-  const [heartbeatRunning, setHeartbeatRunning] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(-1);
-  const heartbeatStartRef = useRef<number | null>(null);
-  const agentsRef = useRef<Agent[]>([]);
+  const [now, setNow] = useState(() => Date.now());
 
   // 注册弹窗
   const [regOpen, setRegOpen] = useState(false);
@@ -121,51 +96,16 @@ export default function Agents() {
       .finally(() => setLoading(false));
   }, []);
 
-  const fetchConfig = useCallback(() => {
-    configApi
-      .get()
-      .then((c) => setDemoMode(c.mode === 'demo'))
-      .catch(() => {});
-  }, []);
-
   useEffect(() => {
     fetchAgents();
-    fetchConfig();
-  }, [fetchAgents, fetchConfig]);
+  }, [fetchAgents]);
 
+  // 仅用于刷新“最近心跳”的本地计时，不向后端发送任何请求。
+  // 真实心跳只由 Agent 自己带专属令牌上报，浏览器不应替它们发心跳。
   useEffect(() => {
-    agentsRef.current = agents;
-  }, [agents]);
-
-  // 每 30 秒对当前智能体列表发送真实心跳，并单独刷新已用秒数。
-  useEffect(() => {
-    if (!heartbeatRunning) return;
-    let disposed = false;
-
-    const elapsedTimer = setInterval(() => {
-      if (heartbeatStartRef.current !== null) {
-        setElapsedSeconds(Math.floor((Date.now() - heartbeatStartRef.current) / 1000));
-      }
-    }, 1000);
-
-    const heartbeatTimer = setInterval(async () => {
-      const currentAgents = agentsRef.current;
-      if (currentAgents.length === 0) return;
-      const results = await Promise.allSettled(
-        currentAgents.map((agent) => agentApi.heartbeat(agent.id)),
-      );
-      if (disposed) return;
-      const failedCount = results.filter((result) => result.status === 'rejected').length;
-      if (failedCount > 0) message.error(`${failedCount} 个智能体心跳发送失败`);
-      fetchAgents();
-    }, HEARTBEAT_INTERVAL * 1000);
-
-    return () => {
-      disposed = true;
-      clearInterval(elapsedTimer);
-      clearInterval(heartbeatTimer);
-    };
-  }, [heartbeatRunning, fetchAgents, message]);
+    const timer = setInterval(() => setNow(Date.now()), CLOCK_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
 
   const handleOpenRegister = () => {
     regForm.resetFields();
@@ -184,6 +124,7 @@ export default function Agents() {
         type: values.type,
         model: values.model,
         api_format: values.api_format,
+        base_url: values.base_url || '',
         api_key: values.api_key,
         description: values.description || '',
         capabilities: caps,
@@ -218,6 +159,7 @@ export default function Agents() {
       type: agent.type,
       model: agent.model,
       api_format: agent.api_format,
+      base_url: agent.base_url || '',
       api_key: '',
       description: agent.description,
       capabilities: caps,
@@ -249,6 +191,7 @@ export default function Agents() {
         type: values.type,
         model: values.model,
         api_format: values.api_format,
+        base_url: values.base_url || '',
         description: values.description || '',
         capabilities: caps,
       };
@@ -274,11 +217,8 @@ export default function Agents() {
 
   const handleActivateAll = async () => {
     try {
-      await configApi.activateAll();
-      heartbeatStartRef.current = Date.now();
-      setElapsedSeconds(0);
-      setHeartbeatRunning(true);
-      message.success('所有智能体已激活，真实心跳已启动');
+      const result = await configApi.activateAll();
+      message.success(`已审批 ${result.activated ?? 0} 个待上线智能体`);
       fetchAgents();
     } catch (error) {
       const detail =
@@ -288,14 +228,6 @@ export default function Agents() {
         '激活失败';
       message.error(detail);
     }
-  };
-
-  const handleStopHeartbeat = () => {
-    setHeartbeatRunning(false);
-    heartbeatStartRef.current = null;
-    setElapsedSeconds(-1);
-    fetchAgents();
-    message.info('真实心跳已停止');
   };
 
   const handleDeleteAgent = async (id: string, name: string) => {
@@ -311,18 +243,6 @@ export default function Agents() {
         (err as { message?: string })?.message ||
         '删除失败';
       message.error(detail);
-    }
-  };
-
-  const handleToggleMode = async (checked: boolean) => {
-    const mode = checked ? 'demo' : 'standard';
-    try {
-      await configApi.update(mode);
-      setDemoMode(checked);
-      message.info(`切换至 ${mode === 'demo' ? '演示模式' : '标准模式'}`);
-      fetchAgents();
-    } catch {
-      message.error('模式切换失败');
     }
   };
 
@@ -352,13 +272,12 @@ export default function Agents() {
     {
       title: '模型',
       key: 'model',
-      render: (_: unknown, r: Agent) => getModelDisplay(r),
+      render: (_: unknown, r: Agent) => r.model || '-',
     },
     {
-      title: '心跳周期',
+      title: '最近心跳',
       key: 'heartbeat',
-      dataIndex: '_elapsed',
-      render: () => <HeartbeatTag elapsed={elapsedSeconds} demoMode={demoMode} />,
+      render: (_: unknown, r: Agent) => <HeartbeatTag lastHeartbeat={r.last_heartbeat} now={now} />,
     },
     {
       title: '操作',
@@ -405,35 +324,19 @@ export default function Agents() {
         </Button>
         {isAdmin && (
           <>
-            <Button
-              icon={<ThunderboltOutlined />}
-              onClick={handleActivateAll}
-              disabled={heartbeatRunning}
-            >
-              一键激活
-            </Button>
-            <Button
-              icon={<PauseCircleOutlined />}
-              onClick={handleStopHeartbeat}
-              disabled={!heartbeatRunning}
-              danger
-            >
-              停止心跳
+            <Button icon={<ThunderboltOutlined />} onClick={handleActivateAll}>
+              审批待上线
             </Button>
             <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenRegister}>
               注册智能体
             </Button>
-            <Space>
-              <Typography.Text type="secondary">演示模式</Typography.Text>
-              <Switch checked={demoMode} onChange={handleToggleMode} size="small" />
-            </Space>
           </>
         )}
       </Space>
 
       <Card size="small">
         <Table
-          dataSource={agents.map((a) => ({ ...a, _elapsed: elapsedSeconds }))}
+          dataSource={agents}
           columns={columns}
           rowKey="id"
           loading={loading}
@@ -456,6 +359,9 @@ export default function Agents() {
             <Descriptions.Item label="名称">{selected.name}</Descriptions.Item>
             <Descriptions.Item label="类型">{selected.type}</Descriptions.Item>
             <Descriptions.Item label="LLM 模型">{selected.model || '-'}</Descriptions.Item>
+            <Descriptions.Item label="API 地址">
+              <Typography.Text code>{selected.base_url || '自动推断'}</Typography.Text>
+            </Descriptions.Item>
             <Descriptions.Item label="API 格式">
               <Tag>{API_FORMAT_LABELS[selected.api_format] || selected.api_format}</Tag>
             </Descriptions.Item>
@@ -524,16 +430,16 @@ export default function Agents() {
             name="model"
             label="LLM 模型"
             rules={[{ required: true, message: '请输入模型名称' }]}
-            tooltip="手动输入模型名称"
+            tooltip="由用户填写实际模型名，例如 gpt-4o、claude-sonnet-4-5 或中转站模型名"
           >
-            <Input placeholder="deepseek-chat / claude-opus-4-8 / gpt-5.4 ..." />
+            <Input placeholder="gpt-4o / claude-sonnet-4-5 / 你的模型名" />
           </Form.Item>
 
           <Form.Item
             name="api_format"
             label="API 格式"
             rules={[{ required: true }]}
-            tooltip="选择 API 调用格式"
+            tooltip="只支持这两种格式：OpenAI 兼容接口选 Chat Completions；Claude/Anthropic 接口选 Messages"
           >
             <Select
               options={[
@@ -554,6 +460,14 @@ export default function Agents() {
               placeholder="sk-..."
               iconRender={(visible) => (visible ? '🙈' : '👁')}
             />
+          </Form.Item>
+
+          <Form.Item
+            name="base_url"
+            label="API 地址（Base URL）"
+            tooltip="OpenAI 兼容接口填到 /v1，如 https://api.openai.com/v1；Anthropic 格式必须填写，如 https://api.anthropic.com"
+          >
+            <Input placeholder="https://api.openai.com/v1 或 https://api.anthropic.com" />
           </Form.Item>
 
           <Form.Item name="description" label="描述">
@@ -721,11 +635,17 @@ export default function Agents() {
             name="model"
             label="LLM 模型"
             rules={[{ required: true, message: '请输入模型名称' }]}
+            tooltip="由用户填写实际模型名，例如 gpt-4o、claude-sonnet-4-5 或中转站模型名"
           >
-            <Input placeholder="deepseek-chat / gpt-5.4 ..." />
+            <Input placeholder="gpt-4o / claude-sonnet-4-5 / 你的模型名" />
           </Form.Item>
 
-          <Form.Item name="api_format" label="API 格式" rules={[{ required: true }]}>
+          <Form.Item
+            name="api_format"
+            label="API 格式"
+            rules={[{ required: true }]}
+            tooltip="只支持这两种格式：OpenAI 兼容接口选 Chat Completions；Claude/Anthropic 接口选 Messages"
+          >
             <Select
               options={[
                 { value: 'openai_chat', label: 'OpenAI Chat Completions' },
@@ -740,6 +660,14 @@ export default function Agents() {
               placeholder="留空则不修改..."
               iconRender={(visible) => (visible ? '🙈' : '👁')}
             />
+          </Form.Item>
+
+          <Form.Item
+            name="base_url"
+            label="API 地址（Base URL）"
+            tooltip="OpenAI 兼容接口填到 /v1；Anthropic 格式必须填写。OpenAI 兼容格式留空时可按常见模型名推断"
+          >
+            <Input placeholder="https://api.openai.com/v1 或 https://api.anthropic.com" />
           </Form.Item>
 
           <Form.Item name="description" label="描述">

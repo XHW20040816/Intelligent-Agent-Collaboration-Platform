@@ -51,6 +51,9 @@ def _is_agent_self_service(path: str, method: str) -> bool:
         return True
     if path.startswith("/api/v1/agents/") and path.endswith("/heartbeat"):
         return True
+    # Agent 用短期任务令牌调用后端 LLM 代理（令牌由接口自身校验）
+    if path == "/api/v1/llm/chat":
+        return True
     return False
 
 

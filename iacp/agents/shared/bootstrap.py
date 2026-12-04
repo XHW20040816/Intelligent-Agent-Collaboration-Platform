@@ -27,11 +27,51 @@ def _env(name: str, default: str) -> str:
     return value if value else default
 
 
+def _token_file(agent_name: str) -> str:
+    """专属令牌的本地持久化路径（容器内需把 AGENT_STATE_DIR 挂成持久卷）。"""
+    state_dir = _env(
+        "AGENT_STATE_DIR", os.path.join(os.path.expanduser("~"), ".iacp_agents")
+    )
+    safe = "".join(ch for ch in agent_name if ch.isalnum() or ch in "-_") or "agent"
+    return os.path.join(state_dir, f"{safe}.token")
+
+
+def _read_saved_token(agent_name: str) -> str:
+    try:
+        with open(_token_file(agent_name), "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _save_token(agent_name: str, token: str) -> None:
+    path = _token_file(agent_name)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token)
+    except OSError as exc:
+        print(f"[{agent_name}] 专属令牌落盘失败（重启后需重新注册）: {exc}")
+
+
 async def _register(platform_url: str, payload: dict) -> dict:
+    agent_name = str(payload.get("name") or "")
+    saved = _read_saved_token(agent_name)
+    if saved:
+        # 重启后优先用上次下发的专属令牌，不再依赖环境里的共享 AGENT_TOKEN
+        set_self_token(saved)
+
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(
             f"{platform_url}/agents", json=payload, headers=agent_auth_headers()
         )
+        if resp.status_code in (401, 404) and saved:
+            # 平台已删除该 Agent 或轮换了令牌：回退共享令牌重新注册一次
+            set_self_token("")
+            resp = await client.post(
+                f"{platform_url}/agents", json=payload, headers=agent_auth_headers()
+            )
         resp.raise_for_status()
         data = resp.json()
 
@@ -39,13 +79,24 @@ async def _register(platform_url: str, payload: dict) -> dict:
     token = (data.get("agent_token") or "").strip()
     if token:
         set_self_token(token)
+        _save_token(agent_name, token)
         print(f"[{payload['name']}] 已获取专属令牌，后续请求将使用独立鉴权")
     return data
 
 
-async def _heartbeat_loop(platform_url: str, agent_id: str, interval: int) -> None:
+async def _heartbeat_loop(
+    platform_url: str,
+    payload: dict,
+    agent_id: str,
+    interval: int,
+) -> None:
+    """持续心跳；平台重建库/令牌失效时自动重新注册。
+
+    失败按指数退避（最长 5 分钟），连续 401/403/404 视为 Agent 已在平台
+    侧失效，立即重新走注册流程并刷新专属令牌。
+    """
+    consecutive_failures = 0
     async with httpx.AsyncClient(timeout=30) as client:
-        consecutive_failures = 0
         while True:
             try:
                 # 心跳携带运行期版本，供调度器做版本协商过滤
@@ -54,20 +105,38 @@ async def _heartbeat_loop(platform_url: str, agent_id: str, interval: int) -> No
                     headers=agent_auth_headers(),
                     json={"runtime_version": _env("AGENT_RUNTIME_VERSION", "1.0.0")},
                 )
-                # 旧实现忽略 HTTP 状态：401/404/500 都被当成心跳成功，
-                # 后端会以"超时"误判 Agent 离线，而 Agent 自己毫无察觉。
-                if resp.status_code >= 400:
+                if resp.status_code in (401, 403, 404):
+                    print(
+                        f"[heartbeat] {payload.get('name')}: HTTP {resp.status_code}，"
+                        f"重新注册以恢复平台侧记录"
+                    )
+                    try:
+                        data = await _register(platform_url, payload)
+                        agent_id = str(data.get("id") or agent_id)
+                        consecutive_failures = 0
+                        print(f"[heartbeat] 已重新注册，agent_id={agent_id}")
+                    except Exception as exc:  # noqa: BLE001
+                        consecutive_failures += 1
+                        print(f"[heartbeat] 重新注册失败: {exc}")
+                elif resp.status_code >= 400:
                     consecutive_failures += 1
                     print(
                         f"[heartbeat] {agent_id}: HTTP {resp.status_code} "
                         f"(连续失败 {consecutive_failures} 次)"
                     )
                 else:
+                    if consecutive_failures:
+                        print("[heartbeat] 已恢复")
                     consecutive_failures = 0
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - 网络异常需要退避重试
                 consecutive_failures += 1
                 print(f"[heartbeat] {agent_id}: {e}")
-            await asyncio.sleep(interval)
+
+            if consecutive_failures:
+                delay = min(300, interval * (2 ** min(consecutive_failures - 1, 4)))
+            else:
+                delay = interval
+            await asyncio.sleep(delay)
 
 
 async def _run(spec: AgentSpec) -> None:
@@ -84,21 +153,19 @@ async def _run(spec: AgentSpec) -> None:
     )
     await asyncio.sleep(1.5)
 
-    agent = await _register(
-        platform_url,
-        {
-            "name": agent_name,
-            "type": agent_type,
-            "model": "",
-            "api_format": "openai_chat",
-            "api_key": "",
-            "capabilities": spec.capabilities,
-            "description": spec.description,
-            "endpoint": endpoint,
-        },
-    )
+    payload = {
+        "name": agent_name,
+        "type": agent_type,
+        "model": "",
+        "api_format": "openai_chat",
+        "api_key": "",
+        "capabilities": spec.capabilities,
+        "description": spec.description,
+        "endpoint": endpoint,
+    }
+    agent = await _register(platform_url, payload)
     print(f"Registered: {agent['name']} ({agent['id']})")
-    await _heartbeat_loop(platform_url, agent["id"], interval)
+    await _heartbeat_loop(platform_url, payload, agent["id"], interval)
 
 
 def run_agent(spec: AgentSpec) -> None:
