@@ -12,6 +12,7 @@ frontend/dist/
 .env.local
 .env.production
 backend/.jwt_secret
+backend/.encryption_key
 deploy/aliyun/.env.production
 deploy/nginx/certs/
 
@@ -25,6 +26,12 @@ deploy/aliyun/outputs.json
 backend/uploads/
 backend/chroma_db/
 backend/logs/
+backend/backups/
+# 本地数据库与测试产物：可能含用户密码哈希与加密后的 Agent 凭据
+backend/*.db
+backend/*.db.bak*
+backend/.coverage
+backend/coverage.json
 # 对照实验原始记录（含模型输出与任务数据，本地保存，不入库）
 experiments/results/
 deploy/cpolar/cpolar.stdout.log*

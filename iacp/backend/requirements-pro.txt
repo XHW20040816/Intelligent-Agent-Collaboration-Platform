@@ -13,11 +13,21 @@
 aiokafka==0.11.0
 neo4j==5.26.0
 langgraph==0.2.60
-langchain-core==0.3.28
+langchain-core==0.3.80
 # 7.2 Pro 模型统一：模型调用经 LangChain（langchain_openai.ChatOpenAI）
-langchain-openai==0.2.14
+# 0.3.35 起允许 openai>=1.104,<3，与基础镜像锁定的 openai 2.x 兼容
+langchain-openai==0.3.35
 # AutoGen AgentChat（7.8：Pro LangGraph 规划/审查节点的真实动态讨论）
-autogen-agentchat==0.4.7
-autogen-ext==0.4.7
+autogen-agentchat==0.4.9.3
+# [openai] extra 补齐 OpenAIChatCompletionClient 需要的 tiktoken/aiofiles
+autogen-ext[openai]==0.4.9.3
+# 0.4.9+ 自带 AnthropicChatCompletionClient，需显式安装 anthropic SDK
+# 0.49 与 AutoGen 0.4.9 的调用签名兼容；1.x/2.x 移除了 temperature 入参
+anthropic==0.49.0
 # CrewAI（7.9：Pro Doc Agent 内部的真实多阶段文档流水线）
-crewai==0.86.0
+# 0.175 起 crewai-tools 作为可选 extra，不再强依赖 embedchain（会与 chromadb 1.x 冲突）
+crewai==0.175.0
+# 1.18 起允许 openai>=2，可与基础镜像锁定的 openai 2.x 共存
+instructor==1.18.0
+# crewai 0.175 精确锁定的 LiteLLM 版本
+litellm==1.74.9

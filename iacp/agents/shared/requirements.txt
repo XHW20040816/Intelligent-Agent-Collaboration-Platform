@@ -1,5 +1,7 @@
-fastapi>=0.115.0,<1.0
-uvicorn[standard]>=0.34.0,<1.0
-openai>=1.68.0,<3.0
-httpx>=0.28.0,<1.0
-pydantic>=2.10.0,<3.0
+# 精确对齐 backend/requirements.lock 的已验证版本：
+# 重新生成锁文件时不会因范围解析把 Agent 与后端升级到不同大版本。
+fastapi==0.136.1
+uvicorn[standard]==0.47.0
+openai==2.37.0
+httpx==0.28.1
+pydantic==2.13.4

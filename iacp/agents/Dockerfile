@@ -1,6 +1,6 @@
 # IACP 五类 Agent 服务镜像（code/test/review/doc/plan）
 #
-# 与 backend 镜像共享同一组基础依赖版本（requirements.lock 锁定），
+# 与 backend 镜像共享同一组基础依赖版本（requirements.lock.txt 锁定），
 # 但只包含 Agent 运行所需的最小依赖与代码，避免把后端全量打进 Agent 容器。
 #
 # 构建（在 iacp/ 目录下）:
@@ -16,19 +16,28 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /workspace
 
-# 与 backend/requirements.lock 对齐的依赖版本（方案 7.6 统一配置契约）
-RUN pip install --no-cache-dir \
-    fastapi==0.136.1 \
-    uvicorn==0.47.0 \
-    httpx==0.28.1 \
-    pydantic==2.13.4 \
-    openai==2.37.0
+# 依赖精确锁定 + 哈希校验，先装依赖再拷代码，利用层缓存。
+# 注意构建上下文是 iacp/，故 lock 文件路径带 agents/ 前缀。
+COPY agents/shared/requirements.lock.txt ./requirements.lock.txt
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock.txt
 
 COPY launch_agents.py agents.json ./
 COPY agents ./agents
 
+# 非 root 运行：uid/gid 10001 与 deploy/k8s/agents.yaml 的 securityContext 对齐。
+# /workspace/.agent_state 是注册令牌等状态的落盘目录（compose/k8s 均挂卷覆盖）。
+RUN groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /workspace/.agent_state \
+    && chown -R 10001:10001 /workspace
+
 # 五类 Agent 的 HTTP 端口（与 agents.json 一致）
 EXPOSE 8001 8002 8003 8004 8005
+
+# 容器级兜底探活（单进程 8001）；K8s 用 exec 探针覆盖 8001-8005 全部进程
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=3)"
+
+USER 10001
 
 # 按 agents.json 逐个拉起五类 Agent HTTP 服务并注册到平台
 ENTRYPOINT ["python", "launch_agents.py"]
