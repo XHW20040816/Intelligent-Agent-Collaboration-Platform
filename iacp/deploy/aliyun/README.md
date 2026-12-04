@@ -8,7 +8,8 @@
                 ┌──────────────── 阿里云 VPC 10.0.0.0/8 ────────────────┐
    公网 80/443  │  ECS (ecs.c7.xlarge, Docker)                        │
    ───────────▶│   ├── web      nginx: 静态 dist + /api 反代 + /ws     │
-                │   ├── backend  uvicorn × WEB_CONCURRENCY              │
+                │   ├── backend  uvicorn × WEB_CONCURRENCY（只路由）     │
+                │   ├── flash/pro/relay/notification/knowledge Worker   │
                 │   ├── agents   launch_agents.py（8001-8005，仅内网）   │
                 │   └── /mnt/iacp  ◀── NAS 挂载（projects / chroma）    │
                 │          │                                            │
@@ -27,8 +28,8 @@
 | 路径 | 作用 |
 |---|---|
 | `terraform/` | VPC / 交换机 / 安全组 / ECS / RDS PostgreSQL / Tair / OSS / NAS 的资源定义与输出 |
-| `docker-compose.prod.yml` | ECS 上的生产编排：web + backend + agents，外部 RDS/Tair，NAS 挂载 |
-| `.env.production.example` | 生产环境变量模板（连接串、OSS、JWT、并发、DOCS 关闭） |
+| `docker-compose.prod.yml` | ECS 上的生产编排：web + backend（只路由）+ Flash/Pro/事件 Worker + agents，外部 RDS/Tair，NAS 挂载 |
+| `.env.production.example` | 生产环境变量模板（连接串、OSS、JWT、并发、执行面、DOCS 关闭） |
 | `cloud-init.yaml.tpl` | ECS 首次开机模板：装 Docker、挂 NAS、建目录、拉起 compose（不含密钥，`nas_domain` 等由 terraform template 注入后落到实例） |
 | `scripts/mount_nas.sh` | 单独挂载/校验 NAS（换机、扩容后复用） |
 | `scripts/preflight.py` | 上线前自检：变量完整性、端口连通、OSS/NAS 可写、compose 可解析 |
@@ -59,6 +60,10 @@ python3 scripts/preflight.py --online
 bash scripts/mount_nas.sh
 docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
 curl -fsS http://127.0.0.1/health   # 期望 status=ok
+
+# 需要提高执行并发时（普通 compose 不生效 deploy.replicas，用 --scale）：
+docker compose -f docker-compose.prod.yml --env-file .env.production \
+  up -d --scale flash-worker=3 --scale pro-worker=3
 ```
 
 > `terraform apply` 会真的计费。规格默认按「演示验证」档给：ECS `ecs.c7.xlarge`（4C8G）按量、RDS PG 16（`pg.n2.2c.2m`，2C4G，`HighAvailability`）、Tair 标准版（示例 `redis.m-g6.2xlarge`，实际可售规格需按控制台/`DescribeInstanceClasses` 校对）、OSS 按量、NAS 100G 性能型（`storage_type = Performance`）。**首次执行前务必 `terraform plan` 核对规格与价格**，不同地域/计费方式差异很大。

@@ -121,8 +121,12 @@ def dispatch_pro_background(task_id: str, preclaimed: bool = False) -> asyncio.T
 
 def reset_task_for_rerun(task: Task, *, keep_completed: bool = True) -> None:
     """续跑/修复前对齐执行元数据；execution_id 不变（同一逻辑执行）。"""
+    profile = task.runtime_profile or RUNTIME_FLASH
     task.status = "pending"
-    task.engine_version = engine_version_for(task.runtime_profile or RUNTIME_FLASH)
-    task.state_version = int(task.state_version or 0) + 1
+    task.engine_version = engine_version_for(profile)
+    if profile == RUNTIME_PRO:
+        # Flash 的 state_version 由 Redis 单调计数生成；DB 版本抬高会让
+        # WebSocket 快照领先于实时事件，导致后续事件被前端丢弃。
+        task.state_version = int(task.state_version or 0) + 1
     if not keep_completed:
         task.dispatch_attempts = 0

@@ -103,7 +103,10 @@ backend/app/
 4. **节点异常重投**：基础设施异常按 `dispatch_attempts` 重试，未超过
    `ORPHAN_REQUEUE_MAX_ATTEMPTS` 时在同一编排循环内重跑，超限才收敛为 failed。
 5. **取消竞态**：节点执行完成写回前复查取消信号；任务已取消时不覆盖 cancelled
-   终态，也不补发 completed 子任务事件。
+   终态，也不补发 completed 子任务事件。取消接口在事务提交后直接推送
+   `cancelled` 任务/子任务事件（Pro 额外写入持久化取消命令），前端无需等轮询。
+   进程关闭导致的协程取消不会把任务直接判 failed，保留 running 交由心跳看门狗
+   按重投上限恢复。
 6. **Flash 恢复**：看门狗检测执行心跳消失后，原子 `running → pending` 并重投，
    未完成子任务重置 pending、已完成/已取消保留。
 7. **Flash state_version**：事件缺省版本由 Redis `INCR iacp:statever:{task_id}`

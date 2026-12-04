@@ -13,6 +13,26 @@
 # 校验（不启动、不拉镜像）：
 #   docker compose -f deploy/aliyun/docker-compose.prod.yml --env-file deploy/aliyun/.env.production config
 
+# 双执行面 Worker 公共配置：与 backend 同镜像、同 NAS 挂载、同 env_file
+x-prod-worker: &prod-worker
+  image: iacp-backend
+  env_file:
+    - ${ENV_FILE:-.env.production}
+  volumes:
+    - /mnt/iacp/projects:/app/uploads/projects
+    - /mnt/iacp/chroma:/app/chroma_db
+    - /mnt/iacp/logs:/app/logs
+  depends_on:
+    backend:
+      condition: service_healthy
+  restart: unless-stopped
+  networks:
+    - iacp
+
+x-prod-worker-env: &prod-worker-env
+  EXECUTION_MODE: external
+  EVENT_BUS: redis
+
 services:
   backend:
     build:
@@ -22,6 +42,10 @@ services:
     env_file:
       - ${ENV_FILE:-.env.production}
     environment:
+      # 双执行面：Web 只路由，Flash/Pro 由独立 Worker 执行
+      EXECUTION_MODE: external
+      # 阿里云生产不引入 Kafka，Pro 事件走 Tair 的 Redis Streams
+      EVENT_BUS: redis
       # NAS 挂载点：产物、向量库、日志都在这里
       PROJECTS_ROOT: /app/uploads/projects
       IACP_PROJECTS_ROOT: /app/uploads/projects
@@ -62,6 +86,43 @@ services:
     restart: unless-stopped
     networks:
       - iacp
+
+  # ── 双执行面 Worker（与 root compose 语义一致）─────────────────────
+  flash-worker:
+    <<: *prod-worker
+    environment:
+      <<: *prod-worker-env
+      WORKER_KIND: flash_worker
+
+  pro-worker:
+    <<: *prod-worker
+    environment:
+      <<: *prod-worker-env
+      WORKER_KIND: pro_worker
+
+  outbox-relay:
+    <<: *prod-worker
+    environment:
+      <<: *prod-worker-env
+      WORKER_KIND: relay_worker
+
+  notification-worker:
+    <<: *prod-worker
+    environment:
+      <<: *prod-worker-env
+      WORKER_KIND: notification_worker
+
+  knowledge-worker:
+    <<: *prod-worker
+    environment:
+      <<: *prod-worker-env
+      WORKER_KIND: knowledge_worker
+
+  neo4j-sync-worker:
+    <<: *prod-worker
+    environment:
+      <<: *prod-worker-env
+      WORKER_KIND: neo4j_worker
 
   web:
     build:

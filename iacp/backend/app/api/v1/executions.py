@@ -16,6 +16,8 @@ from app.core.execution_router import (
 from app.core.redis_client import (
     acquire_lock,
     clear_cancellation,
+    publish_subtask_status,
+    publish_task_status,
     release_lock,
     signal_cancel,
 )
@@ -204,7 +206,9 @@ async def resume_execution(task_id: str, request: Request, db: AsyncSession = De
     task.engine_version = (
         "pro-langgraph-v1" if profile == "pro" else "flash-dag-v1"
     )
-    task.state_version = int(getattr(task, "state_version", 0) or 0) + 1
+    if profile == "pro":
+        # Flash 版本由 Redis 计数保证单调；抬高 DB 会让快照领先实时事件
+        task.state_version = int(getattr(task, "state_version", 0) or 0) + 1
     if is_external_mode() and profile == "pro":
         enqueue_pro_command(db, task, "execution.requested", extra={"action": "resume"})
     await db.commit()
@@ -270,6 +274,8 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
     # 5. task 状态直接标记为 cancelled
     task.status = "cancelled"
     profile = normalize_profile(getattr(task, "runtime_profile", None))
+    if profile == "pro":
+        task.state_version = int(getattr(task, "state_version", 0) or 0) + 1
     if is_external_mode() and profile == "pro":
         # Pro 的取消必须持久化：Worker 重启后仍能读到取消命令
         enqueue_pro_command(db, task, "execution.cancel_requested", extra={"action": "cancel"})
@@ -288,6 +294,22 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
         )
 
     await db.commit()
+
+    # 取消也要实时推送到前端：Pro 走 Outbox 的是“取消命令”，
+    # 前端需要的是 task.status_changed；这里统一直接发 Redis 频道。
+    event_extra = {
+        "runtime_profile": profile,
+        "engine_version": task.engine_version
+        or ("pro-langgraph-v1" if profile == "pro" else "flash-dag-v1"),
+    }
+    if profile == "pro":
+        event_extra["state_version"] = int(task.state_version)
+    try:
+        await publish_task_status(task_id, "cancelled", extra=event_extra)
+        for sid in cancelled_ids:
+            await publish_subtask_status(task_id, sid, "cancelled", extra=event_extra)
+    except Exception as exc:  # noqa: BLE001 - 通知失败不影响取消事实
+        logger.warning(f"推送取消状态失败（不影响取消操作）: {exc}")
 
     # 6. 记录 CANCEL 消息（独立事务，SQLite 锁冲突时降级跳过）
     try:

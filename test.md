@@ -14,7 +14,7 @@
 | 后端静态检查 | Ruff（版本锁定 0.8.4） | `app scripts tests` | `ruff check app scripts tests` |
 | 变异测试 | mutmut（build_changes 专项） | 1 个专项测试集 | `test_build_changes_mutation.py` |
 
-覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **63.66%**（7469/11733）。
+覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **63.63%**（7476/11749）。
 
 依赖锁定：`iacp/backend/requirements.lock` 以 pip 约束文件（`-c`）方式将直接依赖锁定为验证过的精确版本，CI 两个后端相关 job 安装依赖时统一施加，防止解析漂移（Ruff 未锁版本导致 CI 失败事件的制度化防线）。
 
