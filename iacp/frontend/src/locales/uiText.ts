@@ -106,6 +106,11 @@ export const EN_TEXT: Record<string, string> = {
   意图类型: 'Intent type',
   置信度: 'Confidence',
   // ── 任务/执行 ──────────────────────────────────────────
+  档位: 'Runtime',
+  'Flash · 低延迟': 'Flash · Low latency',
+  'Pro · 持久化编排': 'Pro · Durable orchestration',
+  'Pro：LangGraph 持久化编排、可恢复': 'Pro: LangGraph durable orchestration, resumable',
+  'Flash：原版 DAG，低延迟轻量': 'Flash: native DAG, low latency and lightweight',
   子任务: 'Subtasks',
   任务: 'Task',
   节点: 'Node',
