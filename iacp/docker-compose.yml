@@ -155,6 +155,8 @@ services:
       # worker 数 × (8+12) 要 < PG max_connections（默认 100）
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      # 本地 compose 走 http://localhost，默认 false；HTTPS 部署显式设 true
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       # 公网部署建议 false：nginx 已硬屏蔽 /docs，这里是应用层双保险。
       # 本地调试可设 DOCS_ENABLED=true。
       DOCS_ENABLED: ${DOCS_ENABLED:-false}

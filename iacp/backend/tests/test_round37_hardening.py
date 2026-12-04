@@ -10,8 +10,8 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import delete, select
 
-from app.api.deps import async_session, engine
 from app.core import jwt_keys, redis_client
+from app.db import async_session, engine
 from app.main import app
 from app.models.user import User
 from app.services import auth_service

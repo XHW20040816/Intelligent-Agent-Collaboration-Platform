@@ -16,7 +16,7 @@ from sqlalchemy import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.api.deps import async_session, engine  # noqa: E402
+from app.db import async_session, engine  # noqa: E402
 from app.models.skill import SkillConfig  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1] / "skills"

@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.core import jwt_keys
 from app.core.auth_cookies import ACCESS_COOKIE
+from app.core.origin_guard import allowed_origins
 from app.core.redis_client import (
     CHANNEL_SUBTASK_STATUS,
     CHANNEL_SUBTASK_STREAM,
@@ -174,6 +175,16 @@ async def websocket_status(
     if user is None:
         await websocket.close(code=1008)
         return
+
+    # 跨站握手校验：WS Cookie 不受 SameSite 约束（握手不是 HTTP 导航），
+    # 带 Origin 但不在白名单的握手直接 1008；无 Origin 的脚本客户端不受影响。
+    origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
+    if origin:
+        allowed = {o.lower() for o in allowed_origins(websocket.headers.get("host", ""))}
+        if origin.lower() not in allowed:
+            logger.warning(f"[WebSocket] 拒绝跨站来源握手: {origin}")
+            await websocket.close(code=1008)
+            return
 
     await websocket.accept(subprotocol="iacp-auth" if via_subprotocol else None)
     logger.info(f"[WebSocket] 客户端已连接: {user.get('username')}")

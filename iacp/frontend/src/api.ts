@@ -53,8 +53,9 @@ async function refreshAccessToken(): Promise<boolean> {
       // refresh_token 由 HttpOnly Cookie 携带，请求体留空
       .post('/api/v1/auth/refresh', { refresh_token: '' }, { withCredentials: true })
       .then((res) => {
+        // 响应体不再回传 token 明文，成功与否看状态码（Cookie 由后端写回）
         lastRefreshAt = Date.now();
-        return Boolean(res.data?.access_token);
+        return res.status === 200;
       })
       .catch(() => false)
       .finally(() => {

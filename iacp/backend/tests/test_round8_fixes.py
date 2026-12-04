@@ -90,8 +90,8 @@ async def test_fail_task_converges_subtask_and_agent():
     """_fail_task 必须把残留 running 子任务标 failed，并把 busy Agent 放回 online。"""
     from sqlalchemy import select, text
 
-    from app.api.deps import async_session
     from app.core.execution_engine import _fail_task
+    from app.db import async_session
     from app.models.agent import Agent
     from app.models.task import SubTask, Task
 

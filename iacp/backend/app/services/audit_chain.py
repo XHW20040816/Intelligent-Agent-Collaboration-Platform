@@ -14,7 +14,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time_utils import canonical_ts
@@ -90,46 +90,65 @@ async def seal(db: AsyncSession, row: AuditLog) -> AuditLog:
 
 
 async def verify(db: AsyncSession, limit: int = 1000) -> dict:
-    """沿链指针重放哈希链，返回完整性结论与断裂位置。
+    """沿链指针重放哈希链（锚点到链尾全量），返回完整性结论与断裂位置。
 
     链的顺序由 prev_hash 指针决定，而不是 created_at——后者会被业务
     更新（如按时间归档）打乱。锚点是 purge 后记录的"被删链尾 hash"，
-    回放从锚点（或空串=链头）开始：
+    回放从锚点开始逐条续链直到链尾：
     - 当前行的 hash 与重算值不符 → 内容被篡改；
-    - 某个 prev_hash 在剩余行中找不到 → 链被删断。
-    未参与链的历史未盖章行不计入校验。
+    - 链中某行的后继丢失（链尾未到但续接行不存在）→ 链被删断。
+    ``limit`` 只是取行窗口大小，不影响校验完整性——链超过窗口时分批
+    续取（曾因窗口截断把锚点续接行排除在外，误报 anchor row missing）。
+    未参与主链的历史盖章行（purge 边界前的存量段）不判失败。
     """
     anchor_row = await db.execute(
         select(SystemConfig.value).where(SystemConfig.key == ANCHOR_KEY)
     )
     anchor = anchor_row.scalar_one_or_none() or ""
-    result = await db.execute(
-        select(AuditLog)
-        .where(AuditLog.hash != "")
-        .order_by(AuditLog.created_at.asc(), AuditLog.id.asc())
-        .limit(limit)
-    )
-    rows = list(result.scalars().all())
 
-    by_prev: dict[str, AuditLog] = {}
-    for r in rows:
-        by_prev.setdefault(r.prev_hash or "", r)
+    newest = (
+        await db.execute(
+            select(AuditLog)
+            .where(AuditLog.hash != "")
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(1)
+        )
+    ).scalars().first()
 
-    cur = by_prev.get(anchor)
-    if anchor and cur is None:
+    async def successor(prev_hash: str) -> AuditLog | None:
+        return (
+            await db.execute(
+                select(AuditLog)
+                .where(AuditLog.prev_hash == prev_hash)
+                .order_by(AuditLog.created_at.asc(), AuditLog.id.asc())
+                .limit(1)
+            )
+        ).scalars().first()
+
+    cur = await successor(anchor)
+    if cur is None:
+        if newest is None:
+            return {"valid": True, "checked": 0, "broken_at": "", "reason": "no sealed rows"}
         return {
             "valid": False,
             "checked": 0,
-            "broken_at": rows[0].id if rows else "",
-            "reason": "anchor row missing",
+            "broken_at": newest.id,
+            "reason": "anchor row missing" if anchor else "chain root missing",
         }
-    if not rows:
-        return {"valid": True, "checked": 0, "broken_at": "", "reason": "no sealed rows"}
 
     checked = 0
     prev = anchor
-    visited_ids: set[str] = set()
+    last_id = cur.id
+    visited: set[str] = set()
     while cur is not None:
+        if cur.id in visited:  # 指针成环只可能是篡改产物
+            return {
+                "valid": False,
+                "checked": checked,
+                "broken_at": cur.id,
+                "reason": "chain cycle",
+            }
+        visited.add(cur.id)
         expected = compute_hash(prev, cur)
         if (cur.hash or "") != expected:
             return {
@@ -138,21 +157,34 @@ async def verify(db: AsyncSession, limit: int = 1000) -> dict:
                 "broken_at": cur.id,
                 "reason": "hash mismatch",
             }
-        visited_ids.add(cur.id)
         prev = cur.hash
+        last_id = cur.id
         checked += 1
-        cur = by_prev.get(cur.hash)
+        cur = await successor(cur.hash)
 
-    # 主链之外的盖章行：purge 边界前的存量段（锚点截断后仍在库中）属于
-    # 正常情况，只计数不判失败；单个组件内的哈希篡改仍会在其自身被回放
-    # 时暴露（审计方也可从任一未访问行出发定向复核）。
-    orphans = [r.id for r in rows if r.id not in visited_ids]
+    # 主链走完但仍没到链尾：说明链在中间被删断（锚点续接行缺失同理）。
+    # 记录总是追加在链尾，全量盖章行中最新的一定在主链上。
+    if newest is not None and newest.hash != prev:
+        return {
+            "valid": False,
+            "checked": checked,
+            "broken_at": last_id,
+            "reason": "chain cut",
+        }
+
+    # 主链之外剩余的盖章行：purge 边界前的存量段属于正常情况，只计数
+    # 不判失败；单个组件内的哈希篡改仍会在其自身被回放时暴露。
+    total = (
+        await db.execute(
+            select(func.count()).select_from(AuditLog).where(AuditLog.hash != "")
+        )
+    ).scalar_one()
     return {
         "valid": True,
         "checked": checked,
         "broken_at": "",
         "reason": "",
-        "orphans": len(orphans),
+        "orphans": total - checked,
     }
 
 

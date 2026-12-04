@@ -5,7 +5,9 @@ from loguru import logger
 from sqlalchemy import text
 
 from app.core.redis_client import redis_health_check
-from app.db import async_session, engine  # noqa: F401 — 历史导入面（tests/scripts）兼容 re-export
+
+# 本模块内部使用（get_db / check_system_health）；外部引用方请直接从 app.db 导入
+from app.db import async_session, engine  # noqa: E402
 
 
 async def get_db():

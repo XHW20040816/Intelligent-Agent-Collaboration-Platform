@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_admin
 from app.core import permissions
-from app.core.role_sync import load_roles  # noqa: F401 — main.py 等历史导入面兼容 re-export
+from app.core.role_sync import load_roles
 from app.models.role import Role
 
 router = APIRouter(prefix="/roles", tags=["roles"])
