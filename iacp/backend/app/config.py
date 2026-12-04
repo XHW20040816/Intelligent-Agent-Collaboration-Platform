@@ -121,6 +121,8 @@ class Settings(BaseSettings):
     outbox_max_retries: int = 10
     # Relay 认领批次后的租约：发布在事务外进行，租约内不会被其他 Relay 重复认领
     outbox_lease_seconds: int = 60
+    # Redis Streams 消费者崩溃后，pending 消息被其他消费者接管前的空闲时间
+    pro_stream_claim_idle_ms: int = 60000
     # Pro 持久化数据保留期（幂等记录 / 已发布 Outbox / Checkpoint）
     pro_idempotency_retention_days: int = 7
     pro_outbox_retention_days: int = 7

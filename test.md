@@ -7,14 +7,14 @@
 
 | 层级 | 框架 | 规模 | 运行入口 |
 | --- | --- | --- | --- |
-| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 68 个测试模块，537 条收集（**536 passed / 1 skipped**） | `iacp/backend` 下 `python -m pytest tests` |
+| 后端单元/集成测试 | pytest + pytest-asyncio + pytest-cov | 68 个测试模块，539 条收集（**538 passed / 1 skipped**） | `iacp/backend` 下 `python -m pytest tests` |
 | 前端组件测试 | Vitest + Testing Library | 9 个测试文件 | `iacp/frontend` 下 `npm run test:coverage` |
 | 前端静态检查 | ESLint / Prettier / lint-staged | 全量源码 | `npm run lint` |
 | 端到端测试（E2E） | Playwright | 8 个 spec，**26 条用例**（另 1 条 `LIVE_MODEL=1` 真实链路用例，默认跳过） | `iacp/frontend` 下 `npm run e2e` |
 | 后端静态检查 | Ruff（版本锁定 0.8.4） | `app scripts tests` | `ruff check app scripts tests` |
 | 变异测试 | mutmut（build_changes 专项） | 1 个专项测试集 | `test_build_changes_mutation.py` |
 
-覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **63.63%**（7476/11749）。
+覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **63.93%**（7527/11774）。
 
 依赖锁定：`iacp/backend/requirements.lock` 以 pip 约束文件（`-c`）方式将直接依赖锁定为验证过的精确版本，CI 两个后端相关 job 安装依赖时统一施加，防止解析漂移（Ruff 未锁版本导致 CI 失败事件的制度化防线）。
 
