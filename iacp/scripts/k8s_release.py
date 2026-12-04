@@ -117,29 +117,101 @@ def wait_rollout(namespace: str, names: list[str] | None, timeout: int) -> None:
         )
 
 
-def deploy(namespace: str, overlay: str, timeout: int = 600) -> dict[str, Any]:
-    """发布：记录基线 → 删除不可变 Job → apply → 等迁移 → 等滚动完成。
+def _wait_data_plane(namespace: str, timeout: int) -> list[str]:
+    """等集群内数据平面就绪；中间件由托管服务承担时自动跳过。
 
-    Job 必须先删：同名 Job 带新镜像 apply 会被 API Server 拒绝（spec 不可变），
-    这是每次发布都要处理的实际问题，不在清单里解决而在这里做。
+    迁移 Job 一 apply 就会开跑，此时 postgres 往往还在拉镜像/初始化，
+    它连不上库会快速失败几次，backoffLimit 用光后 Job 变成 Failed——
+    后面 `wait --for=condition=complete` 就永远等不到。本地/CI 用
+    infra-dev 的 postgres/redis，生产用托管实例（没有同名 Pod，直接跳过）。
+    """
+    waited: list[str] = []
+    for label in ("app=postgres", "app=redis"):
+        proc = subprocess.run(
+            ["kubectl", "get", "pods", "-n", namespace, "-l", label, "-o", "name"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if not proc.stdout.strip():
+            continue
+        kubectl(
+            "wait",
+            "--for=condition=ready",
+            "pod",
+            "-l",
+            label,
+            "-n",
+            namespace,
+            f"--timeout={timeout}s",
+        )
+        waited.append(label)
+    return waited
+
+
+def _wait_job(namespace: str, name: str, timeout: int) -> None:
+    """等 Job 完成；Job 一旦被判 Failed 立刻抛错，不要白等到超时。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        proc = subprocess.run(
+            [
+                "kubectl",
+                "get",
+                "job",
+                name,
+                "-n",
+                namespace,
+                "-o",
+                "jsonpath={.status.conditions[*].type}",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        conditions = proc.stdout.split()
+        if "Complete" in conditions:
+            return
+        if "Failed" in conditions:
+            logs = subprocess.run(
+                ["kubectl", "logs", f"job/{name}", "-n", namespace, "--tail=30"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            raise ReleaseError(
+                f"迁移 Job {name} 已失败（未等满 {timeout}s）。最后日志:\n"
+                f"{logs.stdout.strip()[-1200:] or logs.stderr.strip()[:400]}"
+            )
+        time.sleep(5)
+    raise ReleaseError(f"迁移 Job {name} 在 {timeout}s 内未完成")
+
+
+def deploy(namespace: str, overlay: str, timeout: int = 600) -> dict[str, Any]:
+    """发布：记录基线 → apply → 等数据平面 → 重投迁移 Job → 等迁移 → 等滚动。
+
+    顺序不是随意排的：
+    1. Job 必须先删再 apply：同名 Job 带新镜像 apply 会被 API Server 拒绝
+       （spec 不可变）；
+    2. 迁移 Job 要等数据平面就绪后**再重投一次**，否则它会在数据库还没起来时
+       把 backoffLimit 烧光，之后任何等待都等不到 complete。
     """
     baseline = snapshot_deployments(namespace)
     kubectl("delete", "job", "iacp-migrate", "-n", namespace, "--ignore-not-found")
     kubectl("apply", "-k", overlay)
-    kubectl(
-        "wait",
-        "--for=condition=complete",
-        "job/iacp-migrate",
-        "-n",
-        namespace,
-        f"--timeout={timeout}s",
-    )
+    waited = _wait_data_plane(namespace, timeout)
+    kubectl("delete", "job", "iacp-migrate", "-n", namespace, "--ignore-not-found")
+    kubectl("apply", "-k", overlay)
+    _wait_job(namespace, "iacp-migrate", timeout)
     wait_rollout(namespace, list(baseline) or None, timeout)
     return {
         "baseline": baseline,
         "images": current_images(namespace),
         "namespace": namespace,
         "overlay": overlay,
+        "waited_data_plane": waited,
     }
 
 
