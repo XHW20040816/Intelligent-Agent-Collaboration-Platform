@@ -141,6 +141,8 @@ class Settings(BaseSettings):
     kafka_topic_ontology_changed: str = "iacp.ontology.changed"
     # Pro 扩展开关：未安装依赖或未配置时保持关闭，主链路不受影响
     pro_langgraph_enabled: bool = True
+    # 7.2 Pro 模型统一：profile=pro 的模型调用经 LangChain；依赖缺失时回落原版封装
+    pro_langchain_enabled: bool = True
     pro_autogen_enabled: bool = False
     pro_crewai_enabled: bool = False
     pro_autogen_max_rounds: int = 3

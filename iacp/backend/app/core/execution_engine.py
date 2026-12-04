@@ -1714,6 +1714,13 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         # 自适应参数调整（用于附带 hint 到请求中）
         adaptive = AdaptiveParams.for_attempt(attempt)
 
+        # 方案 8.4 Agent 调用契约：执行标识与幂等键随请求下发，
+        # Agent 侧日志与结果可回链到 execution_id + node_id + invocation_seq。
+        _exec_id = getattr(_task_row, "execution_id", None) or ""
+        _trace = getattr(_task_row, "trace_id", None) or ""
+        _invocation_seq = attempt + 1  # 业务性调用序号：首次为 1，重试递增
+        _node_key = node_id or subtask_id
+
         # 不向 Agent 下发明文密钥：模型配置由各 Agent 本地 .env 提供，
         # 避免端点和调用方被劫持后泄露后端保存的凭据。
         envelope = create_envelope(
@@ -1728,6 +1735,11 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
                 "framework": subtask.input_data.get("framework", ""),
                 "context": context,
                 "runtime_profile": runtime_profile,
+                "execution_id": _exec_id,
+                "node_id": node_id or subtask_id,
+                "invocation_seq": _invocation_seq,
+                "idempotency_key": f"{_exec_id}:{_node_key}:{_invocation_seq}",
+                "trace_id": _trace,
                 "_attempt": attempt,
                 "_adaptive": adaptive,
                 "_skills": skills_prompt,
@@ -1743,7 +1755,12 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         log_envelope["content"] = log_content
         if log_messages:
             _record_message_sync(db, log_envelope)
-            logger.info(f"[MsgLog] {ORCHESTRATOR_ID} → {agent_id[:8]} REQUEST (attempt={attempt})")
+            logger.info(
+                f"[MsgLog] {ORCHESTRATOR_ID} → {agent_id[:8]} REQUEST"
+                f" (attempt={attempt}, profile={runtime_profile},"
+                f" execution={_exec_id[:12]}, node={_node_key},"
+                f" seq={_invocation_seq}, trace={_trace[:16]})"
+            )
 
         async with httpx.AsyncClient(timeout=settings.execution_timeout) as client:
             url = ag.endpoint.rstrip("/") + "/task"

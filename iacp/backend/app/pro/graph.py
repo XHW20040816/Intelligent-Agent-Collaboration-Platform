@@ -164,6 +164,7 @@ async def _write_task_event(
         "runtime_profile": "pro",
         "engine_version": task.engine_version or PRO_ENGINE_VERSION,
         "state_version": task.state_version,
+        "trace_id": getattr(task, "trace_id", None) or "",
         "status": status,
         "occurred_at": _utcnow_naive().isoformat() + "Z",
     }
@@ -262,14 +263,18 @@ _local_side_effect_tasks: set[asyncio.Task] = set()
 
 
 def _pro_model_caller() -> Callable[[list[dict]], Awaitable[str]]:
-    """Pro 图内的统一模型调用入口（6.2/7.2：Pro 侧模型调用边界）。"""
-    from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
+    """Pro 图内的统一模型调用入口（6.2/7.2：经 LangChain 适配层，诚实降级）。"""
     from app.db import async_session
+    from app.pro.llm_adapter import pro_chat_completion
 
     async def call(messages: list[dict]) -> str:
+        from app.core.llm_client import resolve_first_agent_config
+
         async with async_session() as db:
             config = await resolve_first_agent_config(db)
-        return await chat_completion_with_config(config, messages, temperature=0.2)
+        result = await pro_chat_completion(config, messages, temperature=0.2)
+        logger.debug(f"[ProGraph] 模型调用后端: {result.backend}")
+        return result.text
 
     return call
 

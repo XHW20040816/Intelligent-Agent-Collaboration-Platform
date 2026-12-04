@@ -6,6 +6,8 @@ resources:
   - configmap.yaml
   - api.yaml
   - workers.yaml
+  - websocket.yaml
+  - agents.yaml
   - frontend.yaml
   - hpa.yaml
   # 演示集群需要本地依赖时取消注释；生产请替换为托管服务

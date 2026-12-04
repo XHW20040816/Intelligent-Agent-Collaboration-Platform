@@ -1,0 +1,73 @@
+# WebSocket 独立工作负载（方案 7.6：iacp-websocket）。
+# WebSocket 端点由 API 进程提供（/api/v1/ws，Redis Pub/Sub 扇出），
+# 这里以同一镜像跑纯 API 进程作为 WebSocket 专用接入层：
+# 副本数按在线连接数独立扩容，与业务 API 分离，滚动互不影响。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iacp-websocket
+  namespace: iacp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: iacp-websocket
+  template:
+    metadata:
+      labels:
+        app: iacp-websocket
+    spec:
+      containers:
+        - name: websocket
+          image: iacp-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: iacp-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: DATABASE_URL
+            - name: JWT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: JWT_SECRET_KEY
+            # 迁移由 iacp-migrate Job 负责，WebSocket 实例只提供 /health 与 /ws
+            - name: SKIP_MIGRATIONS
+              value: "1"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: iacp-websocket
+  namespace: iacp
+spec:
+  selector:
+    app: iacp-websocket
+  ports:
+    - port: 8000
+      targetPort: 8000

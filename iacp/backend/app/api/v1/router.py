@@ -10,6 +10,7 @@ from app.api.v1.executions import router as executions_router
 from app.api.v1.intents import router as intents_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.messages import router as messages_router
+from app.api.v1.ops import router as ops_router
 from app.api.v1.permission_admin import router as permission_admin_router
 from app.api.v1.pro import router as pro_router
 from app.api.v1.projects import router as projects_router
@@ -36,6 +37,7 @@ api_router.include_router(executions_router)
 api_router.include_router(config_router)
 api_router.include_router(knowledge_router)
 api_router.include_router(pro_router)
+api_router.include_router(ops_router)
 api_router.include_router(ws_router)
 api_router.include_router(messages_router)
 api_router.include_router(skills_router)

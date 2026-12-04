@@ -35,6 +35,8 @@ class Task(Base, TimestampMixin):
     )
     # 单调递增的业务状态版本：前端据此丢弃旧消息，Pro 据此对账
     state_version = Column(Integer, nullable=False, default=0, server_default="0")
+    # 全链路追踪 ID：跨 API、事件、Worker 与 Agent 调用，创建时生成一次
+    trace_id = Column(String(64), nullable=True, index=True)
     # 执行进程崩溃后被看门狗重新投递的次数；超过上限则收敛为 failed，避免崩溃循环
     dispatch_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     subtasks = relationship("SubTask", back_populates="task", lazy="selectin")

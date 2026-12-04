@@ -205,8 +205,19 @@ async def chat_completion_with_config(
     config: ModelConfig,
     messages: list[dict],
     temperature: float = 0.3,
+    profile: str = "flash",
 ) -> str:
-    """使用指定 ModelConfig 调用 LLM。"""
+    """使用指定 ModelConfig 调用 LLM。
+
+    ``profile="pro"`` 时优先走 LangChain 适配层（方案 7.2）；
+    依赖缺失或调用失败时由适配层回落到本模块的原版封装。
+    Flash 调用保持原版路径，行为不变。
+    """
+    if profile == "pro":
+        from app.pro.llm_adapter import pro_chat_completion
+
+        call = await pro_chat_completion(config, messages, temperature)
+        return call.text
     if config.api_format == ApiFormat.OPENAI_CHAT:
         return await _chat_openai(config, messages, temperature)
     elif config.api_format == ApiFormat.ANTHROPIC_MESSAGES:

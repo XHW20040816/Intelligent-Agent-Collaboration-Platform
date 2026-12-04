@@ -65,7 +65,8 @@ def enqueue_pro_command(
         "runtime_profile": RUNTIME_PRO,
         "engine_version": task.engine_version or ENGINE_VERSIONS[RUNTIME_PRO],
         "state_version": int(task.state_version or 0),
-        "trace_id": new_trace_id(),
+        # trace_id 任务级固定：同一任务的命令、事件与 Agent 调用共用一条追踪链
+        "trace_id": task.trace_id or new_trace_id(),
         "requested_at": datetime.now(timezone.utc).isoformat(),
     }
     if extra:

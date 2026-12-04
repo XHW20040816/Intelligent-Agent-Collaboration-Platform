@@ -59,6 +59,14 @@ spec:
     - host: iacp.example.com
       http:
         paths:
+          # WebSocket 专用接入层（/api/v1/ws 更长前缀优先于 /api 命中）
+          - path: /api/v1/ws
+            pathType: Prefix
+            backend:
+              service:
+                name: iacp-websocket
+                port:
+                  number: 8000
           - path: /api
             pathType: Prefix
             backend:

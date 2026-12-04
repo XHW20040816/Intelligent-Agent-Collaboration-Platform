@@ -71,7 +71,9 @@ services:
   agents:
     image: iacp-backend
     working_dir: /workspace
-    command: ["python", "launch_agents.py"]
+    # 覆盖镜像 entrypoint（/entrypoint.sh 会忽略参数并启动 uvicorn API，
+    # 与 Agent 语义冲突）：Agent 容器不做迁移、不启动 API
+    entrypoint: ["python", "launch_agents.py"]
     environment:
       PLATFORM_URL: http://backend:8000/api/v1
       LLM_PROVIDER: ${LLM_PROVIDER:-}

@@ -111,7 +111,9 @@ async def _upsert_concept(
         return concept
 
 
-async def extract_and_align(db: AsyncSession, article_text: str) -> list[str]:
+async def extract_and_align(
+    db: AsyncSession, article_text: str, runtime_profile: str = "flash"
+) -> list[str]:
     """从知识条目文本抽取业务概念 → upsert 概念表 → 返回对齐的概念 id 列表。"""
     if not article_text.strip():
         return []
@@ -121,7 +123,9 @@ async def extract_and_align(db: AsyncSession, article_text: str) -> list[str]:
         {"role": "system", "content": EXTRACT_PROMPT},
         {"role": "user", "content": article_text[:4000]},
     ]
-    raw = await chat_completion_with_config(model_config, messages, temperature=0.2)
+    raw = await chat_completion_with_config(
+        model_config, messages, temperature=0.2, profile=runtime_profile
+    )
     data = _parse_json(raw)
 
     concept_ids: list[str] = []
@@ -144,7 +148,9 @@ async def extract_and_align(db: AsyncSession, article_text: str) -> list[str]:
     return concept_ids
 
 
-async def align_terms(db: AsyncSession, text: str) -> list[dict]:
+async def align_terms(
+    db: AsyncSession, text: str, runtime_profile: str = "flash"
+) -> list[dict]:
     """把用户输入/知识文本对齐到已有业务概念。"""
     concepts = await _list_all_concepts(db)
     if not concepts:
@@ -159,7 +165,9 @@ async def align_terms(db: AsyncSession, text: str) -> list[dict]:
         {"role": "system", "content": prompt},
         {"role": "user", "content": text[:4000]},
     ]
-    raw = await chat_completion_with_config(model_config, messages, temperature=0.1)
+    raw = await chat_completion_with_config(
+        model_config, messages, temperature=0.1, profile=runtime_profile
+    )
     data = _parse_json(raw)
 
     id_map = {c.id: c for c in concepts}

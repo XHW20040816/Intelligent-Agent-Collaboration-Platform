@@ -210,7 +210,7 @@ async def test_parse_intent_releases_db_before_llm(tmp_path, monkeypatch):
         await db.execute(text("SELECT 1"))
         return object()
 
-    async def _chat(config, messages, temperature=0.3):
+    async def _chat(config, messages, temperature=0.3, profile="flash"):
         observed["in_tx_during_llm"] = db_session.in_transaction()
         return '{"subtasks": []}'
 
@@ -243,7 +243,7 @@ async def test_parse_intent_tolerates_db_none(monkeypatch):
     async def _model_config(db):
         return object()
 
-    async def _chat(config, messages, temperature=0.3):
+    async def _chat(config, messages, temperature=0.3, profile="flash"):
         return '{"subtasks": []}'
 
     monkeypatch.setattr(intent_parser, "get_context_for_intent", _context)
