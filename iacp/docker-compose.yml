@@ -29,6 +29,7 @@ x-pro-env: &pro-env
   NEO4J_USER: ${NEO4J_USER:-neo4j}
   NEO4J_PASSWORD: ${NEO4J_PASSWORD:-neo4jpass}
   PRO_LANGGRAPH_ENABLED: "true"
+  PRO_LANGCHAIN_ENABLED: "true"
 
 x-worker-base: &worker-base
   image: iacp-backend
@@ -148,6 +149,7 @@ services:
       NEO4J_USER: ${NEO4J_USER:-neo4j}
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:-neo4jpass}
       PRO_LANGGRAPH_ENABLED: "true"
+      PRO_LANGCHAIN_ENABLED: "true"
       PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-false}
       PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-false}
       # worker 数 × (8+12) 要 < PG max_connections（默认 100）
