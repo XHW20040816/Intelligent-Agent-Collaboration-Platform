@@ -153,16 +153,15 @@ jobs:
             --from-literal=NEO4J_PASSWORD="ci-neo4j-pass" \
             --from-literal=NEO4J_AUTH="neo4j/ci-neo4j-pass"
       - name: 部署到集群
+        working-directory: iacp
         run: |
-          kubectl apply -k iacp/deploy/k8s/overlays/local
-          # 先等数据平面就绪，再让迁移 Job 开工：apply 时 postgres 还没起来，
-          # Job 会连着几次连不上库把 backoffLimit 用光，随后一直等不到
-          # condition=complete。删掉重投一次，给迁移一个干净的开始。
-          kubectl wait --for=condition=ready pod -l app=postgres -n iacp --timeout=300s
-          kubectl wait --for=condition=ready pod -l app=redis -n iacp --timeout=300s
-          kubectl delete job iacp-migrate -n iacp --ignore-not-found
-          kubectl apply -k iacp/deploy/k8s/overlays/local
-          kubectl wait --for=condition=complete job/iacp-migrate -n iacp --timeout=600s
+          # 与生产发布同一份脚本：apply → 等数据平面 → 重投迁移 Job → 等迁移 → 等滚动。
+          # 之前这里把顺序散在 YAML 里，CI 与线上各写一遍，改一处漏一处。
+          python scripts/k8s_release.py deploy \
+            --namespace iacp \
+            --overlay deploy/k8s/overlays/local \
+            --json-out ../k8s-evidence/release.json \
+            --baseline-out /tmp/baseline.json
       - name: 集群内验证
         run: python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/kind.json
       - name: 归档验证证据
