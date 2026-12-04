@@ -17,6 +17,20 @@ from app.config import settings
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
+# 回环地址的三种写法在浏览器里是三个「不同」的 origin，但对本机服务而言指向
+# 同一处。开发者习惯 localhost、CI（Playwright baseURL）与容器探针习惯
+# 127.0.0.1，不归一化就会把本机请求判成跨站并 403。
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _loopback_aliases(origin: str) -> set[str]:
+    """回环来源补齐别名；非回环来源原样返回，不放宽任何外部域名。"""
+    parsed = urlparse(origin)
+    if (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return {origin}
+    port = f":{parsed.port}" if parsed.port else ""
+    return {f"http://{host}{port}" for host in ("localhost", "127.0.0.1")}
+
 
 def allowed_origins(host_header: str = "") -> set[str]:
     """白名单：CORS_ORIGINS + FRONTEND_BASE_URL + 当前 Host 的两种 scheme。"""
@@ -24,7 +38,7 @@ def allowed_origins(host_header: str = "") -> set[str]:
     for item in settings.cors_origins.split(",") + [settings.frontend_base_url]:
         item = item.strip().rstrip("/")
         if item:
-            origins.add(item)
+            origins.update(_loopback_aliases(item))
     host = (host_header or "").strip().lower()
     if host:
         origins.add(f"http://{host}")

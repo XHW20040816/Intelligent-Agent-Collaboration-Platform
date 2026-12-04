@@ -93,6 +93,34 @@ def test_allowed_origins_includes_host_fallback():
     assert settings.cors_origins.split(",")[0].strip() in allowed
 
 
+def test_loopback_alias_accepted(monkeypatch):
+    """CORS 里写 localhost、浏览器实际用 127.0.0.1 打开时不能判成跨站。
+
+    CI 的 Playwright baseURL 是 127.0.0.1:5173，而默认 CORS_ORIGINS 只有
+    localhost:5173；不归一会导致登录请求 403，进而全部 E2E 卡在登录页。
+    """
+    monkeypatch.setattr(settings, "cors_origins", "http://localhost:5173")
+    monkeypatch.setattr(settings, "frontend_base_url", "")
+    allowed = allowed_origins("127.0.0.1:8010")
+    assert "http://127.0.0.1:5173" in allowed
+    assert "http://localhost:5173" in allowed
+    # 外部域名不被回环归一化顺带放宽
+    assert "https://evil.example" not in allowed
+
+
+@pytest.mark.asyncio
+async def test_login_with_127_origin_passes(seed_users, monkeypatch):
+    """回归：CI/Playwright 走 127.0.0.1:5173 时登录必须放行。"""
+    monkeypatch.setattr(settings, "cors_origins", "http://localhost:5173")
+    async with _make_client() as client:
+        resp = await client.post(
+            "/api/v1/auth/login",
+            json={"username": "admin", "password": "Admin@12345"},
+            headers={"Origin": "http://127.0.0.1:5173"},
+        )
+        assert resp.status_code == 200, resp.text
+
+
 def test_ws_handshake_origin_whitelist(monkeypatch):
     """WS 握手带 Origin 时同样走白名单：跨站来源即便凭据有效也 1008 关闭。"""
     from starlette.testclient import TestClient
