@@ -2,7 +2,7 @@ import { expect, Page } from '@playwright/test';
 
 export const ADMIN = { username: 'admin', password: 'Admin@12345' };
 
-/** 通过真实登录表单进入系统（走 /auth/login 与 JWT 落盘），返回后停在仪表盘。 */
+/** 通过真实登录表单进入系统（走 /auth/login，凭据由 HttpOnly Cookie 携带），返回后停在仪表盘。 */
 export async function loginAsAdmin(page: Page) {
   await page.goto('/login');
   await page.getByLabel('用户名').fill(ADMIN.username);
