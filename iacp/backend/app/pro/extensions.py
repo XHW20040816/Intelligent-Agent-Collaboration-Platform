@@ -3,13 +3,17 @@
 约束（对应实施方案 7.7 / 7.8 / 7.9）：
 - 依赖未安装或未启用时一律"隔离并跳过"，主链路不受影响；
 - 不直接修改 Task/SubTask/Checkpoint，只返回结构化结果；
-- 所有外部写入使用稳定业务 ID 幂等 MERGE，可从事件全量重建。
+- 所有外部写入使用稳定业务 ID 幂等 MERGE，可从事件全量重建；
+- 诚实标签：``backend`` 字段只反映实际执行的后端——只有 autogen/crewai
+  真正驱动了讨论/流水线时才标注 "autogen-agentchat"/"crewai"，其余一律
+  标注内置实现，绝不因为装了包就谎报。
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import re
-from typing import Callable
+from typing import Any, Callable
 
 from loguru import logger
 
@@ -151,14 +155,147 @@ async def trace_concept(
         return {"enabled": False, "concept_id": concept_id, "nodes": [], "relationships": [], "error": str(exc)[:300]}
 
 
-# ─── AutoGen ──────────────────────────────────────────────────────────
+# ─── AutoGen（7.8：Pro LangGraph 规划与审查节点内部的动态讨论） ────────
+
+_AUTOGEN_PLANNER = "iacp_planner"
+_AUTOGEN_REVIEWER = "iacp_reviewer"
+
 
 def autogen_available() -> bool:
     try:
-        import autogen  # noqa: F401
+        import autogen_agentchat  # noqa: F401
     except Exception:
         return False
     return True
+
+
+def _autogen_model_client(model_config):
+    """把 IACP 的 OpenAI 兼容模型配置转成 AutoGen 模型客户端。"""
+    from autogen_ext.models.openai import OpenAIChatCompletionClient
+
+    kwargs: dict[str, Any] = {
+        "model": model_config.model,
+        "api_key": model_config.api_key,
+    }
+    if model_config.base_url:
+        kwargs["base_url"] = model_config.base_url
+    try:
+        return OpenAIChatCompletionClient(**kwargs)
+    except TypeError:
+        # 旧/新版本对非官方模型要求显式 model_info
+        return OpenAIChatCompletionClient(
+            model_info={
+                "vision": False,
+                "function_calling": True,
+                "json_output": True,
+                "family": "unknown",
+            },
+            **kwargs,
+        )
+
+
+def _review_accepted(review_text: str) -> bool:
+    """审查结论判定：APPROVED 或肯定性"通过"；"不予通过/不通过/REJECT"视为拒绝。"""
+    text = review_text or ""
+    upper = text.upper()
+    if "APPROVED" in upper:
+        return True
+    if "REJECT" in upper or "不予通过" in text or "不通过" in text:
+        return False
+    return "通过" in text
+
+
+def _usage_from_autogen_messages(messages: list) -> dict:
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    for msg in messages:
+        mu = getattr(msg, "models_usage", None)
+        if mu is None:
+            continue
+        usage["prompt_tokens"] += int(getattr(mu, "prompt_tokens", 0) or 0)
+        usage["completion_tokens"] += int(getattr(mu, "completion_tokens", 0) or 0)
+    return usage
+
+
+def _transcript_from_autogen_messages(messages: list) -> list[dict]:
+    out = []
+    for msg in messages:
+        content = getattr(msg, "content", "")
+        out.append(
+            {
+                "source": str(getattr(msg, "source", "")),
+                "content": content if isinstance(content, str) else str(content),
+            }
+        )
+    return out
+
+
+async def _plan_with_autogen(
+    topic: str,
+    context: str,
+    model_config,
+    rounds_limit: int,
+    budget_chars: int,
+) -> dict:
+    """真实 AutoGen AgentChat：规划者/审查者 RoundRobin 群聊讨论。
+
+    终止条件：审查者输出 APPROVED（TextMentionTermination）或达到最大轮次
+    上限（MaxMessageTermination，规划者+审查者各一条记一轮）。
+    """
+    from autogen_agentchat.agents import AssistantAgent
+    from autogen_agentchat.conditions import MaxMessageTermination, TextMentionTermination
+    from autogen_agentchat.teams import RoundRobinGroupChat
+
+    client = _autogen_model_client(model_config)
+    planner = AssistantAgent(
+        _AUTOGEN_PLANNER,
+        model_client=client,
+        system_message="你是任务规划者。只输出结论，不执行工具，不修改任何系统状态。",
+    )
+    reviewer = AssistantAgent(
+        _AUTOGEN_REVIEWER,
+        model_client=client,
+        system_message="你是审查者。指出方案缺口并给出结论；可接受时输出 APPROVED。",
+    )
+    termination = TextMentionTermination("APPROVED") | MaxMessageTermination(
+        max_messages=2 * rounds_limit + 2
+    )
+    team = RoundRobinGroupChat([planner, reviewer], termination_condition=termination)
+    try:
+        result = await team.run(
+            task=f"需求：{topic}\n背景：{context}\n请给出分阶段可执行方案。"
+        )
+    finally:
+        try:
+            await client.close()
+        except Exception:
+            pass
+
+    messages = list(getattr(result, "messages", []) or [])
+    plan_text = ""
+    reviewer_texts: list[str] = []
+    for msg in messages:
+        content = getattr(msg, "content", "")
+        if not isinstance(content, str):
+            continue
+        src = getattr(msg, "source", "")
+        if src == _AUTOGEN_PLANNER:
+            plan_text = content or plan_text
+        elif src == _AUTOGEN_REVIEWER:
+            reviewer_texts.append(content)
+    review_text = reviewer_texts[-1] if reviewer_texts else ""
+    return {
+        "plan": plan_text,
+        "rounds": len(reviewer_texts),
+        "accepted": _review_accepted(review_text),
+        "backend": "autogen-agentchat",
+        "model_calls": len(
+            [m for m in messages if getattr(m, "source", "") in (_AUTOGEN_PLANNER, _AUTOGEN_REVIEWER)]
+        ),
+        "usage": _usage_from_autogen_messages(messages),
+        "review_notes": review_text[:2000],
+        # 原始模型输出完整保存（7.8 验收要求）
+        "transcript": _transcript_from_autogen_messages(messages),
+    }
 
 
 async def plan_with_review(
@@ -167,10 +304,34 @@ async def plan_with_review(
     call_model: Callable[[list[dict]], object],
     max_rounds: int | None = None,
     budget_chars: int = 12000,
+    model_config=None,
 ) -> dict:
-    """规划者/审查者有限轮讨论；只返回结构化方案，不写业务状态。"""
+    """规划者/审查者有限轮讨论；只返回结构化方案，不写业务状态。
+
+    后端选择：``pro_autogen_enabled`` 且依赖可用且提供模型配置时走真实
+    AutoGen AgentChat 群聊；否则走内置确定性「规划—审查—修订」流程。
+    真实后端异常时降级回内置流程，并在 ``degraded`` 中记录原因。
+    """
     rounds_limit = max(1, min(max_rounds or settings.pro_autogen_max_rounds, 5))
     context = (context or "")[:budget_chars]
+
+    degraded = ""
+    if settings.pro_autogen_enabled and autogen_available() and model_config is not None:
+        try:
+            result = await _plan_with_autogen(topic, context, model_config, rounds_limit, budget_chars)
+        except Exception as exc:  # noqa: BLE001 - AutoGen 故障不阻断主链路
+            logger.warning(f"[AutoGen] 群聊讨论失败，降级内置规划审查: {exc}")
+            degraded = f"autogen degraded: {type(exc).__name__}: {exc}"[:300]
+        else:
+            result.update(
+                {
+                    "autogen_available": True,
+                    "autogen_enabled": True,
+                    "max_rounds": rounds_limit,
+                    "degraded": "",
+                }
+            )
+            return result
 
     async def ask(role: str, body: str) -> str:
         messages = [
@@ -185,33 +346,147 @@ async def plan_with_review(
     plan = await ask("任务规划者", f"需求：{topic}\n背景：{context}\n请给出分阶段可执行方案。")
     rounds = 0
     accepted = False
+    model_calls = 1
     for _ in range(rounds_limit):
         review = await ask(
             "审查者",
             f"需求：{topic}\n方案：{plan}\n请指出缺口并给出结论；可接受时输出 APPROVED。",
         )
         rounds += 1
-        if "APPROVED" in review.upper() or "通过" in review:
+        model_calls += 1
+        if _review_accepted(review):
             accepted = True
             break
         plan = await ask(
             "任务规划者",
             f"原方案：{plan}\n审查意见：{review}\n请提交修订后的完整方案。",
         )
-    # 当前实现始终走内置的「规划—审查—修订」确定性流程；autogen 仅作为
+        model_calls += 1
+    # 当前执行的是内置的「规划—审查—修订」确定性流程；autogen 仅作为
     # 可选依赖能力探测结果暴露，不能因为装了包就谎报实际使用了 AutoGen。
     return {
         "plan": plan,
         "rounds": rounds,
         "accepted": accepted,
         "backend": "builtin-debate",
+        "model_calls": model_calls,
         "autogen_available": autogen_available(),
         "autogen_enabled": bool(settings.pro_autogen_enabled),
         "max_rounds": rounds_limit,
+        "degraded": degraded,
     }
 
 
-# ─── CrewAI ───────────────────────────────────────────────────────────
+# ─── 6.3 修复回路：审查节点结构化诊断 ─────────────────────────────────
+
+
+def _extract_json_block(text: str) -> dict | None:
+    """宽松提取诊断 JSON；失败时返回 None 由调用方包装为纯文本诊断。"""
+    if not text:
+        return None
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        return None
+    try:
+        data = json.loads(match.group(0))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+async def review_failure(
+    agent_type: str,
+    description: str,
+    error_summary: str,
+    files: dict | list | None,
+    call_model: Callable[[list[dict]], object],
+    model_config=None,
+    budget_chars: int = 6000,
+) -> dict:
+    """编译/静态检查失败后的审查节点：生成结构化修复诊断。
+
+    返回 {"diagnosis", "repair_suggestions", "needs_retry", "backend"}；
+    只产出诊断文本，不写任何业务状态——修复动作由 Pro 图的修复回路执行。
+    """
+    if isinstance(files, dict):
+        files_text = "\n".join(f"### {k}\n{str(v)[:budget_chars // 4]}" for k, v in list(files.items())[:5])
+    else:
+        files_text = json.dumps(files or [], ensure_ascii=False)[:budget_chars]
+    instruction = (
+        f"Agent 类型：{agent_type}\n"
+        f"任务描述：{description}\n"
+        f"验证失败摘要：\n{error_summary[:budget_chars]}\n"
+        f"相关文件内容（截断）：\n{files_text[:budget_chars]}\n\n"
+        '请输出 JSON 诊断：{"diagnosis": "失败根因", "repair_suggestions": ["修复建议"], "needs_retry": true}'
+    )
+
+    degraded = ""
+    if settings.pro_autogen_enabled and autogen_available() and model_config is not None:
+        try:
+            from autogen_agentchat.agents import AssistantAgent
+            from autogen_agentchat.conditions import MaxMessageTermination
+
+            client = _autogen_model_client(model_config)
+            reviewer = AssistantAgent(
+                _AUTOGEN_REVIEWER,
+                model_client=client,
+                system_message="你是审查者。只输出 JSON 诊断，不执行工具，不修改任何系统状态。",
+            )
+            from autogen_agentchat.teams import RoundRobinGroupChat
+
+            team = RoundRobinGroupChat(
+                [reviewer],
+                termination_condition=MaxMessageTermination(max_messages=1),
+            )
+            try:
+                result = await team.run(task=instruction)
+            finally:
+                try:
+                    await client.close()
+                except Exception:
+                    pass
+            messages = list(getattr(result, "messages", []) or [])
+            raw = "\n".join(
+                str(getattr(m, "content", ""))
+                for m in messages
+                if getattr(m, "source", "") == _AUTOGEN_REVIEWER
+            )
+            data = _extract_json_block(raw) or {}
+            return {
+                "diagnosis": str(data.get("diagnosis") or raw[:2000]),
+                "repair_suggestions": [str(s) for s in (data.get("repair_suggestions") or [])][:10],
+                "needs_retry": bool(data.get("needs_retry", True)),
+                "backend": "autogen-agentchat",
+                "usage": _usage_from_autogen_messages(messages),
+                "transcript": _transcript_from_autogen_messages(messages),
+                "degraded": "",
+            }
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[AutoGen] 结构化诊断失败，降级内置审查: {exc}")
+            degraded = f"autogen degraded: {type(exc).__name__}: {exc}"[:300]
+
+    out = call_model(
+        [
+            {"role": "system", "content": "你是审查者。只输出 JSON 诊断，不执行工具，不修改任何系统状态。"},
+            {"role": "user", "content": instruction[:budget_chars * 2]},
+        ]
+    )
+    if asyncio.iscoroutine(out):
+        out = await out
+    raw = str(out or "")
+    data = _extract_json_block(raw) or {}
+    return {
+        "diagnosis": str(data.get("diagnosis") or raw[:2000]),
+        "repair_suggestions": [str(s) for s in (data.get("repair_suggestions") or [])][:10],
+        "needs_retry": bool(data.get("needs_retry", True)),
+        "backend": "builtin-review",
+        "model_calls": 1,
+        "degraded": degraded,
+    }
+
+
+# ─── CrewAI（7.9：Pro Doc Agent 内部的多阶段文档流水线） ──────────────
+
 
 def crewai_available() -> bool:
     try:
@@ -226,15 +501,149 @@ def _slug(text: str) -> str:
     return ascii_part[:40] or "document"
 
 
+def _generate_document_with_crewai_sync(
+    description: str,
+    context: str,
+    model_config,
+    budget_chars: int,
+) -> dict:
+    """CrewAI Crew（sequential）四阶段流水线，同步执行，调用方包 to_thread。"""
+    from crewai import Agent, Crew, Process, Task
+
+    llm_kwargs: dict[str, Any] = {
+        "model": f"openai/{model_config.model}",
+        "api_key": model_config.api_key,
+        "temperature": 0.2,
+    }
+    if model_config.base_url:
+        llm_kwargs["base_url"] = model_config.base_url
+    llm = _crewai_llm(llm_kwargs)
+
+    architect = Agent(
+        role="文档架构师",
+        goal="根据需求与背景输出清晰的文档提纲",
+        backstory="资深技术文档架构师，擅长把模糊需求整理成结构化提纲。",
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+    )
+    author = Agent(
+        role="技术文档作者",
+        goal="按提纲输出完整、准确的 Markdown 正文",
+        backstory="资深技术文档作者，输出严谨且结构完整。",
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+    )
+    reviewer = Agent(
+        role="文档审查者",
+        goal="指出文档结构、准确性与完整性问题",
+        backstory="严格的文档审查者，逐条列出问题并给出可执行修改意见。",
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+    )
+
+    tasks = [
+        Task(
+            description=f"需求：{description}\n背景：{context}\n请输出文档提纲。",
+            expected_output="Markdown 格式的文档提纲",
+            agent=architect,
+        ),
+        Task(
+            description="按给定提纲输出完整正文，覆盖提纲全部章节。",
+            expected_output="完整 Markdown 正文",
+            agent=author,
+        ),
+        Task(
+            description="审查上一阶段的正文，指出结构、准确性与完整性问题。",
+            expected_output="分条的审查意见",
+            agent=reviewer,
+        ),
+        Task(
+            description="按审查意见修订正文，输出最终 Markdown 文档。",
+            expected_output="修订后的最终 Markdown 文档",
+            agent=author,
+        ),
+    ]
+    crew = Crew(
+        agents=[architect, author, reviewer],
+        tasks=tasks,
+        process=Process.sequential,
+        verbose=False,
+    )
+    result = crew.kickoff()
+
+    # 阶段状态保存（7.9：Crew/Flow 保存文档阶段状态并支持失败重试）
+    stage_outputs: list[str] = []
+    for t in tasks:
+        out = getattr(t, "output", None)
+        stage_outputs.append(str(getattr(out, "raw", "") or ""))
+    tu = getattr(result, "token_usage", None)
+    usage = {
+        "prompt_tokens": int(getattr(tu, "prompt_tokens", 0) or 0),
+        "completion_tokens": int(getattr(tu, "completion_tokens", 0) or 0),
+        "total_tokens": int(getattr(tu, "total_tokens", 0) or 0),
+    }
+    final = str(getattr(result, "raw", "") or "") or stage_outputs[-1]
+    return {
+        "final": final,
+        "stage_outputs": stage_outputs,
+        "usage": usage,
+    }
+
+
+def _crewai_llm(llm_kwargs: dict):
+    from crewai import LLM
+
+    try:
+        return LLM(**llm_kwargs)
+    except TypeError:
+        llm_kwargs.pop("temperature", None)
+        return LLM(**llm_kwargs)
+
+
 async def generate_document(
     description: str,
     context: str,
     call_model: Callable[[list[dict]], object],
     filename: str | None = None,
     budget_chars: int = 12000,
+    model_config=None,
 ) -> dict:
-    """提纲 → 正文 → 审查 → 修订，输出与 Doc Agent 的 files 契约一致。"""
+    """提纲 → 正文 → 审查 → 修订，输出与 Doc Agent 的 files 契约一致。
+
+    后端选择逻辑与 plan_with_review 相同：``pro_crewai_enabled`` 且依赖可用
+    且提供模型配置时走真实 CrewAI Crew；否则走内置四阶段流水线；真实后端
+    异常时降级并记录原因。``backend`` 字段只反映实际执行的后端。
+    """
     context = (context or "")[:budget_chars]
+    path = filename or f"docs/{_slug(description)}.md"
+
+    degraded = ""
+    if settings.pro_crewai_enabled and crewai_available() and model_config is not None:
+        try:
+            raw = await asyncio.to_thread(
+                _generate_document_with_crewai_sync, description, context, model_config, budget_chars
+            )
+        except Exception as exc:  # noqa: BLE001 - CrewAI 故障不阻断主链路
+            logger.warning(f"[CrewAI] 流水线执行失败，降级内置四阶段流水线: {exc}")
+            degraded = f"crewai degraded: {type(exc).__name__}: {exc}"[:300]
+        else:
+            final = raw["final"] or raw["stage_outputs"][-1] if raw["stage_outputs"] else raw["final"]
+            return {
+                "files": {path: final},
+                "language": "markdown",
+                "pipeline": "crewai",
+                "crewai_available": True,
+                "crewai_enabled": True,
+                "stages": ["outline", "draft", "review", "revise"],
+                "stage_outputs": raw["stage_outputs"],
+                "review_notes": (raw["stage_outputs"][2] if len(raw["stage_outputs"]) > 2 else "")[:2000],
+                "model_calls": 4,
+                "usage": raw["usage"],
+                "degraded": "",
+            }
 
     async def ask(role: str, body: str) -> str:
         out = call_model(
@@ -254,7 +663,6 @@ async def generate_document(
         "技术文档作者",
         f"正文：{draft[:budget_chars]}\n审查意见：{review}\n请输出修订后的最终 Markdown 文档。",
     )
-    path = filename or f"docs/{_slug(description)}.md"
     # 与 AutoGen 同理：实际执行的是内置四阶段流水线，CrewAI 仅暴露能力探测。
     return {
         "files": {path: final or draft},
@@ -263,5 +671,8 @@ async def generate_document(
         "crewai_available": crewai_available(),
         "crewai_enabled": bool(settings.pro_crewai_enabled),
         "stages": ["outline", "draft", "review", "revise"],
+        "stage_outputs": [outline, draft, review, final or draft],
         "review_notes": review[:2000],
+        "model_calls": 4,
+        "degraded": degraded,
     }

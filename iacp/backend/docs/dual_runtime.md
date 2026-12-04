@@ -36,16 +36,20 @@
 ```
 backend/app/
 ├── core/
-│   ├── execution_engine.py     # Flash 原版引擎（单一职责节点执行契约）
+│   ├── execution_engine.py     # Flash 原版引擎（单一职责节点执行契约；IoA 信封携带 runtime_profile）
 │   ├── execution_runner.py     # Flash 后台执行 + 并发闸门 + 超时
 │   └── execution_router.py     # 档位校验、engine_version、分发
 ├── pro/
-│   ├── graph.py                # LangGraph 编排 / 确定性循环 + Checkpoint
+│   ├── graph.py                # 6.2 标准八节点链（LangGraph 图 / 确定性循环共用阶段函数）
+│   │                           #   load_task → prepare_context → build_or_load_plan → invoke_agent
+│   │                           #   → validate_output → persist_artifacts → commit_state_and_outbox
+│   │                           #   → next_ready_node；含规划审查节点与 6.3 修复回路
 │   ├── checkpoint.py           # pro_checkpoints 读写
 │   ├── idempotency.py          # execution_id + node_id + invocation_seq
 │   ├── outbox.py               # 同事务发件箱 + Relay
 │   ├── bus.py                  # Kafka 优先，Redis Streams 回退
-│   └── extensions.py           # Neo4j / AutoGen / CrewAI（隔离开关）
+│   ├── extensions.py           # Neo4j / AutoGen / CrewAI（隔离开关 + 诚实标签）
+│   └── experiments.py          # 7.8 / 7.9 对照实验设施（任务集 + 指标 + 原始记录）
 ├── workers/
 │   ├── flash_worker.py         # Redis 队列 + DB 兜底
 │   ├── pro_worker.py           # 消费 execution.requested / cancel_requested
@@ -54,6 +58,9 @@ backend/app/
 │   ├── knowledge_worker.py     # RAG 证据异步入库
 │   └── neo4j_worker.py         # ontology.changed → 图投影
 └── models/pro.py               # outbox_events / idempotency_records / pro_checkpoints
+
+agents/shared/agent_server.py   # Doc Agent 内置 CrewAI 四阶段流水线（仅 Pro 档 doc 任务 + 显式开启）
+scripts/run_experiments.py      # 对照实验运行器（真实模型模式）
 ```
 
 ## 4. 事件契约
@@ -122,16 +129,61 @@ backend/app/
 | LangGraph | `PRO_LANGGRAPH_ENABLED=true`（默认开） | 使用确定性循环，语义一致 |
 | Kafka | `EVENT_BUS=kafka` + `aiokafka` | 回退 Redis Streams（本地演示） |
 | Neo4j | `NEO4J_ENABLED=true` + `neo4j` 驱动 | 同步 skipped，查询返回空结果 |
-| AutoGen | `PRO_AUTOGEN_ENABLED=true` | 使用内置规划/审查有限轮 |
-| CrewAI | `PRO_CREWAI_ENABLED=true` | 使用内置四阶段文档流水线 |
+| AutoGen | `PRO_AUTOGEN_ENABLED=true` + `autogen-agentchat` | 使用内置规划/审查有限轮 |
+| CrewAI | `PRO_CREWAI_ENABLED=true` + `crewai` | 使用内置四阶段文档流水线 |
+| 规划审查节点 | `PRO_PLAN_REVIEW_ENABLED=true` | build_or_load_plan 只加载既有拆解 |
+| 修复回路 | `PRO_REPAIR_MAX_ROUNDS`（默认 2） | 达上限后保持失败终态 |
 
 扩展失败只记录日志，不改变 Task/SubTask/Checkpoint；图服务可由事件全量重建。
 
-**能力标签必须诚实**：`plan_with_review` 返回的 `backend` 固定为实际执行的
-`builtin-debate`，`autogen_available/autogen_enabled` 只表示依赖与开关状态；
-`generate_document` 同理返回 `builtin-flow` 与 `crewai_available/crewai_enabled`。
-AutoGen/CrewAI 目前是**可选适配器**，没有强制接入 Pro 图主链路，不能因为安装了
-依赖就在响应/文档里声称已使用。
+**能力标签必须诚实**：`backend` / `pipeline` 字段固定为**实际执行**的后端——
+只有 `PRO_AUTOGEN_ENABLED=true`、依赖已安装且提供了模型配置时，`plan_with_review`
+才真正运行 AutoGen AgentChat 群聊并返回 `backend=autogen-agentchat`；真实后端
+异常/超时（`PRO_EXTENSION_TIMEOUT_SECONDS`）会降级回内置流程并在 `degraded`
+字段记录原因。`generate_document` 同理（`pipeline=crewai` / `builtin-flow`）。
+`review_failure`（6.3 审查诊断节点）按同样规则返回 `backend=autogen-agentchat`
+或 `builtin-review`。不能因为安装了依赖就在响应/文档里声称已使用框架。
+
+### 6.1 Pro 图节点链与修复回路（实施方案 6.2 / 6.3）
+
+Pro 主执行图按实施方案 6.2 定义八节点链，LangGraph 把每个阶段注册为真实图
+节点；未安装 langgraph 时确定性循环按相同顺序调用同一组阶段函数，语义一致：
+
+```text
+load_task → prepare_context → build_or_load_plan → invoke_agent
+  → validate_output → persist_artifacts → commit_state_and_outbox → next_ready_node
+```
+
+- `build_or_load_plan`：加载创建时生成的子任务拆解；`PRO_PLAN_REVIEW_ENABLED=true`
+  时经规划/审查节点（AutoGen 或内置讨论）做一轮方案确认，结果写入图状态
+  `node_results.__plan_review__`，失败/超时降级不阻断执行。
+- 修复回路（6.3）：`invoke_agent` 之后 code 节点验证失败时，`validate_output`
+  调用审查节点生成结构化诊断 → 注入 `_repair_hint` → 以新的 `invocation_seq`
+  重新调度同一节点（幂等键随之变化，不会复用失败产物）。修复轮数受
+  `PRO_REPAIR_MAX_ROUNDS` 限制，轮次与诊断记录进入图状态（`repair_count` /
+  `diagnostics`）。
+- `persist_artifacts` 与 `commit_state_and_outbox`：幂等记录与（state_version +
+  Outbox + Checkpoint）分别原子提交；崩溃在两段之间时由 `prepare_context`
+  的幂等复用路径补齐状态，重放不产生重复副作用。
+
+### 6.2 对照实验（7.8 / 7.9 验收）
+
+```bash
+cd backend
+# 真实模型模式：需要 DB 可用、模型凭据已配置；
+# 启用真实框架时设置 PRO_AUTOGEN_ENABLED=true / PRO_CREWAI_ENABLED=true 并安装
+# requirements-pro.txt（否则自动走内置实现，backend 标签如实记录）
+python ../scripts/run_experiments.py --kind all --out ../experiments/results
+```
+
+- 任务集：`app/pro/experiment_datasets.json`（`exp-ds-v1`），规划任务含多轮
+  分歧提示，文档任务带必需章节；
+- 指标：统一审查者接受率、扩展首轮通过率（规划）；确定性结构校验通过率
+  （文档）；成本以模型调用次数/字符量代理；
+- 原始记录：逐任务 JSON（含 transcript、阶段输出、失败样例）+ `summary.json`
+  写入 `experiments/results/`（已 gitignore，本地保存）；
+- 验收结论（通过率不低于基线、单位成功任务成本不高于基线）须在真实模型
+  运行后依据记录填写，单元测试只验证机制不证明效果。
 
 ## 7. 验收命令
 
@@ -157,8 +209,11 @@ docker compose logs -f outbox-relay pro-worker notification-worker
 
 - **默认 CI 不连接外部 Kafka/Neo4j**：使用 Redis Streams 回退与扩展隔离测试保证回归；
   Compose 才启用真实 Kafka/Neo4j。
-- **AutoGen / CrewAI**：依赖未进入基础镜像；内置规划/文档流水线是确定性回退，
-  真实模型效果需配置模型凭据后人工验收，不能由单元测试证明。
+- **AutoGen / CrewAI**：真实后端已接入——AutoGen AgentChat 群聊位于 Pro 图的
+  规划/审查节点与修复诊断节点（开关 + 依赖 + 模型配置三重门控），CrewAI 流水线
+  位于 Doc Agent（仅 Pro 档 doc 任务）；未满足条件时自动走内置确定性实现并如实
+  标注。真实模型效果需配置凭据并完成对照实验（见 6.2）后人工验收，不能由
+  单元测试证明。
 - **Neo4j 是只读投影**：不是任务事实源，允许延迟与重建；不做写回。概念节点以
   `(concept_id, owner_id)` 为键，多用户不会共享同一节点导致证据串读。
 - **Kafka 单节点**：Compose/K8s 示例仅用于演示；生产需多副本或托管 Kafka。

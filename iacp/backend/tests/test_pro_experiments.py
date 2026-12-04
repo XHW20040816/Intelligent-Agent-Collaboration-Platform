@@ -1,0 +1,307 @@
+"""7.8 / 7.9 对照实验设施测试：任务集、指标计算、原始记录与故障注入。
+
+全部使用离线假模型，验证实验机制的机械正确性（轮次上限、预算、
+指标、记录落盘、失败样例保存）；真实模型结论由运行器实际执行后写入。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from app.config import settings
+from app.pro import experiments
+
+
+def _fake_planning_model(fail_on_call: int | None = None):
+    """确定性假模型：规划者给分阶段方案，审查者首轮 APPROVED；judged 同理。"""
+    state = {"calls": 0}
+
+    async def call(messages: list[dict]) -> str:
+        state["calls"] += 1
+        if fail_on_call is not None and state["calls"] >= fail_on_call:
+            raise RuntimeError("injected model failure")
+        content = str(messages[-1].get("content") or "")
+        if "请指出缺口" in content:
+            return "方案完整，覆盖存储、限流与统计，APPROVED"
+        if "请给出结论" in content:
+            return "结论：结构完整，APPROVED"
+        return (
+            "第1阶段：存储选型与数据模型（阶段一：哈希前缀短链表）\n"
+            "第2阶段：限流与统计链路\n第3阶段：上线演练"
+        )
+
+    return call
+
+
+_DOC_OUTLINE = "# 提纲\n## 概述\n## 认证\n## 接口\n## 错误码\n## 示例\n## 功能简介\n## 使用步骤\n## 注意事项\n## 常见问题\n## 背景\n## 架构\n## 关键设计\n## 失败处理\n## 监控"
+_DOC_FINAL = (
+    "# 任务文档\n## 概述\n本服务提供统一能力，返回 code/message/data 结构，适用于全部任务场景。\n"
+    "## 认证\n使用 Bearer Token 认证，未认证返回 401。\n"
+    "## 接口\nPOST /users 创建；GET /users/{id} 查询；PATCH 更新；DELETE 删除。\n"
+    "## 错误码\n400 参数错误；401 未认证；404 不存在；409 冲突。\n"
+    "## 示例\ncurl -X POST /users 示例如下，包含请求与响应。\n"
+    "## 功能简介\n面向控制台用户的数据导出入口。\n"
+    "## 使用步骤\n入口 → 选择格式 → 提交导出任务。\n"
+    "## 注意事项\n单次导出上限 10 万行，任务异步执行。\n"
+    "## 常见问题\n导出失败时先检查权限与行数限制。\n"
+    "## 背景\n消息推送模块的演进背景与目标。\n"
+    "## 架构\n长连接网关、推送调度器与设备注册中心三部分。\n"
+    "## 关键设计\ndedup 与限流设计说明。\n"
+    "## 失败处理\n失败重试与去重策略说明。\n"
+    "## 监控\n推送成功率与延迟指标。\n"
+)
+
+
+def _fake_document_model():
+    async def call(messages: list[dict]) -> str:
+        content = str(messages[-1].get("content") or "")
+        if "请输出文档提纲" in content:
+            return _DOC_OUTLINE
+        if "请输出完整正文" in content:
+            return _DOC_FINAL
+        if "请指出结构" in content:
+            return "结构完整，建议补充错误码对照表。"
+        if "请输出修订后的最终" in content:
+            return _DOC_FINAL
+        if "请输出完整文档" in content:
+            return _DOC_FINAL
+        return _DOC_FINAL
+
+    return call
+
+
+@pytest.mark.asyncio
+async def test_planning_experiment_mechanics(tmp_path: Path):
+    summary = await experiments.run_planning_experiment(
+        _fake_planning_model(), tmp_path, max_rounds=2
+    )
+    assert summary["kind"] == "planning"
+    assert summary["tasks_total"] >= 3
+    ext = summary["arms"]["extension"]
+    base = summary["arms"]["baseline"]
+    # 假模型下扩展首轮即通过：一次通过率应为 1.0
+    assert ext["first_pass_rate"] == 1.0
+    assert ext["pass_rate"] == 1.0
+    assert base["pass_rate"] == 1.0
+    # 成本指标：单位成功任务成本已计算
+    assert ext["cost_per_accepted"] is not None and ext["cost_per_accepted"] > 0
+    # 原始记录逐任务落盘，含 transcript 与结构评价
+    records = list(tmp_path.glob("*.json"))
+    assert len(records) >= summary["tasks_total"] * 2 + 1
+    ext_record = next(
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in records
+        if p.name.endswith("-extension.json")
+    )
+    assert ext_record["backend"] in ("builtin-debate", "autogen-agentchat")
+    assert "plan" in ext_record and ext_record["plan"]
+
+
+@pytest.mark.asyncio
+async def test_planning_round_limit_enforced(tmp_path: Path):
+    """审查者永不同意时：轮次恰好等于上限且调用次数有界（7.8 终止条件）。"""
+
+    async def never_approve(messages: list[dict]) -> str:
+        content = str(messages[-1].get("content") or "")
+        if "APPROVED" in str(messages[0].get("content", "")):
+            return "仍有缺口，不予通过"
+        if "请指出缺口" in content or "请给出结论" in content:
+            return "缺口：缺少回滚方案，不予通过"
+        return "第1阶段：存储\n第2阶段：限流"
+
+    await experiments.run_planning_experiment(never_approve, tmp_path, tasks=[
+        {"task_id": "t1", "topic": "x", "context": "y"}
+    ], max_rounds=2)
+    records = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("*-extension.json")]
+    assert records[0]["rounds"] == 2  # 最大轮次生效
+    assert records[0]["accepted"] is False
+    assert records[0]["backend"] == "builtin-debate"
+
+
+@pytest.mark.asyncio
+async def test_planning_failure_injection_saved(tmp_path: Path):
+    """模型故障注入：失败样例完整保存，summary 记录 failed 数。"""
+    summary = await experiments.run_planning_experiment(
+        _fake_planning_model(fail_on_call=2), tmp_path, tasks=[
+            {"task_id": "t1", "topic": "x", "context": "y"}
+        ]
+    )
+    assert summary["arms"]["baseline"]["failed"] + summary["arms"]["extension"]["failed"] >= 1
+    records = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("*.json")]
+    errors = [r for r in records if r.get("error")]
+    assert errors and "injected model failure" in errors[0]["error"]
+
+
+@pytest.mark.asyncio
+async def test_document_experiment_mechanics(tmp_path: Path):
+    summary = await experiments.run_document_experiment(_fake_document_model(), tmp_path)
+    assert summary["kind"] == "document"
+    ext = summary["arms"]["extension"]
+    # 假模型输出包含全部必需章节：结构通过率 1.0
+    assert ext["pass_rate"] == 1.0
+    assert ext["cost_per_accepted"] is not None
+    records = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("*-extension.json")]
+    rec = records[0]
+    assert rec["backend"] in ("builtin-flow", "crewai")
+    assert rec["stages"] == ["outline", "draft", "review", "revise"]
+    # 阶段输出逐阶段保存（7.9：阶段状态可追溯）
+    assert len(rec["stage_outputs"]) == 4
+
+
+def test_dataset_file_contract():
+    ds = experiments.load_datasets()
+    assert ds["dataset_version"] == "exp-ds-v1"
+    # 7.8：任务集必须包含多轮分歧空间提示
+    assert len(ds["planning_tasks"]) >= 3
+    assert all("divergence_hint" in t for t in ds["planning_tasks"])
+    # 7.9：文档任务必须带必需章节（结构校验依据）
+    assert all(t.get("required_sections") for t in ds["document_tasks"])
+
+
+def test_deterministic_judges():
+    plan = "第1阶段：完成存储选型与数据模型设计，输出建表语句。\n第2阶段：完成限流与统计链路实现。\n第3阶段：上线演练。"
+    assert experiments.judge_plan_structure(plan)["passed"]
+    assert not experiments.judge_plan_structure("太短")["passed"]
+    doc = experiments.judge_document_structure(
+        "# 标题\n## 概述\n" + "内容" * 60, required_sections=["概述"]
+    )
+    assert doc["passed"]
+    assert not experiments.judge_document_structure("无章节短文", required_sections=["概述"])["passed"]
+
+
+# ─── 扩展真实后端门控与诚实标签（7.8 / 7.9） ─────────────────────────
+
+
+class _FakeModelConfig:
+    provider = "openai"
+    api_key = "sk-test"
+    base_url = "http://localhost:11434/v1"
+    model = "fake-model"
+
+
+@pytest.mark.asyncio
+async def test_plan_with_review_real_autogen_backend(monkeypatch):
+    from app.pro import extensions
+
+    async def fake_autogen(topic, context, model_config, rounds_limit, budget_chars):
+        assert model_config is not None
+        return {
+            "plan": "第1阶段：a\n第2阶段：b",
+            "rounds": 1,
+            "accepted": True,
+            "backend": "autogen-agentchat",
+            "model_calls": 2,
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            "review_notes": "APPROVED",
+            "transcript": [{"source": "iacp_planner", "content": "plan"}],
+        }
+
+    monkeypatch.setattr(settings, "pro_autogen_enabled", True)
+    monkeypatch.setattr(extensions, "autogen_available", lambda: True)
+    monkeypatch.setattr(extensions, "_plan_with_autogen", fake_autogen)
+    result = await extensions.plan_with_review(
+        "t", "c", _fake_planning_model(), model_config=_FakeModelConfig()
+    )
+    assert result["backend"] == "autogen-agentchat"
+    assert result["autogen_enabled"] is True
+    assert result["degraded"] == ""
+    assert result["transcript"]
+
+
+@pytest.mark.asyncio
+async def test_plan_with_review_disabled_falls_back_builtin(monkeypatch):
+    from app.pro import extensions
+
+    monkeypatch.setattr(extensions, "autogen_available", lambda: True)
+    result = await extensions.plan_with_review(
+        "t", "c", _fake_planning_model(), model_config=_FakeModelConfig()
+    )
+    # 未开启开关时绝不调用真实后端：backend 必须如实标注内置实现
+    assert result["backend"] == "builtin-debate"
+    assert result["autogen_available"] is True
+
+
+@pytest.mark.asyncio
+async def test_plan_with_review_autogen_failure_degrades(monkeypatch):
+    from app.pro import extensions
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("autogen boom")
+
+    monkeypatch.setattr(settings, "pro_autogen_enabled", True)
+    monkeypatch.setattr(extensions, "autogen_available", lambda: True)
+    monkeypatch.setattr(extensions, "_plan_with_autogen", broken)
+    result = await extensions.plan_with_review(
+        "t", "c", _fake_planning_model(), model_config=_FakeModelConfig()
+    )
+    assert result["backend"] == "builtin-debate"
+    assert "autogen boom" in result["degraded"]
+
+
+@pytest.mark.asyncio
+async def test_generate_document_real_crewai_backend(monkeypatch):
+    from app.pro import extensions
+
+    def fake_sync(description, context, model_config, budget_chars):
+        return {
+            "final": "# 最终文档\n## 概述\n内容",
+            "stage_outputs": ["提纲", "正文", "意见", "# 最终文档"],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+        }
+
+    monkeypatch.setattr(settings, "pro_crewai_enabled", True)
+    monkeypatch.setattr(extensions, "crewai_available", lambda: True)
+    monkeypatch.setattr(extensions, "_generate_document_with_crewai_sync", fake_sync)
+    result = await extensions.generate_document(
+        "用户服务", "背景", _fake_document_model(), model_config=_FakeModelConfig()
+    )
+    assert result["pipeline"] == "crewai"
+    assert result["crewai_enabled"] is True
+    assert result["degraded"] == ""
+    assert len(result["stage_outputs"]) == 4
+    assert list(result["files"].values())[0].startswith("# 最终文档")
+
+
+@pytest.mark.asyncio
+async def test_generate_document_disabled_falls_back_builtin(monkeypatch):
+    from app.pro import extensions
+
+    monkeypatch.setattr(extensions, "crewai_available", lambda: True)
+    result = await extensions.generate_document(
+        "用户服务", "背景", _fake_document_model(), model_config=_FakeModelConfig()
+    )
+    assert result["pipeline"] == "builtin-flow"
+    assert result["crewai_available"] is True
+
+
+@pytest.mark.asyncio
+async def test_review_failure_builtin_parses_json():
+    from app.pro import extensions
+
+    async def json_model(messages: list[dict]) -> str:
+        return '前置说明 {"diagnosis": "缺少空指针检查", "repair_suggestions": ["补充判空"], "needs_retry": true} 后置'
+
+    result = await extensions.review_failure(
+        "code_agent", "生成用户服务", "AttributeError: NoneType", {"app.py": "print(1)"}, json_model
+    )
+    assert result["backend"] == "builtin-review"
+    assert result["diagnosis"] == "缺少空指针检查"
+    assert result["repair_suggestions"] == ["补充判空"]
+    assert result["needs_retry"] is True
+
+
+@pytest.mark.asyncio
+async def test_review_failure_plain_text_fallback():
+    from app.pro import extensions
+
+    async def plain_model(messages: list[dict]) -> str:
+        return "这不是 JSON，是纯文本诊断"
+
+    result = await extensions.review_failure(
+        "code_agent", "生成服务", "SyntaxError", None, plain_model
+    )
+    assert result["backend"] == "builtin-review"
+    assert "纯文本诊断" in result["diagnosis"]
+    assert result["needs_retry"] is True

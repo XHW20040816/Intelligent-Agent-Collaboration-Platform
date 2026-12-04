@@ -144,6 +144,12 @@ class Settings(BaseSettings):
     pro_autogen_enabled: bool = False
     pro_crewai_enabled: bool = False
     pro_autogen_max_rounds: int = 3
+    # 7.8 规划/审查节点：Pro 图 build_or_load_plan 阶段对子任务拆解做一轮审查
+    pro_plan_review_enabled: bool = False
+    # 6.3 修复回路：code 节点验证失败时最大修复轮数（每轮含审查节点诊断）
+    pro_repair_max_rounds: int = 2
+    # AutoGen/CrewAI 等扩展子流程的单次超时（秒），超时降级内置实现
+    pro_extension_timeout_seconds: int = 120
     neo4j_enabled: bool = False
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"

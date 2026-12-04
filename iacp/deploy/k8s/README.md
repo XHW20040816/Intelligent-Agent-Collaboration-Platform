@@ -43,6 +43,11 @@ kubectl apply -k deploy/k8s
 | `EVENT_BUS` | `kafka` | Pro 事件持久化总线 |
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka:9092` | 托管集群替换为实际地址 |
 | `PRO_LANGGRAPH_ENABLED` | `true` | 未安装依赖时自动回退 |
+| `PRO_AUTOGEN_ENABLED` | `false` | 真实 AutoGen 后端：需镜像含 `autogen-agentchat` 且模型配置可用，否则回退内置 |
+| `PRO_CREWAI_ENABLED` | `false` | Doc Agent CrewAI 流水线：需镜像含 `crewai` 且 Agent 侧 `PRO_CREWAI_ENABLED=true` |
+| `PRO_PLAN_REVIEW_ENABLED` | `false` | Pro 图规划/审查节点（7.8），开启有模型调用开销 |
+| `PRO_REPAIR_MAX_ROUNDS` | `2` | 6.3 修复回路轮数上限 |
+| `PRO_EXTENSION_TIMEOUT_SECONDS` | `120` | 扩展子流程超时，超时降级内置实现 |
 | `NEO4J_ENABLED` | `true` | 关闭后同步 Worker 空转 |
 | `ORPHAN_REQUEUE_MAX_ATTEMPTS` | `3` | 崩溃重投上限 |
 | `SKIP_MIGRATIONS` | `1` | API/Worker 跳过迁移，只由 migrate Job 执行 |

@@ -25,6 +25,8 @@ deploy/aliyun/outputs.json
 backend/uploads/
 backend/chroma_db/
 backend/logs/
+# 对照实验原始记录（含模型输出与任务数据，本地保存，不入库）
+experiments/results/
 deploy/cpolar/cpolar.stdout.log*
 deploy/cpolar/public_urls.json
 deploy/cpolar/verify_result.json
