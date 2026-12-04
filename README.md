@@ -126,6 +126,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   └── public/art/source/       # 页面配图原图；构建后通过 /art/source/ 访问
 │   ├── agents.json                  # 智能体注册清单
 │   ├── launch_agents.py             # 按 agents.json 一键启动全部智能体
+│   ├── scripts/                     # 实验编排（run_experiments.py）、部署清单校验（validate_manifests.py）
 │   ├── deploy/
 │   │   ├── nginx/default.conf       # 生产前端静态资源 + /api 反代 + /ws 升级
 │   │   ├── cpolar/                  # 公网演示：2 条隧道模板 + 启停/探活脚本（见其 README）
@@ -133,7 +134,8 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── k8s/                     # Kubernetes：API/Worker/HPA/Ingress + 演示中间件 + 部署说明
 │   │   └── systemd/iacp-agents.service   # Agent 进程守护
 │   └── docker-compose.yml           # PostgreSQL/Redis/Kafka/Neo4j + API + 独立 Worker + Nginx 前端
-├── .venv/                           # 项目级 Python 虚拟环境
+├── docs/                            # 项目文档：测试文档（test.md）、分支保护说明
+└── .venv/                           # 项目级 Python 虚拟环境
 ```
 
 ---
