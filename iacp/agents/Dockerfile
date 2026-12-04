@@ -21,7 +21,8 @@ RUN pip install --no-cache-dir \
     fastapi==0.136.1 \
     uvicorn==0.47.0 \
     httpx==0.28.1 \
-    pydantic==2.13.4
+    pydantic==2.13.4 \
+    openai==2.37.0
 
 COPY launch_agents.py agents.json ./
 COPY agents ./agents
