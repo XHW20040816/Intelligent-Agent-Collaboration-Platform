@@ -8,9 +8,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
+from app.config import settings
 from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
 from app.core.submit_limits import check_submit_quota
-from app.pro.extensions import generate_document, plan_with_review
+from app.pro.extensions import autogen_available, crewai_available, generate_document, plan_with_review
 
 router = APIRouter(prefix="/pro", tags=["pro"])
 
@@ -35,6 +36,16 @@ def _model_caller(db: AsyncSession):
     return call
 
 
+def _extension_model_config(db: AsyncSession, enabled: bool, dependency_available: bool):
+    """扩展真实后端需要 OpenAI 兼容模型配置；未启用/依赖缺失/未配置时返回 None（走内置后端）。"""
+    if not enabled or not dependency_available:
+        return None
+    try:
+        return resolve_first_agent_config(db)
+    except Exception:  # noqa: BLE001 - 模型未配置时内置后端仍可用
+        return None
+
+
 @router.post("/plans/draft")
 async def draft_plan(
     body: PlanDraftRequest,
@@ -45,7 +56,11 @@ async def draft_plan(
     await check_submit_quota(user["id"], "intent")
     try:
         return await plan_with_review(
-            body.topic, body.context, _model_caller(db), max_rounds=body.max_rounds
+            body.topic,
+            body.context,
+            _model_caller(db),
+            max_rounds=body.max_rounds,
+            model_config=_extension_model_config(db, settings.pro_autogen_enabled, autogen_available()),
         )
     except Exception as exc:  # noqa: BLE001 - 模型未配置/不可用时给出明确 503
         raise HTTPException(status_code=503, detail=f"规划模型不可用: {exc}")
@@ -61,7 +76,11 @@ async def draft_document(
     await check_submit_quota(user["id"], "intent")
     try:
         return await generate_document(
-            body.description, body.context, _model_caller(db), filename=body.filename
+            body.description,
+            body.context,
+            _model_caller(db),
+            filename=body.filename,
+            model_config=_extension_model_config(db, settings.pro_crewai_enabled, crewai_available()),
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=503, detail=f"文档模型不可用: {exc}")

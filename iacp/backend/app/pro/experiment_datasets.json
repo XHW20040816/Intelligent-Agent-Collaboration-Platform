@@ -1,0 +1,53 @@
+{
+  "dataset_version": "exp-ds-v1",
+  "description": "实施方案阶段 0/阶段 5 对照实验任务集：规划分歧任务（7.8）与文档任务（7.9）",
+  "planning_tasks": [
+    {
+      "task_id": "plan-divergence-01",
+      "topic": "构建一个支持多租户的短链接服务，要求限流与统计",
+      "context": "团队仅有 2 名后端；需要 6 周内上线；已有 PostgreSQL 与 Redis 运维经验，没有 Kafka 经验。",
+      "divergence_hint": "存储选型（哈希前缀 vs 自增 ID）与限流层级存在多轮分歧空间"
+    },
+    {
+      "task_id": "plan-divergence-02",
+      "topic": "为现有单体商城增加库存预热与秒杀能力",
+      "context": "日活 5 万；秒杀峰值预估 5000 QPS；当前单体部署在单机 Docker Compose 上。",
+      "divergence_hint": "预热时机、削峰手段（队列 vs 令牌桶）与降级策略需要多轮讨论"
+    },
+    {
+      "task_id": "plan-divergence-03",
+      "topic": "设计一个跨region的对象存储同步工具",
+      "context": "数据量 2TB，增量日均 10GB；要求 RPO<15min；带宽成本敏感。",
+      "divergence_hint": "增量检测方式（清单 vs 事件）与传输压缩策略存在分歧"
+    },
+    {
+      "task_id": "plan-baseline-04",
+      "topic": "实现一个内部员工请假审批流",
+      "context": "公司 200 人；已有企业微信；审批链路固定为直属主管与 HR 两级。",
+      "divergence_hint": "低分歧对照任务：方案基本唯一，用于验证扩展不会劣化简单任务"
+    }
+  ],
+  "document_tasks": [
+    {
+      "task_id": "doc-api-reference-01",
+      "task_type": "api_reference",
+      "description": "为用户服务 REST API 编写接口参考文档",
+      "context": "接口包括：POST /users（创建）、GET /users/{id}（查询）、PATCH /users/{id}（更新）、DELETE /users/{id}（删除）。统一返回 {code, message, data}。错误码：400 参数错误、401 未认证、404 不存在、409 冲突。",
+      "required_sections": ["概述", "认证", "接口", "错误码", "示例"]
+    },
+    {
+      "task_id": "doc-user-guide-02",
+      "task_type": "user_guide",
+      "description": "为数据导出功能编写用户使用指南",
+      "context": "功能入口在控制台右上角；支持 CSV 与 Excel 两种格式；单次导出上限 10 万行；导出任务异步执行，完成后站内信通知。",
+      "required_sections": ["功能简介", "使用步骤", "注意事项", "常见问题"]
+    },
+    {
+      "task_id": "doc-design-note-03",
+      "task_type": "design_note",
+      "description": "编写消息推送模块的技术设计说明",
+      "context": "模块包含长连接网关、推送调度器和设备注册中心；要求说明失败重试与去重策略。",
+      "required_sections": ["背景", "架构", "关键设计", "失败处理", "监控"]
+    }
+  ]
+}

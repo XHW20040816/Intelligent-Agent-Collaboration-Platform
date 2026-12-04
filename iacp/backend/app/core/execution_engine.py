@@ -1636,6 +1636,11 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
     )
     agent_endpoint = agent.endpoint if agent else None
 
+    # 档位随信封下发（IoA content 追加字段，协议与响应结构不变）：
+    # Agent 服务据此判断是否启用 Pro 专属子流程（如 Doc Agent 的 CrewAI 流水线）
+    _task_row = await db.get(TaskModel, subtask.task_id)
+    runtime_profile = getattr(_task_row, "runtime_profile", None) or "flash"
+
     # 标记 Agent 为 BUSY（执行中）
     if agent and agent_endpoint and subtask.agent_id:
         await set_agent_busy(db, subtask.agent_id)
@@ -1722,6 +1727,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
                 "language": subtask.input_data.get("language", "python"),
                 "framework": subtask.input_data.get("framework", ""),
                 "context": context,
+                "runtime_profile": runtime_profile,
                 "_attempt": attempt,
                 "_adaptive": adaptive,
                 "_skills": skills_prompt,

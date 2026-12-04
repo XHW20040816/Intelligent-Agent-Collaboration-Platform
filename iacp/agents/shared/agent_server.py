@@ -4,6 +4,7 @@
 - 调用 LLM 执行任务
 - 返回 IoA 协议信封 (INFORM / REJECT)
 """
+import asyncio
 import json
 import os
 import secrets
@@ -694,6 +695,114 @@ def agent_auth_headers() -> dict:
     return {"X-Agent-Token": token} if token else {}
 
 
+# ─── CrewAI 文档流水线（7.9：仅 Pro 档 doc 任务启用） ───────────────
+
+def _crewai_enabled() -> bool:
+    return os.environ.get("PRO_CREWAI_ENABLED", "").strip().lower() in ("1", "true", "yes")
+
+
+def _crewai_document_raw(description: str, task_context: str, dependency_context: str) -> str | None:
+    """CrewAI 四阶段文档流水线（提纲 → 正文 → 审查 → 修订）。
+
+    未启用 / 未安装 / 模型配置缺失 / 执行失败时返回 None，调用方回退
+    原版单次 LLM 调用——CrewAI 故障绝不阻断 Doc Agent 主链路。
+    返回最终 Markdown 文档（与原版输出契约无损对接）。
+    """
+    if not _crewai_enabled():
+        return None
+    try:
+        import crewai  # noqa: F401
+    except Exception:
+        return None
+    try:
+        cfg = _llm_config or _load_agent_model_config()
+        llm_kwargs = {
+            "model": f"openai/{cfg['model']}",
+            "api_key": cfg["api_key"],
+            "temperature": 0.3,
+        }
+        if cfg.get("base_url"):
+            llm_kwargs["base_url"] = cfg["base_url"]
+        from crewai import Agent, Crew, LLM, Process, Task
+
+        llm = LLM(**llm_kwargs)
+        architect = Agent(
+            role="文档架构师",
+            goal="根据需求与依赖上下文输出清晰的文档提纲",
+            backstory="资深技术文档架构师，擅长把模糊需求整理成结构化提纲。",
+            llm=llm,
+            verbose=False,
+            allow_delegation=False,
+        )
+        author = Agent(
+            role="技术文档作者",
+            goal="按提纲输出完整、准确的 Markdown 文档",
+            backstory="资深技术文档作者，输出严谨且结构完整。",
+            llm=llm,
+            verbose=False,
+            allow_delegation=False,
+        )
+        reviewer = Agent(
+            role="文档审查者",
+            goal="指出文档结构、准确性与完整性问题",
+            backstory="严格的文档审查者，逐条列出问题并给出可执行修改意见。",
+            llm=llm,
+            verbose=False,
+            allow_delegation=False,
+        )
+        tasks = [
+            Task(
+                description=(
+                    f"任务描述：{description}\n用户意图：{task_context}\n"
+                    f"依赖节点的输出：{dependency_context}\n请输出文档提纲。"
+                ),
+                expected_output="Markdown 格式的文档提纲",
+                agent=architect,
+            ),
+            Task(
+                description="按给定提纲输出完整正文，覆盖提纲全部章节。",
+                expected_output="完整 Markdown 文档",
+                agent=author,
+            ),
+            Task(
+                description="审查上一阶段的正文，指出结构、准确性与完整性问题。",
+                expected_output="分条的审查意见",
+                agent=reviewer,
+            ),
+            Task(
+                description="按审查意见修订正文，输出最终 Markdown 文档。",
+                expected_output="修订后的最终 Markdown 文档",
+                agent=author,
+            ),
+        ]
+        crew = Crew(
+            agents=[architect, author, reviewer],
+            tasks=tasks,
+            process=Process.sequential,
+            verbose=False,
+        )
+        result = crew.kickoff()
+        return str(getattr(result, "raw", "") or "")
+    except Exception as exc:
+        print(f"[DocAgent] CrewAI 流水线失败，回退原版单次调用: {exc}")
+        return None
+
+
+async def _maybe_crewai_document(envelope: "IoAEnvelope", for_agent_type: str) -> str | None:
+    """Pro 档 doc 任务的 CrewAI 入口；其余情形一律返回 None。"""
+    if for_agent_type != "doc_agent":
+        return None
+    content = envelope.content or {}
+    if content.get("runtime_profile") != "pro":
+        return None
+    return await asyncio.to_thread(
+        _crewai_document_raw,
+        content.get("description", ""),
+        content.get("task_context", ""),
+        content.get("context", ""),
+    )
+
+
 # ─── FastAPI 应用工厂 ──────────────────────────────────────────────
 
 def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
@@ -772,8 +881,10 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
         """执行 IoA REQUEST，返回 INFORM 或 REJECT 响应信封（非流式路径）。"""
         messages, language = _build_task_messages(envelope)
         try:
-            # 模型配置由 Agent 本地 .env 提供；编排器不再下发明文密钥
-            raw = await _call_llm(messages)
+            # Pro 档 doc 任务优先走 CrewAI 多阶段流水线（7.9）；
+            # 未启用/失败时回退原版单次调用
+            crew_raw = await _maybe_crewai_document(envelope, agent_type)
+            raw = crew_raw if crew_raw else await _call_llm(messages)
             output = _parse_output(raw, agent_type, fallback_language=language)
             return _build_response_envelope(
                 envelope,
@@ -820,6 +931,18 @@ def create_agent_app(agent_type: str, agent_name: str) -> FastAPI:
             buffer: list[str] = []
             size = 0
             try:
+                # Pro 档 doc 任务的 CrewAI 流水线不逐 token 流式：
+                # 直接产出最终文档后一次性返回 result 事件
+                crew_raw = await _maybe_crewai_document(envelope, agent_type)
+                if crew_raw:
+                    output = _parse_output(crew_raw, agent_type, fallback_language=language)
+                    resp = _build_response_envelope(
+                        envelope,
+                        performative="INFORM",
+                        content={"result": output},
+                    )
+                    yield f"event: result\ndata: {json.dumps(resp, ensure_ascii=False)}\n\n"
+                    return
                 raw_parts: list[str] = []
                 async for delta in _call_llm_stream(messages):
                     raw_parts.append(delta)

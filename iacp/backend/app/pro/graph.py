@@ -1,10 +1,18 @@
 """Pro 执行面：LangGraph 编排 + PostgreSQL Checkpoint + 幂等重放。
 
-设计要点（对应实施方案 6.2 / 7.1 / 7.3）：
+设计要点（对应实施方案 6.2 / 6.3 / 7.1 / 7.3 / 7.8）：
 - 唯一编排者是 LangGraph；未安装 langgraph 时使用等价的确定性循环，
   节点语义、Checkpoint 与恢复路径完全一致（保证本地/CI 可运行）；
+- 图采用实施方案 6.2 的标准节点链：
+  load_task → prepare_context → build_or_load_plan → invoke_agent
+    → validate_output → persist_artifacts → commit_state_and_outbox
+    → next_ready_node；LangGraph 把每个阶段注册为真实图节点，
+  确定性循环按相同顺序调用同一组阶段函数，两个 backend 语义一致；
 - 业务事实仍在 Task/SubTask；Checkpoint 只保存图状态与恢复位置；
 - 每个节点执行前查幂等记录，执行后更新 state_version 并写 Outbox；
+- 修复回路（6.3）：code 节点验证失败时由审查节点（AutoGen 后端或内置）
+  生成结构化诊断，注入 ``_repair_hint`` 后以新的 invocation_seq 重试，
+  修复次数与诊断进入图状态；
 - 执行锁与 Flash 共用 ``task:exec:{task_id}``，两档不会同时控制同一任务。
 """
 from __future__ import annotations
@@ -12,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime, timezone
-from typing import TypedDict
+from typing import Awaitable, Callable, TypedDict
 
 from loguru import logger
 from sqlalchemy import select
@@ -34,6 +42,9 @@ from app.pro import idempotency, outbox
 PRO_ENGINE_VERSION = "pro-langgraph-v1"
 TERMINAL_SUBTASK = ("completed", "failed", "cancelled")
 
+# 每个节点周期的瞬态标志：不进入 Checkpoint 恢复（恢复后由 load_task 重建）
+_TRANSIENT_KEYS = ("skip_invoke", "requeued", "repaired")
+
 
 class ProState(TypedDict, total=False):
     """LangGraph 状态：只承载编排位置与版本，业务事实仍在 Task/SubTask。"""
@@ -49,6 +60,17 @@ class ProState(TypedDict, total=False):
     done: bool
     graph_backend: str
     error: str
+    # —— 编排内部字段（6.2 节点链各阶段之间的传递）——
+    pending_node_id: str
+    pending_db_id: str
+    invocation_seq: int
+    skip_invoke: bool
+    requeued: bool
+    repaired: bool
+    plan_reviewed: bool
+    plan_backend: str
+    diagnostics: list
+    owner_id: str
 
 
 def _utcnow_naive() -> datetime:
@@ -100,10 +122,30 @@ def _new_state(task: TaskModel, restored: dict | None) -> ProState:
         "cancel_requested": False,
         "done": False,
         "graph_backend": "builtin-loop",
+        "pending_node_id": "",
+        "pending_db_id": "",
+        "invocation_seq": 0,
+        "skip_invoke": False,
+        "requeued": False,
+        "repaired": False,
+        "plan_reviewed": False,
+        "plan_backend": "",
+        "diagnostics": [],
+        "owner_id": task.owner_id or "",
     }
     if restored:
-        state.update({k: v for k, v in restored.items() if k in state})
+        # 瞬态标志不从 Checkpoint 恢复：恢复时由 load_task 重新判定
+        state.update(
+            {
+                k: v
+                for k, v in restored.items()
+                if k in state and k not in _TRANSIENT_KEYS
+            }
+        )
         state["done"] = False
+        state["skip_invoke"] = False
+        state["requeued"] = False
+        state["repaired"] = False
     return state
 
 
@@ -219,20 +261,49 @@ def _schedule_local_node_side_effects(task: TaskModel, st: SubTask) -> None:
 _local_side_effect_tasks: set[asyncio.Task] = set()
 
 
-async def _step(state: ProState) -> ProState:
-    """执行一个图节点（LangGraph 节点 / 确定性循环共用）。"""
+def _pro_model_caller() -> Callable[[list[dict]], Awaitable[str]]:
+    """Pro 图内的统一模型调用入口（6.2/7.2：Pro 侧模型调用边界）。"""
+    from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
+    from app.db import async_session
+
+    async def call(messages: list[dict]) -> str:
+        async with async_session() as db:
+            config = await resolve_first_agent_config(db)
+        return await chat_completion_with_config(config, messages, temperature=0.2)
+
+    return call
+
+
+def _pro_extension_model_config():
+    """为 AutoGen/CrewAI 真实后端解析模型配置；未启用/未配置时返回 None。"""
+    from app.pro.extensions import autogen_available
+
+    if not settings.pro_autogen_enabled or not autogen_available():
+        return None
+
+    async def _resolve():
+        from app.core.llm_client import resolve_first_agent_config
+        from app.db import async_session
+
+        async with async_session() as db:
+            return await resolve_first_agent_config(db)
+
+    return _resolve()
+
+
+# ─── 6.2 标准节点链 ───────────────────────────────────────────────────
+
+
+async def _phase_load_task(state: ProState) -> ProState:
+    """① load_task：读取任务与子任务，处理取消/终态/依赖，选中下一节点。"""
     from app.core.execution_engine import (
-        _execute_subtask_isolated,
         _finalize_project,
         _notify_terminal,
         _settle_aborted_project,
     )
-    from app.core.execution_router import is_external_mode
     from app.db import async_session
 
     task_id = state["task_id"]
-
-    # ① 读取任务与子任务，决定下一步
     async with async_session() as db:
         task = (
             await db.execute(select(TaskModel).where(TaskModel.id == task_id))
@@ -310,26 +381,101 @@ async def _step(state: ProState) -> ProState:
 
         state["current_node"] = str(node.node_id)
         node_id = str(node.node_id)
-        node_db_id = node.id
-        owner_id = task.owner_id or ""
-        execution_id = task.execution_id
+        if state.get("pending_node_id") != node_id:
+            # 新节点周期：幂等键从 seq=0 重新计数；修复重试保持
+            # pending_node_id 不变，invocation_seq 由 validate_output 递增
+            state["pending_node_id"] = node_id
+            state["pending_db_id"] = str(node.id)
+            state["invocation_seq"] = 0
+        state["skip_invoke"] = False
+        state["requeued"] = False
+        state["repaired"] = False
+    return state
 
-    # ② 幂等：已完成的节点直接复用结果（崩溃发生在"副作用完成、状态未落库"时）
-    idem_key = idempotency.build_key(execution_id, node_id, 0)
+
+async def _phase_prepare_context(state: ProState) -> ProState:
+    """② prepare_context：构建幂等键，命中既有结果时直接复用（重放安全）。"""
+    if state.get("done"):
+        return state
+    from app.db import async_session
+
+    execution_id = state["execution_id"]
+    node_id = state.get("pending_node_id") or ""
+    seq = int(state.get("invocation_seq") or 0)
+    idem_key = idempotency.build_key(execution_id, node_id, seq)
     async with async_session() as db:
         rec = await idempotency.get_record(db, idem_key)
-        if rec is not None and rec.status == "completed":
-            task = await db.get(TaskModel, task_id)
-            st = await db.get(SubTask, node_db_id)
-            if task is not None:
-                await _apply_completed_result(db, task, st, rec.result_ref or {}, state)
+        task = await db.get(TaskModel, state["task_id"])
+        if rec is not None and rec.status == "completed" and task is not None:
+            st = await db.get(SubTask, state.get("pending_db_id") or "")
+            await _apply_completed_result(db, task, st, rec.result_ref or {}, state)
+            state["skip_invoke"] = True
             return state
-        await idempotency.begin(db, idem_key, owner_id=owner_id)
+        await idempotency.begin(db, idem_key, owner_id=task.owner_id if task else None)
+    return state
 
-    # ③ 交给 IACP 的节点执行契约（Agent 调用、结构校验、幂等落盘、验证）
+
+async def _phase_build_or_load_plan(state: ProState) -> ProState:
+    """③ build_or_load_plan：加载既有规划；开启审查时经规划/审查节点确认（7.8）。"""
+    if state.get("done") or state.get("skip_invoke"):
+        return state
+    if state.get("plan_reviewed") or not settings.pro_plan_review_enabled:
+        return state
+
+    from app.db import async_session
+    from app.pro.extensions import plan_with_review
+
+    state["plan_reviewed"] = True  # 无论成败，一个 execution 只审查一次
+    try:
+        model_config = await _pro_extension_model_config()
+        result = await asyncio.wait_for(
+            plan_with_review(
+                "任务规划确认",
+                f"任务 {state['task_id']} 的子任务拆解已在创建时生成，"
+                "请确认拆解方案是否存在缺口（可接受时输出 APPROVED）。",
+                _pro_model_caller(),
+                model_config=model_config,
+            ),
+            timeout=settings.pro_extension_timeout_seconds,
+        )
+    except Exception as exc:  # noqa: BLE001 - 规划审查失败不阻断执行
+        logger.warning(f"[Pro] 规划审查失败（已隔离）: {exc}")
+        state["plan_backend"] = f"degraded:{type(exc).__name__}"
+        state.setdefault("node_results", {})["__plan_review__"] = {
+            "status": "degraded",
+            "error": str(exc)[:300],
+        }
+        return state
+
+    state["plan_backend"] = str(result.get("backend") or "")
+    state.setdefault("node_results", {})["__plan_review__"] = {
+        "status": "ok",
+        "backend": result.get("backend"),
+        "rounds": result.get("rounds"),
+        "accepted": result.get("accepted"),
+        "degraded": result.get("degraded") or "",
+        "plan_summary": str(result.get("plan") or "")[:2000],
+    }
+    async with async_session() as db:
+        task = await db.get(TaskModel, state["task_id"])
+        if task is not None:
+            await state_checkpoint(db, task, state)
+    return state
+
+
+async def _phase_invoke_agent(state: ProState) -> ProState:
+    """④ invoke_agent：调用 Agent 并完成结构校验与产物落盘（IACP 节点契约）。"""
+    if state.get("done") or state.get("skip_invoke"):
+        return state
+    from app.core.execution_engine import _execute_subtask_isolated
+    from app.db import async_session
+
+    task_id = state["task_id"]
+    node_id = state.get("pending_node_id") or ""
+    node_db_id = state.get("pending_db_id") or ""
     await touch_task_heartbeat(task_id)
     try:
-        await _execute_subtask_isolated(task_id, node_db_id, owner_id)
+        await _execute_subtask_isolated(task_id, node_db_id, state.get("owner_id") or "")
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - 基础设施异常按重投上限处理
@@ -357,46 +503,177 @@ async def _step(state: ProState) -> ProState:
         logger.warning(
             f"[Pro] 节点 {node_id} 执行异常，第 {attempts + 1} 次重投: {exc}"
         )
+        state["requeued"] = True
         return state
+    return state
 
-    # ④ 结果落库 + state_version + Outbox + 幂等（同一事务）
+
+async def _phase_validate_output(state: ProState) -> ProState:
+    """⑤ validate_output：校验节点结果；code 节点失败时进入 6.3 修复回路。
+
+    修复回路：审查节点（AutoGen 或内置）生成结构化诊断 → 注入
+    ``_repair_hint`` → 以新的 invocation_seq 重新调度同一节点。
+    """
+    if state.get("done") or state.get("skip_invoke") or state.get("requeued"):
+        return state
+    from app.db import async_session
+
+    node_id = state.get("pending_node_id") or ""
+    node_db_id = state.get("pending_db_id") or ""
     async with async_session() as db:
-        task = await db.get(TaskModel, task_id)
+        task = await db.get(TaskModel, state["task_id"])
         st = await db.get(SubTask, node_db_id)
         if task is None or st is None:
-            state["done"] = True
             return state
-        cancelling = task.status == "cancelled" or bool(await check_cancellation(task_id))
+        if st.status != "failed":
+            return state
+        if _node_agent_type(st) != "code_agent":
+            return state
+        if int(state.get("repair_count") or 0) >= settings.pro_repair_max_rounds:
+            logger.warning(
+                f"[Pro] 节点 {node_id} 已达修复上限（{settings.pro_repair_max_rounds}），保持失败"
+            )
+            return state
+
+        # —— 6.3 审查节点：结构化诊断 ——
+        from app.pro.extensions import review_failure
+
+        try:
+            model_config = await _pro_extension_model_config()
+            diagnosis = await asyncio.wait_for(
+                review_failure(
+                    "code_agent",
+                    st.description or "",
+                    st.error_message or "编译/静态检查失败",
+                    (st.output_data or {}).get("files") or {},
+                    _pro_model_caller(),
+                    model_config=model_config,
+                ),
+                timeout=settings.pro_extension_timeout_seconds,
+            )
+        except Exception as exc:  # noqa: BLE001 - 诊断失败时用原始错误重试
+            logger.warning(f"[Pro] 修复诊断失败，使用原始错误重试: {exc}")
+            diagnosis = {
+                "diagnosis": (st.error_message or "编译/静态检查失败")[:2000],
+                "repair_suggestions": [],
+                "backend": "degraded",
+            }
+
+        hint_parts = [str(diagnosis.get("diagnosis") or "").strip()]
+        hint_parts += [str(s) for s in diagnosis.get("repair_suggestions") or []]
+        repair_hint = "\n".join(p for p in hint_parts if p)[:2000] or (
+            st.error_message or "编译/静态检查失败"
+        )
+        input_data = dict(st.input_data or {})
+        input_data["_repair_hint"] = repair_hint
+        st.input_data = input_data
+        st.status = "pending"
+        st.started_at = None
+        st.error_message = None
+        state["repair_count"] = int(state.get("repair_count") or 0) + 1
+        state["invocation_seq"] = int(state.get("invocation_seq") or 0) + 1
+        state.setdefault("diagnostics", []).append(
+            {
+                "node_id": node_id,
+                "backend": diagnosis.get("backend"),
+                "diagnosis": repair_hint[:500],
+                "at_round": state["repair_count"],
+            }
+        )
+        state["repaired"] = True
+        logger.info(
+            f"[Pro] 节点 {node_id} 验证失败，第 {state['repair_count']} 轮修复"
+            f"（诊断后端={diagnosis.get('backend')}）"
+        )
+        await state_checkpoint(db, task, state)
+    return state
+
+
+async def _phase_persist_artifacts(state: ProState) -> ProState:
+    """⑥ persist_artifacts：把节点结果写入幂等记录（结构校验已由节点契约完成）。"""
+    if (
+        state.get("done")
+        or state.get("skip_invoke")
+        or state.get("requeued")
+        or state.get("repaired")
+    ):
+        return state
+    from app.db import async_session
+
+    idem_key = idempotency.build_key(
+        state["execution_id"],
+        state.get("pending_node_id") or "",
+        int(state.get("invocation_seq") or 0),
+    )
+    async with async_session() as db:
+        st = await db.get(SubTask, state.get("pending_db_id") or "")
+        if st is None:
+            return state
         if st.status == "completed":
-            await idempotency.complete(
-                db, idem_key, {"output": st.output_data or {}}, commit=False
-            )
-            state["node_results"][node_id] = "completed"
-            if not cancelling:
-                await _write_task_event(
-                    db, task, st.status, event_type="subtask.status_changed", subtask=st
-                )
-                if is_external_mode():
-                    # 外部模式由 Knowledge/Neo4j Worker 消费事件
-                    _enqueue_node_knowledge_events(db, task, st)
-                else:
-                    # embedded 模式没有对应 Worker，直接就地补齐，避免事件堆在无人消费的 Stream
-                    _schedule_local_node_side_effects(task, st)
+            await idempotency.complete(db, idem_key, {"output": st.output_data or {}})
+            state.setdefault("node_results", {})[state.get("pending_node_id") or ""] = "completed"
         else:
-            await idempotency.fail(
-                db, idem_key, st.error_message or "node failed", commit=False
+            await idempotency.fail(db, idem_key, st.error_message or "node failed")
+            state.setdefault("node_results", {})[state.get("pending_node_id") or ""] = st.status or "failed"
+    return state
+
+
+async def _phase_commit_state_and_outbox(state: ProState) -> ProState:
+    """⑦ commit_state_and_outbox：state_version、Outbox 与 Checkpoint 原子提交。"""
+    if (
+        state.get("done")
+        or state.get("skip_invoke")
+        or state.get("requeued")
+        or state.get("repaired")
+    ):
+        return state
+    from app.core.execution_router import is_external_mode
+    from app.db import async_session
+
+    async with async_session() as db:
+        task = await db.get(TaskModel, state["task_id"])
+        st = await db.get(SubTask, state.get("pending_db_id") or "")
+        if task is None or st is None:
+            return state
+        cancelling = task.status == "cancelled" or bool(await check_cancellation(state["task_id"]))
+        if not cancelling:
+            await _write_task_event(
+                db, task, st.status or "failed",
+                event_type="subtask.status_changed", subtask=st,
             )
-            state["node_results"][node_id] = st.status or "failed"
-            if not cancelling:
-                await _write_task_event(
-                    db, task, st.status or "failed",
-                    event_type="subtask.status_changed", subtask=st,
-                )
-        # save 内部 commit：幂等记录、任务状态、Outbox、Checkpoint 一次提交
+            if is_external_mode():
+                # 外部模式由 Knowledge/Neo4j Worker 消费事件
+                _enqueue_node_knowledge_events(db, task, st)
+            else:
+                # embedded 模式没有对应 Worker，直接就地补齐，避免事件堆在无人消费的 Stream
+                _schedule_local_node_side_effects(task, st)
+        # save 内部 commit：任务状态、Outbox、Checkpoint 一次提交
         await state_checkpoint(db, task, state)
         if cancelling:
-            logger.warning(f"[Pro] 节点 {node_id} 完成时任务已被取消，保留取消终态")
+            logger.warning(
+                f"[Pro] 节点 {state.get('pending_node_id')} 完成时任务已被取消，保留取消终态"
+            )
     return state
+
+
+async def _phase_next_ready_node(state: ProState) -> ProState:
+    """⑧ next_ready_node：清理瞬态标志，交回 load_task 决定下一个可执行节点。"""
+    state["skip_invoke"] = False
+    state["requeued"] = False
+    state["repaired"] = False
+    return state
+
+
+PHASE_NODES = (
+    ("load_task", _phase_load_task),
+    ("prepare_context", _phase_prepare_context),
+    ("build_or_load_plan", _phase_build_or_load_plan),
+    ("invoke_agent", _phase_invoke_agent),
+    ("validate_output", _phase_validate_output),
+    ("persist_artifacts", _phase_persist_artifacts),
+    ("commit_state_and_outbox", _phase_commit_state_and_outbox),
+    ("next_ready_node", _phase_next_ready_node),
+)
 
 
 async def _apply_completed_result(db, task, st, result: dict, state: dict) -> None:
@@ -424,13 +701,20 @@ async def state_checkpoint(db, task: TaskModel, state: ProState) -> None:
 
 
 def _build_langgraph():
+    """按实施方案 6.2 标准节点链构建 LangGraph 主执行图。"""
     from langgraph.graph import END, StateGraph
 
     graph = StateGraph(ProState)
-    graph.add_node("step", _step)
-    graph.set_entry_point("step")
+    for name, fn in PHASE_NODES:
+        graph.add_node(name, fn)
+    graph.set_entry_point("load_task")
+    names = [name for name, _ in PHASE_NODES]
+    for prev, nxt in zip(names, names[1:]):
+        graph.add_edge(prev, nxt)
     graph.add_conditional_edges(
-        "step", lambda s: "step" if not s.get("done") else END, {"step": "step", END: END}
+        "next_ready_node",
+        lambda s: "load_task" if not s.get("done") else END,
+        {"load_task": "load_task", END: END},
     )
     return graph.compile()
 
@@ -471,18 +755,23 @@ async def run_pro_execution(task_id: str, preclaimed: bool = False) -> dict:
             try:
                 compiled = _build_langgraph()
                 state["graph_backend"] = "langgraph"
-                state = await compiled.ainvoke(state, {"recursion_limit": 500})
+                state = await compiled.ainvoke(state, {"recursion_limit": 5000})
             except Exception as exc:  # noqa: BLE001 - 依赖/版本异常时回退
                 logger.warning(f"[Pro] LangGraph 执行失败，回退确定性循环: {exc}")
                 state["graph_backend"] = "builtin-loop"
                 state["done"] = False
         if not state.get("done") and state.get("graph_backend") == "builtin-loop":
+            # 确定性循环与 LangGraph 图共享同一组阶段函数，语义一致
             while not state.get("done"):
-                state = await _step(state)
+                for _, phase in PHASE_NODES:
+                    if state.get("done"):
+                        break
+                    state = await phase(state)
 
         logger.info(
             f"[Pro] 任务 {task_id} 执行结束：status={state.get('current_node')} "
-            f"backend={state.get('graph_backend')}"
+            f"backend={state.get('graph_backend')} "
+            f"repairs={state.get('repair_count')} plan_backend={state.get('plan_backend') or 'n/a'}"
         )
         return {"status": state.get("current_node"), "backend": state.get("graph_backend")}
     except asyncio.CancelledError:

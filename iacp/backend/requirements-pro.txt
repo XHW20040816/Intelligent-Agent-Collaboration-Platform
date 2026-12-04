@@ -14,3 +14,8 @@ aiokafka==0.11.0
 neo4j==5.26.0
 langgraph==0.2.60
 langchain-core==0.3.28
+# AutoGen AgentChat（7.8：Pro LangGraph 规划/审查节点的真实动态讨论）
+autogen-agentchat==0.4.7
+autogen-ext==0.4.7
+# CrewAI（7.9：Pro Doc Agent 内部的真实多阶段文档流水线）
+crewai==0.86.0
