@@ -22,12 +22,16 @@ API 认证中间件 — Bearer JWT 鉴权。
     - JWT 必须 type=access，refresh token 不能冒充 access token
     - 每次请求按 sub 查库校验用户状态与角色，禁用/降级立即生效，
       不依赖 token 内的角色快照
+    - 浏览器主通道为 HttpOnly Cookie（同源自动携带），Bearer 头
+      保留给脚本/Agent/测试；两者同时提供时 Bearer 优先
 """
 import jwt
 from fastapi import Request
 from loguru import logger
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
+
+from app.core.auth_cookies import ACCESS_COOKIE
 
 PUBLIC_PATHS = {
     "/health", "/api/v1/health", "/docs", "/openapi.json", "/favicon.ico",
@@ -73,11 +77,15 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
         auth_header = request.headers.get("Authorization", "")
 
-        # 2. 有 Bearer Token — 仅接受 JWT
+        # 2. 取 token：Bearer 优先，其次 HttpOnly Cookie（浏览器主通道）
+        token = ""
         if auth_header.startswith("Bearer "):
             token = auth_header[7:].strip()
+        if not token:
+            token = (request.cookies.get(ACCESS_COOKIE) or "").strip()
 
-            # 2a. JWT 解析（多密钥环，支持轮换过渡）
+        # 2a. JWT 解析（多密钥环，支持轮换过渡）
+        if token:
             from app.core import jwt_keys
             try:
                 payload = jwt_keys.decode(token)

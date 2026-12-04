@@ -1,9 +1,10 @@
 import hashlib
 
-from fastapi import APIRouter, Body, Depends, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
+from app.core.auth_cookies import REFRESH_COOKIE, clear_auth_cookies, set_auth_cookies
 from app.core.captcha import create_captcha
 from app.schemas.auth import (
     LoginRequest,
@@ -57,14 +58,20 @@ async def get_captcha():
     return await create_captcha()
 
 
+def _set_cookies(response: Response, result: dict) -> None:
+    """token 同时以响应体（Bearer 兼容）与 HttpOnly Cookie（浏览器主通道）下发。"""
+    set_auth_cookies(response, result.get("access_token", ""), result.get("refresh_token"))
+
+
 @router.post("/register", status_code=201)
 async def register(
     data: RegisterRequest,
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     """公开注册；系统首个用户成为管理员（可要求引导令牌）。"""
-    return await auth_service.register(
+    result = await auth_service.register(
         db,
         data.username,
         data.password,
@@ -73,12 +80,22 @@ async def register(
         bootstrap_token=request.headers.get("X-Bootstrap-Token"),
         client_id=_client_ip(request),
     )
+    _set_cookies(response, result)
+    return result
 
 
 @router.post("/login")
-async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    """登录，返回 access_token + refresh_token；高风险时要求验证码或 MFA。"""
-    return await auth_service.login(
+async def login(
+    data: LoginRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """登录，返回 access_token + refresh_token；高风险时要求验证码或 MFA。
+
+    成功后同时以 HttpOnly Cookie 下发 token，浏览器后续请求免带 Authorization。
+    """
+    result = await auth_service.login(
         db,
         data.username,
         data.password,
@@ -89,6 +106,8 @@ async def login(data: LoginRequest, request: Request, db: AsyncSession = Depends
         mfa_code=data.mfa_code,
         recovery_code=data.recovery_code,
     )
+    _set_cookies(response, result)
+    return result
 
 
 @router.post("/recovery-codes")
@@ -122,13 +141,14 @@ async def recovery_codes_status(
 async def totp_recovery_login(
     data: RecoveryLoginRequest,
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     """验证器丢失时的备用登录：用户名 + 密码 + 一次性恢复码。
 
     共享普通登录的全部风控（IP 封禁/限流/分级挑战），恢复码消费后作废。
     """
-    return await auth_service.recover_login(
+    result = await auth_service.recover_login(
         db,
         data.username,
         data.password,
@@ -136,6 +156,8 @@ async def totp_recovery_login(
         client_id=_client_ip(request),
         device_id=_device_id(request),
     )
+    _set_cookies(response, result)
+    return result
 
 
 @router.get("/mfa/status")
@@ -189,13 +211,36 @@ async def change_password(
 
 
 @router.post("/refresh")
-async def refresh_token(data: RefreshRequest, db: AsyncSession = Depends(get_db)):
-    """刷新 access_token（使用 refresh_token）。"""
-    return await auth_service.refresh(db, data.refresh_token)
+async def refresh_token(
+    request: Request,
+    response: Response,
+    data: RefreshRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """刷新 access_token：优先请求体，缺省时回退 HttpOnly Cookie。
+
+    轮换出的新 token 对写回 Cookie，浏览器端无需自行保管 refresh token。
+    """
+    body_token = (data.refresh_token if data else "").strip()
+    token = body_token or (request.cookies.get(REFRESH_COOKIE) or "").strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="缺少 refresh_token")
+    result = await auth_service.refresh(db, token)
+    _set_cookies(response, result)
+    return result
 
 
 @router.post("/logout")
-async def logout(data: RefreshRequest, db: AsyncSession = Depends(get_db)):
-    """注销，撤销 refresh_token。"""
-    await auth_service.logout(db, data.refresh_token)
+async def logout(
+    request: Request,
+    response: Response,
+    data: RefreshRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """注销，撤销 refresh_token 并清除认证 Cookie。"""
+    body_token = (data.refresh_token if data else "").strip()
+    token = body_token or (request.cookies.get(REFRESH_COOKIE) or "").strip()
+    if token:
+        await auth_service.logout(db, token)
+    clear_auth_cookies(response)
     return {"detail": "已注销"}

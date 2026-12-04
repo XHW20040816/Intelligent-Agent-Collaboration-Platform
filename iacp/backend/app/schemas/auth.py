@@ -58,7 +58,8 @@ class RecoveryLoginRequest(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str = Field(..., min_length=1)
+    # 允许为空：浏览器前端改用 HttpOnly Cookie 携带 refresh token
+    refresh_token: str = ""
 
 
 class TokenResponse(BaseModel):

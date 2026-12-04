@@ -226,6 +226,15 @@ class Settings(BaseSettings):
     # 文件密钥环的自动轮换周期（天）；0 表示关闭
     jwt_key_rotate_days: int = 30
 
+    # ── Cookie 认证 ──────────────────────────────────────────────────
+    # 前端主通道：JWT 经 HttpOnly Cookie 携带，浏览器脚本无法读取，
+    # 避免 XSS 直接窃取持久化 token（localStorage 方案已废弃）。
+    # Bearer 头仍保留给脚本/Agent/测试使用。本地 HTTP 开发 secure=False；
+    # HTTPS/生产部署必须显式设 COOKIE_SECURE=true。
+    cookie_secure: bool = False
+    cookie_domain: str = ""
+    cookie_samesite: str = "lax"
+
     # ── 登录风控 ──────────────────────────────────────────────────────
     # 单用户名 5 次失败锁定 300s；同一 IP 20 次、同一设备 10 次失败限流；
     # 用户名失败达 3 次后，登录必须携带算术验证码。
