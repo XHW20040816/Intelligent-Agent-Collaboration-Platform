@@ -1,6 +1,7 @@
 """双执行面回归：档位固定、Outbox、幂等、Checkpoint、通知契约与扩展隔离。"""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -18,7 +19,7 @@ from app.core.execution_router import (
 )
 from app.models.base import Base
 from app.models.intent import Intent
-from app.models.pro import IdempotencyRecord, OutboxEvent
+from app.models.pro import IdempotencyRecord, OutboxEvent, ProCheckpoint
 from app.models.task import SubTask, Task
 from app.services import task_service
 
@@ -752,3 +753,109 @@ async def test_crewai_document_matches_doc_contract(monkeypatch):
     assert result["pipeline"] == "builtin-flow"
     assert result["stages"] == ["outline", "draft", "review", "revise"]
     assert result["files"]["docs/document.md"].startswith("# 最终文档")
+
+
+# ─── 7. 保留期清理与 Stream ACK 语义 ─────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_pro_retention_purges_only_expired_rows(tmp_path):
+    from datetime import timedelta
+
+    from app.services.pro_retention import purge_pro_data
+
+    engine, Session = await _session(tmp_path, "retention.db")
+    now = _now()
+    async with Session() as db:
+        db.add(
+            IdempotencyRecord(
+                idempotency_key="old", status="completed", expires_at=now - timedelta(days=1)
+            )
+        )
+        db.add(
+            IdempotencyRecord(
+                idempotency_key="fresh", status="completed", expires_at=now + timedelta(days=1)
+            )
+        )
+        for event_id, status in (("old-pub", "published"), ("old-pending", "pending")):
+            db.add(
+                OutboxEvent(
+                    event_id=event_id,
+                    event_type="task.status_changed",
+                    aggregate_id="t-1",
+                    partition_key="t-1",
+                    payload={},
+                    status=status,
+                    created_at=now - timedelta(days=10),
+                )
+            )
+        for exec_id, updated in (("exec-old", now - timedelta(days=40)), ("exec-new", now)):
+            db.add(
+                ProCheckpoint(
+                    execution_id=exec_id,
+                    task_id="t-1",
+                    state_version=1,
+                    graph_state={},
+                    updated_at=updated,
+                )
+            )
+        await db.commit()
+
+    stats = await purge_pro_data(session_factory=Session)
+    assert stats["idempotency_deleted"] == 1
+    assert stats["outbox_deleted"] == 1
+    assert stats["checkpoints_deleted"] == 1
+
+    async with Session() as db:
+        keys = {r.idempotency_key for r in (await db.execute(select(IdempotencyRecord))).scalars()}
+        assert keys == {"fresh"}
+        events = {r.event_id for r in (await db.execute(select(OutboxEvent))).scalars()}
+        assert events == {"old-pending"}  # pending 不清理
+        checkpoints = {
+            r.execution_id for r in (await db.execute(select(ProCheckpoint))).scalars()
+        }
+        assert checkpoints == {"exec-new"}
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stream_consumer_does_not_ack_on_cancellation():
+    """进程关闭中断处理时不能 ACK，否则命令会永久丢失。"""
+    from app.pro.bus import _process_stream_message
+
+    class FakeRedis:
+        def __init__(self):
+            self.acked: list[str] = []
+            self.dlq: list[dict] = []
+
+        async def xack(self, stream, group, msg_id):
+            self.acked.append(msg_id)
+
+        async def xadd(self, stream, fields, **kwargs):
+            self.dlq.append(fields)
+
+    async def cancel_handler(envelope):
+        raise asyncio.CancelledError
+
+    async def ok_handler(envelope):
+        return None
+
+    async def boom_handler(envelope):
+        raise RuntimeError("db down")
+
+    r = FakeRedis()
+    with pytest.raises(asyncio.CancelledError):
+        await _process_stream_message(
+            r, "s", "g", "m-1", {"payload": "{}"}, cancel_handler, "topic"
+        )
+    assert r.acked == []
+
+    await _process_stream_message(
+        r, "s", "g", "m-2", {"payload": "{}"}, ok_handler, "topic"
+    )
+    assert r.acked == ["m-2"]
+
+    await _process_stream_message(
+        r, "s", "g", "m-3", {"payload": "{}"}, boom_handler, "topic"
+    )
+    assert r.acked == ["m-2", "m-3"]
+    assert len(r.dlq) == 1

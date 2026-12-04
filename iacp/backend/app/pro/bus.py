@@ -124,6 +124,42 @@ async def publish(topic: str, key: str, envelope: dict) -> None:
         raise EventBusUnavailable(f"{mode} publish failed: {exc}") from exc
 
 
+async def _process_stream_message(r, stream: str, group: str, msg_id, fields, handler, topic: str) -> None:
+    """处理单条 Stream 消息。
+
+    只有「处理完成」或「明确失败并进 DLQ」才 ACK。协程被取消（进程关闭）时
+    不 ACK，消息留在 PEL，重启后由 XAUTOCLAIM 交给其他消费者，避免执行命令
+    在发布成功后被静默丢弃。
+    """
+    raw = fields.get("payload", "{}")
+    try:
+        envelope = json.loads(raw) if isinstance(raw, str) else json.loads(raw.decode())
+        await handler(envelope)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.error(f"[Bus] 事件处理失败（{topic}/{msg_id}）: {exc}")
+        try:
+            await r.xadd(
+                f"iacp:bus:{topic}.dlq",
+                {"payload": raw, "error": str(exc)[:500]},
+                maxlen=2000,
+                approximate=True,
+            )
+        except Exception:
+            pass
+        # 毒消息/业务失败：进 DLQ 后 ACK，避免无限重投堵塞分区
+        try:
+            await r.xack(stream, group, msg_id)
+        except Exception:
+            pass
+    else:
+        try:
+            await r.xack(stream, group, msg_id)
+        except Exception:
+            pass
+
+
 async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: asyncio.Event):
     r = await get_redis()
     stream = f"iacp:bus:{topic}"
@@ -133,7 +169,34 @@ async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: a
         # BUSYGROUP：消费组已存在
         pass
 
+    claim_cursor = "0-0"
+    claim_failures = 0
     while not stop.is_set():
+        # 先接管崩溃消费者遗留的 pending 消息（空闲超过阈值才接管）
+        if claim_failures < 3:
+            try:
+                claimed = await r.xautoclaim(
+                    stream,
+                    group,
+                    consumer,
+                    min_idle_time=settings.pro_stream_claim_idle_ms,
+                    start_id=claim_cursor,
+                    count=10,
+                )
+                claim_failures = 0
+                next_cursor = claimed[0] if len(claimed) > 0 else "0-0"
+                claim_cursor = next_cursor if next_cursor not in (None, "0-0") else "0-0"
+                for msg_id, fields in (claimed[1] if len(claimed) > 1 else []) or []:
+                    if fields is None:
+                        continue
+                    await _process_stream_message(r, stream, group, msg_id, fields, handler, topic)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - Redis <6.2 不支持 XAUTOCLAIM
+                claim_failures += 1
+                if claim_failures == 1:
+                    logger.warning(f"[Bus] Redis Stream 接管失败（{topic}）: {exc}")
+
         try:
             entries = await r.xreadgroup(
                 groupname=group,
@@ -151,28 +214,7 @@ async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: a
 
         for _stream, messages in entries or []:
             for msg_id, fields in messages:
-                raw = fields.get("payload", "{}")
-                try:
-                    envelope = json.loads(raw) if isinstance(raw, str) else json.loads(raw.decode())
-                    await handler(envelope)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    logger.error(f"[Bus] 事件处理失败（{topic}/{msg_id}）: {exc}")
-                    try:
-                        await r.xadd(
-                            f"iacp:bus:{topic}.dlq",
-                            {"payload": raw, "error": str(exc)[:500]},
-                            maxlen=2000,
-                            approximate=True,
-                        )
-                    except Exception:
-                        pass
-                finally:
-                    try:
-                        await r.xack(stream, group, msg_id)
-                    except Exception:
-                        pass
+                await _process_stream_message(r, stream, group, msg_id, fields, handler, topic)
 
 
 async def _kafka_consume(topic: str, group: str, consumer_id: str, handler, stop: asyncio.Event):

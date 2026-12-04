@@ -376,8 +376,11 @@ async def _step(state: ProState) -> ProState:
                 await _write_task_event(
                     db, task, st.status, event_type="subtask.status_changed", subtask=st
                 )
-                _enqueue_node_knowledge_events(db, task, st)
-                if not is_external_mode():
+                if is_external_mode():
+                    # 外部模式由 Knowledge/Neo4j Worker 消费事件
+                    _enqueue_node_knowledge_events(db, task, st)
+                else:
+                    # embedded 模式没有对应 Worker，直接就地补齐，避免事件堆在无人消费的 Stream
                     _schedule_local_node_side_effects(task, st)
         else:
             await idempotency.fail(
