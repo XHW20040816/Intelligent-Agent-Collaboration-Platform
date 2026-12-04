@@ -97,7 +97,10 @@ jobs:
           python-version: '3.11'
       - name: 校验 docker compose
         run: |
-          docker compose -f iacp/docker-compose.yml config -q
+          # 开发 compose 已移除弱默认密码，POSTGRES_PASSWORD / NEO4J_PASSWORD
+          # 是必填项；这里只做语法与插值校验，给一次性假值即可，不落真实凭据。
+          POSTGRES_PASSWORD=ci-placeholder NEO4J_PASSWORD=ci-placeholder \
+            docker compose -f iacp/docker-compose.yml config -q
           ENV_FILE=.env.production.example docker compose \
             -f iacp/deploy/aliyun/docker-compose.prod.yml \
             --env-file iacp/deploy/aliyun/.env.production.example config -q
