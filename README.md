@@ -425,12 +425,13 @@ cd iacp/frontend && npm run e2e
 
 ### 持续集成（GitHub Actions）
 
-`.github/workflows/ci.yml` 定义三个作业，推送或 PR 到 `main` 时触发：
+`.github/workflows/ci.yml` 定义四个作业，推送或 PR 到 `main` 时触发：
 
 | 作业 | 内容 |
 | --- | --- |
 | `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests`（pytest-cov 覆盖率门禁 ≥ 55%） |
 | `frontend` | Node 22，`npm ci` → `npm run lint` → `npm run test:coverage`（vitest 覆盖率阈值 18/18/27/18）→ `npm run build` |
+| `deploy-config` | `docker compose config -q` + `python iacp/scripts/validate_manifests.py` 静态校验 Compose/K8s 清单 |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
 
 本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）。

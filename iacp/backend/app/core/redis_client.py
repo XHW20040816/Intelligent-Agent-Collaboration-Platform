@@ -340,6 +340,26 @@ async def publish_event(channel: str, event: dict) -> int:
         return -1
 
 
+_STATE_VERSION_TTL_SECONDS = 7 * 24 * 3600
+
+
+async def _next_state_version(task_id: str) -> int:
+    """为 Flash 事件生成单调递增的 state_version。
+
+    Flash 没有 Pro 的 Checkpoint/Outbox 版本事务，之前固定发 0，前端按版本
+    丢旧消息的逻辑对 Flash 实际失效（乱序消息会覆盖新状态）。这里用 Redis
+    INCR 生成任务级单调计数；Redis 不可用时回退 0，保持旧行为不阻断执行。
+    """
+    try:
+        r = await get_redis()
+        key = f"iacp:statever:{task_id}"
+        value = await r.incr(key)
+        await r.expire(key, _STATE_VERSION_TTL_SECONDS)
+        return int(value)
+    except Exception:
+        return 0
+
+
 async def publish_task_status(
     task_id: str,
     status: str,
@@ -349,18 +369,24 @@ async def publish_task_status(
 
     统一消息契约：Flash 原版事件也携带 event_id / runtime_profile /
     state_version / occurred_at，前端按 event_id 去重、按 state_version 丢弃
-    旧状态（Flash 侧 state_version 缺省为 0，Pro 由 Worker 写入）。
+    旧状态。Pro 事件由 Notification Worker 显式传 state_version；Flash 事件
+    缺省时用 Redis 计数生成单调版本。
     """
+    extra = extra or {}
+    state_version = (
+        int(extra["state_version"])
+        if "state_version" in extra
+        else await _next_state_version(task_id)
+    )
     event = {
         "event_id": uuid.uuid4().hex,
         "task_id": task_id,
         "status": status,
         "runtime_profile": "flash",
-        "state_version": 0,
+        "state_version": state_version,
         "occurred_at": datetime.now(timezone.utc).isoformat(),
     }
-    if extra:
-        event.update(extra)
+    event.update(extra)
     return await publish_event(CHANNEL_TASK_STATUS, event)
 
 
@@ -371,17 +397,22 @@ async def publish_subtask_status(
     extra: dict | None = None,
 ) -> int:
     """发布子任务状态变更事件（字段契约与任务状态一致）。"""
+    extra = extra or {}
+    state_version = (
+        int(extra["state_version"])
+        if "state_version" in extra
+        else await _next_state_version(task_id)
+    )
     event = {
         "event_id": uuid.uuid4().hex,
         "task_id": task_id,
         "subtask_id": subtask_id,
         "status": status,
         "runtime_profile": "flash",
-        "state_version": 0,
+        "state_version": state_version,
         "occurred_at": datetime.now(timezone.utc).isoformat(),
     }
-    if extra:
-        event.update(extra)
+    event.update(extra)
     return await publish_event(CHANNEL_SUBTASK_STATUS, event)
 
 

@@ -14,7 +14,7 @@
 | 后端静态检查 | Ruff（版本锁定 0.8.4） | `app scripts tests` | `ruff check app scripts tests` |
 | 变异测试 | mutmut（build_changes 专项） | 1 个专项测试集 | `test_build_changes_mutation.py` |
 
-覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **64.14%**（7399/11536）。
+覆盖率门禁：CI 强制 `--cov-fail-under=55`，当前全仓行覆盖率 **63.66%**（7469/11733）。
 
 依赖锁定：`iacp/backend/requirements.lock` 以 pip 约束文件（`-c`）方式将直接依赖锁定为验证过的精确版本，CI 两个后端相关 job 安装依赖时统一施加，防止解析漂移（Ruff 未锁版本导致 CI 失败事件的制度化防线）。
 
@@ -124,12 +124,13 @@ E2E 数据准备：CI 用全新库走 Alembic 迁移 + `scripts/seed_e2e_users.p
 
 ## 5. CI 流水线（GitHub Actions）
 
-`.github/workflows/ci.yml`，push/PR 触发，三个必需检查 job（分支保护已启用 Required CI）：
+`.github/workflows/ci.yml`，push/PR 触发，四个检查 job（分支保护当前要求 backend/frontend/e2e 三项）：
 
 | Job | 环境 | 步骤 |
 | --- | --- | --- |
 | 后端 pytest | Python 3.11 + PostgreSQL 16 + Redis 7 service 容器 | 装依赖（`-c requirements.lock` 锁定版本）→ Ruff（0.8.4）→ Alembic 迁移 → 导入技能库 → pytest + 覆盖率门禁（≥55%） |
 | 前端 lint / 组件测试 / 构建 | Node 22 | `npm ci` → ESLint → `npm run test:coverage`（v8 覆盖率阈值生效）→ `npm run build` |
+| 部署清单静态校验 | Ubuntu + Docker Compose + PyYAML | `docker compose config -q` → `python iacp/scripts/validate_manifests.py` |
 | Playwright 端到端 | Node 22 + Python 3.11 + PG/Redis 容器 | 装依赖（`-c requirements.lock`）→ 安装 Chromium（`--with-deps`）→ 迁移 → 启动后端（健康检查等待）→ `seed_e2e_users.py` → `npm run e2e`（CI 下 1 次重试） → 失败上传 playwright-report |
 
 ## 6. 本地运行方式

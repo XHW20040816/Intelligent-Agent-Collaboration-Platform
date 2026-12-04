@@ -5,7 +5,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -70,9 +70,17 @@ def _envelope(row: OutboxEvent) -> dict:
 
 
 async def relay_once(db: AsyncSession, limit: int | None = None) -> int:
-    """发布一批待发送事件；返回成功条数。失败保留 pending 并累加重试。"""
+    """发布一批待发送事件；返回成功条数。
+
+    分三段，避免在持锁事务里做网络调用：
+    1. 短事务认领批次（行锁 + 把 available_at 推后一个租约）；
+    2. 事务外发布到 Kafka/Redis；
+    3. 独立短事务回写 published / failed / pending+backoff。
+    发布成功但回写失败时最多重复投递一次，消费端按 event_id 去重。
+    """
     limit = limit or settings.outbox_relay_batch
     now = _utcnow_naive()
+    lease_until = now + timedelta(seconds=max(1, settings.outbox_lease_seconds))
     stmt = (
         select(OutboxEvent)
         .where(OutboxEvent.status == "pending")
@@ -84,31 +92,82 @@ async def relay_once(db: AsyncSession, limit: int | None = None) -> int:
         stmt = stmt.with_for_update(skip_locked=True)
 
     rows = (await db.execute(stmt)).scalars().all()
+    if not rows:
+        return 0
+
+    # commit 后 ORM 属性会过期（异步下访问会抛 MissingGreenlet），先取出所需字段
+    batch = [
+        {
+            "event_id": row.event_id,
+            "event_type": row.event_type,
+            "partition_key": row.partition_key,
+            "envelope": _envelope(row),
+            "retry_count": int(row.retry_count or 0),
+        }
+        for row in rows
+    ]
+    await db.execute(
+        update(OutboxEvent)
+        .where(OutboxEvent.event_id.in_([b["event_id"] for b in batch]))
+        .values(available_at=lease_until)
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
     published = 0
-    for row in rows:
-        topic = TOPIC_BY_EVENT.get(row.event_type)
+    for item in batch:
+        topic = TOPIC_BY_EVENT.get(item["event_type"])
         if topic is None:
-            row.status = "failed"
-            row.last_error = f"unknown event_type: {row.event_type}"
+            item["result"] = "unknown"
             continue
         try:
-            await publish(topic, row.partition_key, _envelope(row))
+            await publish(topic, item["partition_key"], item["envelope"])
         except EventBusUnavailable as exc:
-            row.retry_count = int(row.retry_count or 0) + 1
-            row.last_error = str(exc)[:500]
-            if row.retry_count >= settings.outbox_max_retries:
-                row.status = "failed"
-            else:
-                backoff = min(60, 2 ** row.retry_count)
-                row.available_at = now + timedelta(seconds=backoff)
-            logger.warning(
-                f"[Outbox] 事件 {row.event_type}/{row.event_id[:12]} 发布失败"
-                f"（第 {row.retry_count} 次）: {exc}"
+            item["result"] = "retry"
+            item["error"] = str(exc)[:500]
+        else:
+            item["result"] = "ok"
+            published += 1
+
+    for item in batch:
+        stmt_update = (
+            update(OutboxEvent)
+            .where(OutboxEvent.event_id == item["event_id"])
+            .execution_options(synchronize_session=False)
+        )
+        if item["result"] == "ok":
+            await db.execute(
+                stmt_update.values(status="published", published_at=now, last_error=None)
+            )
+        elif item["result"] == "unknown":
+            await db.execute(
+                stmt_update.values(
+                    status="failed",
+                    last_error=f"unknown event_type: {item['event_type']}",
+                )
             )
         else:
-            row.status = "published"
-            row.published_at = now
-            published += 1
+            retry = item["retry_count"] + 1
+            if retry >= settings.outbox_max_retries:
+                await db.execute(
+                    stmt_update.values(
+                        status="failed", retry_count=retry, last_error=item.get("error", "")
+                    )
+                )
+            else:
+                backoff = min(60, 2 ** retry)
+                await db.execute(
+                    stmt_update.values(
+                        status="pending",
+                        retry_count=retry,
+                        last_error=item.get("error", ""),
+                        available_at=now + timedelta(seconds=backoff),
+                    )
+                )
+            logger.warning(
+                f"[Outbox] 事件 {item['event_type']}/{item['event_id'][:12]} 发布失败"
+                f"（第 {retry} 次）: {item.get('error', '')}"
+            )
     await db.commit()
     return published
 

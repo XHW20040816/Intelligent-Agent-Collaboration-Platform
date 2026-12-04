@@ -87,6 +87,7 @@ export function useTaskNotifications(enabled: boolean) {
             event_id?: string;
             state_version?: number;
             runtime_profile?: 'flash' | 'pro';
+            tasks?: Array<{ task_id?: string; state_version?: number }>;
           };
           if (payload.type === 'ping') {
             try {
@@ -96,7 +97,19 @@ export function useTaskNotifications(enabled: boolean) {
             }
             return;
           }
-          if (payload.type === 'snapshot') return;
+          if (payload.type === 'snapshot') {
+            // 快照用于断线重连后对齐版本：把已见版本推进到快照值，
+            // 避免旧事件重放时把状态版本倒退，也避免重复弹终态通知。
+            for (const task of payload.tasks || []) {
+              if (!task?.task_id) continue;
+              const snapshotVersion = Number(task.state_version ?? 0);
+              const known = stateVersions.current.get(task.task_id) ?? -1;
+              if (snapshotVersion > known) {
+                stateVersions.current.set(task.task_id, snapshotVersion);
+              }
+            }
+            return;
+          }
           const channel = String(payload._channel || '');
           const isTask = channel.includes('task:status') || channel.includes('task_status');
           if (isTask && payload.task_id && payload.status) {

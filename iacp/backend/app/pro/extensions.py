@@ -61,9 +61,11 @@ async def sync_ontology_event(payload: dict) -> dict:
     driver = _get_driver()
 
     async def _write(tx) -> None:
+        # owner_id 参与 MERGE 键：不同用户可能产生同名概念（如 agent:code_agent），
+        # 只按 concept_id 合并会把多个用户的证据挂到同一节点，造成跨用户可见。
         await tx.run(
-            "MERGE (c:Concept {concept_id: $concept_id}) "
-            "SET c.name = $name, c.owner_id = $owner_id, c.updated_at = $updated_at",
+            "MERGE (c:Concept {concept_id: $concept_id, owner_id: $owner_id}) "
+            "SET c.name = $name, c.updated_at = $updated_at",
             concept_id=str(concept_id),
             name=payload.get("name") or "",
             owner_id=payload.get("owner_id"),
@@ -72,26 +74,29 @@ async def sync_ontology_event(payload: dict) -> dict:
         if payload.get("article_id"):
             await tx.run(
                 "MERGE (a:KnowledgeArticle {article_id: $article_id}) "
-                "MERGE (c:Concept {concept_id: $concept_id}) "
+                "MERGE (c:Concept {concept_id: $concept_id, owner_id: $owner_id}) "
                 "MERGE (c)-[:DESCRIBED_BY]->(a)",
                 article_id=str(payload["article_id"]),
                 concept_id=str(concept_id),
+                owner_id=payload.get("owner_id"),
             )
         if payload.get("evidence_id"):
             await tx.run(
                 "MERGE (e:Evidence {evidence_id: $evidence_id}) "
-                "MERGE (c:Concept {concept_id: $concept_id}) "
+                "MERGE (c:Concept {concept_id: $concept_id, owner_id: $owner_id}) "
                 "MERGE (c)-[:SUPPORTED_BY]->(e)",
                 evidence_id=str(payload["evidence_id"]),
                 concept_id=str(concept_id),
+                owner_id=payload.get("owner_id"),
             )
         if payload.get("project_id"):
             await tx.run(
                 "MERGE (p:Project {project_id: $project_id}) "
-                "MERGE (c:Concept {concept_id: $concept_id}) "
+                "MERGE (c:Concept {concept_id: $concept_id, owner_id: $owner_id}) "
                 "MERGE (c)-[:MENTIONED_IN]->(p)",
                 project_id=str(payload["project_id"]),
                 concept_id=str(concept_id),
+                owner_id=payload.get("owner_id"),
             )
 
     try:
@@ -103,18 +108,33 @@ async def sync_ontology_event(payload: dict) -> dict:
         return {"status": "error", "error": str(exc)[:300]}
 
 
-async def trace_concept(concept_id: str, depth: int = 3) -> dict:
-    """多跳追溯：概念 → 知识文章 → 证据 → 子任务 → 项目。"""
+async def trace_concept(
+    concept_id: str,
+    depth: int = 3,
+    owner_id: str | None = None,
+    allow_all: bool = False,
+) -> dict:
+    """多跳追溯：概念 → 知识文章 → 证据 → 子任务 → 项目。
+
+    allow_all=False 时必须命中 owner_id 相同的起始概念：图里挂了任务产物
+    （可能含凭据），不能因为知道 concept_id 就跨用户遍历。
+    """
     if not settings.neo4j_enabled or not neo4j_available():
         return {"enabled": False, "concept_id": concept_id, "nodes": [], "relationships": []}
     depth = max(1, min(int(depth), 5))
     cypher = (
         f"MATCH path = (c:Concept {{concept_id: $concept_id}})-[*1..{depth}]-(n) "
+        "WHERE $allow_all OR c.owner_id = $owner_id "
         "RETURN path LIMIT 100"
     )
     try:
         async with _get_driver().session() as session:
-            result = await session.run(cypher, concept_id=str(concept_id))
+            result = await session.run(
+                cypher,
+                concept_id=str(concept_id),
+                owner_id=owner_id,
+                allow_all=bool(allow_all),
+            )
             records = [record["path"] async for record in result]
         nodes, rels = [], []
         for path in records:
@@ -178,12 +198,15 @@ async def plan_with_review(
             "任务规划者",
             f"原方案：{plan}\n审查意见：{review}\n请提交修订后的完整方案。",
         )
-    backend = "autogen" if (settings.pro_autogen_enabled and autogen_available()) else "builtin-debate"
+    # 当前实现始终走内置的「规划—审查—修订」确定性流程；autogen 仅作为
+    # 可选依赖能力探测结果暴露，不能因为装了包就谎报实际使用了 AutoGen。
     return {
         "plan": plan,
         "rounds": rounds,
         "accepted": accepted,
-        "backend": backend,
+        "backend": "builtin-debate",
+        "autogen_available": autogen_available(),
+        "autogen_enabled": bool(settings.pro_autogen_enabled),
         "max_rounds": rounds_limit,
     }
 
@@ -232,11 +255,13 @@ async def generate_document(
         f"正文：{draft[:budget_chars]}\n审查意见：{review}\n请输出修订后的最终 Markdown 文档。",
     )
     path = filename or f"docs/{_slug(description)}.md"
-    backend = "crewai" if (settings.pro_crewai_enabled and crewai_available()) else "builtin-flow"
+    # 与 AutoGen 同理：实际执行的是内置四阶段流水线，CrewAI 仅暴露能力探测。
     return {
         "files": {path: final or draft},
         "language": "markdown",
-        "pipeline": backend,
+        "pipeline": "builtin-flow",
+        "crewai_available": crewai_available(),
+        "crewai_enabled": bool(settings.pro_crewai_enabled),
         "stages": ["outline", "draft", "review", "revise"],
         "review_notes": review[:2000],
     }

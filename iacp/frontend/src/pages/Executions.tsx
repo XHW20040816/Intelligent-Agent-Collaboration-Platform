@@ -188,6 +188,11 @@ export default function Executions() {
             } catch {}
             return;
           }
+          if (event.type === 'snapshot') {
+            // 重连后的对齐点：拉一次最新任务列表，避免只靠后续增量事件更新
+            fetchTasks();
+            return;
+          }
           const channel = String(event._channel || '');
           // 后端频道名是 iacp:task:status / iacp:subtask:status（冒号分隔），
           // 同时兼容旧的 task_status 命名，避免推送被静默丢弃。

@@ -143,6 +143,82 @@ async def _write_task_event(
     )
 
 
+def _node_agent_type(st: SubTask) -> str:
+    return str((st.input_data or {}).get("agent_type") or "code_agent")
+
+
+def _knowledge_payload(task: TaskModel, st: SubTask) -> dict:
+    return {
+        "task_id": task.id,
+        "execution_id": task.execution_id,
+        "owner_id": task.owner_id or "",
+        "node_id": str(st.node_id or ""),
+        "agent_type": _node_agent_type(st),
+        "description": st.description or "",
+        "output": st.output_data or {},
+        "timeout_seconds": 120,
+    }
+
+
+def _enqueue_node_knowledge_events(db, task: TaskModel, st: SubTask) -> None:
+    """节点完成后生产知识整理与本体变更事件，让两个 Worker 真正有输入。"""
+    base = _knowledge_payload(task, st)
+    outbox.enqueue(
+        db,
+        event_id=f"evt_{uuid.uuid4().hex}",
+        event_type="knowledge.organize_requested",
+        aggregate_id=task.id,
+        partition_key=task.id,
+        payload=base,
+    )
+    outbox.enqueue(
+        db,
+        event_id=f"evt_{uuid.uuid4().hex}",
+        event_type="ontology.changed",
+        aggregate_id=task.id,
+        partition_key=task.id,
+        payload={
+            "concept_id": f"agent:{base['agent_type']}",
+            "name": base["agent_type"],
+            "owner_id": base["owner_id"],
+            "task_id": task.id,
+            "node_id": base["node_id"],
+            "occurred_at": _utcnow_naive().isoformat() + "Z",
+        },
+    )
+
+
+def _schedule_local_node_side_effects(task: TaskModel, st: SubTask) -> None:
+    """embedded 模式没有 Knowledge/Neo4j Worker，节点完成后就地补齐副作用。"""
+    from app.core.execution_engine import _schedule_evidence_index
+    from app.pro.extensions import sync_ontology_event
+
+    base = _knowledge_payload(task, st)
+    _schedule_evidence_index(
+        base["agent_type"],
+        base["description"],
+        base["output"],
+        task.id,
+        task.owner_id or "",
+        base["node_id"],
+    )
+    if settings.neo4j_enabled:
+        payload = {
+            "concept_id": f"agent:{base['agent_type']}",
+            "name": base["agent_type"],
+            "owner_id": base["owner_id"],
+            "task_id": task.id,
+            "node_id": base["node_id"],
+            "occurred_at": _utcnow_naive().isoformat() + "Z",
+        }
+        bg = asyncio.create_task(sync_ontology_event(payload))
+        _local_side_effect_tasks.add(bg)
+        bg.add_done_callback(_local_side_effect_tasks.discard)
+
+
+_local_side_effect_tasks: set[asyncio.Task] = set()
+
+
 async def _step(state: ProState) -> ProState:
     """执行一个图节点（LangGraph 节点 / 确定性循环共用）。"""
     from app.core.execution_engine import (
@@ -151,6 +227,7 @@ async def _step(state: ProState) -> ProState:
         _notify_terminal,
         _settle_aborted_project,
     )
+    from app.core.execution_router import is_external_mode
     from app.db import async_session
 
     task_id = state["task_id"]
@@ -251,31 +328,71 @@ async def _step(state: ProState) -> ProState:
 
     # ③ 交给 IACP 的节点执行契约（Agent 调用、结构校验、幂等落盘、验证）
     await touch_task_heartbeat(task_id)
-    await _execute_subtask_isolated(task_id, node_db_id, owner_id)
+    try:
+        await _execute_subtask_isolated(task_id, node_db_id, owner_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 基础设施异常按重投上限处理
+        async with async_session() as db:
+            task = await db.get(TaskModel, task_id)
+            if task is None:
+                state["done"] = True
+                return state
+            attempts = int(task.dispatch_attempts or 0)
+            if attempts >= settings.orphan_requeue_max_attempts:
+                logger.error(
+                    f"[Pro] 节点 {node_id} 异常且已达重投上限（{attempts}），任务将失败: {exc}"
+                )
+                raise
+            task.dispatch_attempts = attempts + 1
+            st = await db.get(SubTask, node_db_id)
+            if st is not None and st.status not in TERMINAL_SUBTASK:
+                st.status = "pending"
+                st.started_at = None
+                st.error_message = None
+            state["repair_count"] = int(state.get("repair_count") or 0) + 1
+            state["error"] = f"{type(exc).__name__}: {exc}"[:300]
+            # save 内部 commit，同时持久化重投次数与子任务重置
+            await state_checkpoint(db, task, state)
+        logger.warning(
+            f"[Pro] 节点 {node_id} 执行异常，第 {attempts + 1} 次重投: {exc}"
+        )
+        return state
 
-    # ④ 结果落库 + state_version + Outbox（同一事务）
+    # ④ 结果落库 + state_version + Outbox + 幂等（同一事务）
     async with async_session() as db:
         task = await db.get(TaskModel, task_id)
         st = await db.get(SubTask, node_db_id)
         if task is None or st is None:
             state["done"] = True
             return state
+        cancelling = task.status == "cancelled" or bool(await check_cancellation(task_id))
         if st.status == "completed":
-            await idempotency.complete(db, idem_key, {"output": st.output_data or {}})
+            await idempotency.complete(
+                db, idem_key, {"output": st.output_data or {}}, commit=False
+            )
             state["node_results"][node_id] = "completed"
-            await _write_task_event(
-                db, task, st.status, event_type="subtask.status_changed", subtask=st
-            )
-            await db.commit()
+            if not cancelling:
+                await _write_task_event(
+                    db, task, st.status, event_type="subtask.status_changed", subtask=st
+                )
+                _enqueue_node_knowledge_events(db, task, st)
+                if not is_external_mode():
+                    _schedule_local_node_side_effects(task, st)
         else:
-            await idempotency.fail(db, idem_key, st.error_message or "node failed")
-            state["node_results"][node_id] = st.status or "failed"
-            await _write_task_event(
-                db, task, st.status or "failed", event_type="subtask.status_changed", subtask=st
+            await idempotency.fail(
+                db, idem_key, st.error_message or "node failed", commit=False
             )
-            await db.commit()
+            state["node_results"][node_id] = st.status or "failed"
+            if not cancelling:
+                await _write_task_event(
+                    db, task, st.status or "failed",
+                    event_type="subtask.status_changed", subtask=st,
+                )
+        # save 内部 commit：幂等记录、任务状态、Outbox、Checkpoint 一次提交
         await state_checkpoint(db, task, state)
-
+        if cancelling:
+            logger.warning(f"[Pro] 节点 {node_id} 完成时任务已被取消，保留取消终态")
     return state
 
 
@@ -287,8 +404,8 @@ async def _apply_completed_result(db, task, st, result: dict, state: dict) -> No
         await _write_task_event(
             db, task, "completed", event_type="subtask.status_changed", subtask=st
         )
-        await db.commit()
     state["node_results"][str(getattr(st, "node_id", ""))] = "completed"
+    # 子任务状态、state_version、Outbox 与 Checkpoint 一次提交
     await state_checkpoint(db, task, state)
 
 

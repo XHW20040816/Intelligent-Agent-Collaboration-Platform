@@ -5,6 +5,7 @@ WebSocket 端点 — 实时推送任务和子任务状态变更。
 客户端连接后同时订阅 task_status 和 subtask_status 两个频道。
 """
 import asyncio
+import json
 import time
 
 import jwt
@@ -17,7 +18,8 @@ from app.core.redis_client import (
     CHANNEL_SUBTASK_STATUS,
     CHANNEL_SUBTASK_STREAM,
     CHANNEL_TASK_STATUS,
-    subscribe_channel,
+    get_pubsub_redis,
+    subscribe_channel,  # noqa: F401 - 保留给测试/外部订阅复用
 )
 from app.db import async_session
 from app.models.task import Task
@@ -178,13 +180,36 @@ async def websocket_status(
         async with send_lock:
             await websocket.send_json(payload)
 
-    # 连接即发快照：断线重连后不依赖下一次状态变更才能对齐（含档位与版本号）
+    # 先订阅、后发快照：快照查询期间发生的事件仍会被 Redis 缓冲下来，
+    # 避免"快照已生成、订阅尚未建立"的丢事件窗口。
+    pubsub = None
+    try:
+        r = await get_pubsub_redis()
+        pubsub = r.pubsub()
+        await pubsub.subscribe(
+            CHANNEL_TASK_STATUS, CHANNEL_SUBTASK_STATUS, CHANNEL_SUBTASK_STREAM
+        )
+    except Exception as exc:  # noqa: BLE001 - 订阅失败仍可下发快照
+        logger.warning(f"[WebSocket] 实时频道订阅失败: {exc}")
+        pubsub = None
+
     await safe_send({"type": "snapshot", "tasks": await _ws_snapshot(user)})
 
-    async def forward_channel(channel: str):
-        """从 Redis 频道读取并转发到 WebSocket。"""
+    async def forward_messages():
+        """从已订阅的 pubsub 读取消息并转发到 WebSocket。"""
+        if pubsub is None:
+            return
         try:
-            async for event in subscribe_channel(channel):
+            async for message in pubsub.listen():
+                if message.get("type") != "message":
+                    continue
+                channel = message.get("channel")
+                if isinstance(channel, bytes):
+                    channel = channel.decode()
+                try:
+                    event = json.loads(message.get("data"))
+                except Exception:
+                    continue
                 if not await _may_receive(event, user, auth_cache):
                     continue
                 event["_channel"] = channel
@@ -192,7 +217,7 @@ async def websocket_status(
         except asyncio.CancelledError:
             pass
         except Exception as e:
-            logger.warning(f"[WebSocket] 频道 {channel} 转发异常: {e}")
+            logger.warning(f"[WebSocket] 消息转发异常: {e}")
 
     async def keepalive():
         try:
@@ -205,9 +230,7 @@ async def websocket_status(
             pass
 
     tasks = [
-        asyncio.create_task(forward_channel(CHANNEL_TASK_STATUS)),
-        asyncio.create_task(forward_channel(CHANNEL_SUBTASK_STATUS)),
-        asyncio.create_task(forward_channel(CHANNEL_SUBTASK_STREAM)),
+        asyncio.create_task(forward_messages()),
         asyncio.create_task(keepalive()),
     ]
 
@@ -232,6 +255,13 @@ async def websocket_status(
             task.cancel()
         # 等待任务取消完成
         await asyncio.gather(*tasks, return_exceptions=True)
+        if pubsub is not None:
+            try:
+                await pubsub.unsubscribe()
+                close = getattr(pubsub, "aclose", None) or pubsub.close
+                await close()
+            except Exception:
+                pass
         try:
             await websocket.close()
         except Exception:

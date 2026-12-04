@@ -291,14 +291,34 @@ async def _worker_registry_loop() -> None:
         await asyncio.sleep(30)
 
 
+async def _run_single_leader(lock_name: str, ttl_seconds: int, action) -> None:
+    """多副本 API 下的单实例后台任务：拿不到 leader 锁直接跳过本轮。
+
+    单 worker / Redis 不可用时 acquire_lock 会退化为进程内锁，不会影响本地运行。
+    """
+    from app.core.redis_client import acquire_lock, release_lock
+
+    token = await acquire_lock(lock_name, ttl_seconds=ttl_seconds, retry_times=0)
+    if token is None:
+        return
+    try:
+        await action()
+    finally:
+        await release_lock(lock_name, token)
+
+
 async def _orphan_watchdog_loop() -> None:
     """周期性回收孤儿任务：worker 崩溃后不会再有 wait_for 看门狗收敛状态。"""
     while True:
         await asyncio.sleep(60)
-        try:
+
+        async def _tick() -> None:
             fixed = await recover_orphan_tasks()
             if fixed:
                 logger.warning(f"[Watchdog] 已回收 {fixed} 个无心跳的 running 任务")
+
+        try:
+            await _run_single_leader("maintenance:orphan_watchdog", 60, _tick)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -313,9 +333,13 @@ async def _autoscaler_loop() -> None:
     interval = max(30, settings.autoscaler_interval_seconds)
     while True:
         await asyncio.sleep(interval)
-        try:
+
+        async def _tick() -> None:
             async with async_session() as session:
                 await evaluate(session)
+
+        try:
+            await _run_single_leader("maintenance:autoscaler", interval, _tick)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -359,6 +383,15 @@ async def _message_cleanup_loop() -> None:
             raise
         except Exception as e:
             logger.warning(f"[Maintenance] 上传会话 GC 失败: {e}")
+        # Pro 过程数据保留期清理（幂等记录 / Outbox / Checkpoint）
+        from app.services.pro_retention import run_pro_retention
+
+        try:
+            await run_pro_retention()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"[Maintenance] Pro 数据清理失败: {e}")
         await asyncio.sleep(max(60, settings.message_cleanup_interval))
 
 
@@ -451,6 +484,22 @@ async def lifespan(app: FastAPI):
         autoscaler_loop = None
         if settings.autoscaler_enabled:
             autoscaler_loop = asyncio.create_task(_autoscaler_loop())
+
+        # embedded 模式没有独立 Relay/Notification Worker：进程内补一条事件桥，
+        # 否则 Pro 的 Outbox 事件永远到不了 WebSocket（本地演示看不到实时进度）。
+        embedded_bridge: list[asyncio.Task] = []
+        from app.core.execution_router import is_external_mode
+
+        if not is_external_mode():
+            from app.pro.outbox import relay_loop
+            from app.workers.notification_worker import _main as notification_main
+
+            bridge_stop = asyncio.Event()
+            embedded_bridge = [
+                asyncio.create_task(relay_loop(bridge_stop)),
+                asyncio.create_task(notification_main(bridge_stop)),
+            ]
+            logger.info("[Startup] embedded 模式已启动 Outbox Relay + Notification 桥接")
     else:
         watchdog = None
         registry = None
@@ -459,11 +508,13 @@ async def lifespan(app: FastAPI):
         role_syncer = None
         perm_syncer = None
         autoscaler_loop = None
+        embedded_bridge = []
 
     try:
         yield
     finally:
         bg_tasks = [t for t in (watchdog, registry, cleaner, jwt_rotator, role_syncer, perm_syncer, autoscaler_loop) if t is not None]
+        bg_tasks.extend(embedded_bridge)
         for bg in bg_tasks:
             bg.cancel()
         if bg_tasks:
