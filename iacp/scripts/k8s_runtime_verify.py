@@ -383,11 +383,17 @@ def _produce(topic: str, count: int, prefix: str) -> subprocess.CompletedProcess
     )
 
 
-def _describe_group(group: str) -> tuple[int, list[str], str]:
-    """返回（总 LAG，消费成员列表，原始输出）。组不存在时返回 -1。
+def _describe_group(group: str, topic: str) -> tuple[int, list[str], str]:
+    """返回指定主题的（总 LAG，成员列表，原始输出）。
 
-    未提交过位点的分区 CURRENT-OFFSET 显示为 ``-``，此时把 LOG-END-OFFSET
-    整段当积压，否则 LAG 列取不到整数，"积压"会被算成 0。
+    三个坑：
+    1. ``--describe`` 只列出**有提交过位点**的分区。全新集群里目标主题一行都
+       没有时，按 0 求和会得出"没有积压"的错误结论——此时返回 -1 明确表示
+       "未知"，让调用方继续等；
+    2. 同一个消费组会同时订阅多个主题（knowledge / notification 共用组名），
+       必须按主题过滤，否则别人的位点会污染本主题的 LAG；
+    3. 未提交位点的分区 CURRENT-OFFSET 是 ``-``，这时整段 LOG-END-OFFSET 都
+       算积压。
     """
     proc = _kafka_exec(
         [
@@ -402,11 +408,15 @@ def _describe_group(group: str) -> tuple[int, list[str], str]:
     if proc.returncode != 0:
         return -1, [], proc.stderr.strip()[:300]
     total_lag = 0
+    rows = 0
     members: list[str] = []
     for line in proc.stdout.splitlines()[1:]:
         cols = line.split()
         if len(cols) < 6:
             continue
+        if cols[1] != topic:
+            continue
+        rows += 1
         current, log_end, lag = cols[3], cols[4], cols[5]
         try:
             if current == "-":
@@ -417,16 +427,20 @@ def _describe_group(group: str) -> tuple[int, list[str], str]:
             continue
         if len(cols) >= 7 and cols[6] not in {"-", ""}:
             members.append(cols[6])
+    if rows == 0:
+        return -1, [], proc.stdout
     return total_lag, sorted(set(members)), proc.stdout
 
 
-def _wait_lag(group: str, predicate, timeout: int, interval: int = 5) -> tuple[int, int]:
-    """轮询消费组 LAG，直到 predicate(lag) 成立；返回（最后 LAG，峰值 LAG）。"""
+def _wait_lag(
+    group: str, topic: str, predicate, timeout: int, interval: int = 5
+) -> tuple[int, int]:
+    """轮询 LAG，直到 predicate(lag) 成立；返回（最后 LAG，峰值 LAG）。"""
     deadline = time.time() + timeout
     last = -1
     peak = 0
     while time.time() < deadline:
-        last, _, _ = _describe_group(group)
+        last, _, _ = _describe_group(group, topic)
         peak = max(peak, last)
         if predicate(last):
             break
@@ -462,14 +476,21 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
         check("kafka_topic_ready", created.returncode == 0, created.stdout.strip()[:200])
     )
 
-    # 先让消费组有提交过的位点，否则新消费者按 latest 起步会直接跳过积压
+    # 先让 pro-worker 在这个主题上真的提交过位点：否则新消费者按 latest 起步
+    # 会直接跳过我们后面造的积压，"归零"就成了假象。
     _produce(topic, 1, "seed")
-    lag_seed, _ = _wait_lag(group, lambda v: v == 0, min(timeout, 120))
-    _, members, _raw = _describe_group(group)
+    lag_seed = -1
+    members: list[str] = []
+    deadline = time.time() + min(timeout, 150)
+    while time.time() < deadline:
+        lag_seed, members, _ = _describe_group(group, topic)
+        if lag_seed == 0 and any(m.startswith("pro-worker") for m in members):
+            break
+        time.sleep(5)
     checks.append(
         check(
             "kafka_group_joined",
-            lag_seed == 0 and bool(members),
+            lag_seed == 0 and any(m.startswith("pro-worker") for m in members),
             f"种子消息已消费，LAG={lag_seed}，成员={members or '无'}",
         )
     )
@@ -508,7 +529,7 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
         checks.append(
             check("kafka_produced", produced.returncode == 0, produced.stderr.strip()[:200])
         )
-        backlog, _ = _wait_lag(group, lambda v: v >= 280, 60, interval=3)
+        backlog, _ = _wait_lag(group, topic, lambda v: v >= 280, 60, interval=3)
         checks.append(
             check(
                 "kafka_backlog_formed",
@@ -531,7 +552,7 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
                 "--timeout=180s",
             ]
         )
-        drained, _ = _wait_lag(group, lambda v: v == 0, timeout)
+        drained, _ = _wait_lag(group, topic, lambda v: v == 0, timeout)
         checks.append(
             check(
                 "kafka_backlog_drained",
@@ -541,7 +562,7 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
         )
 
         # 重平衡：再杀掉消费 Pod，新 Pod 入组后成员 ID 必然变化
-        members_before = _describe_group(group)[1]
+        members_before = _describe_group(group, topic)[1]
         deleted = run(
             [
                 "kubectl",
@@ -577,7 +598,7 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
         deadline = time.time() + 180
         members_after: list[str] = []
         while time.time() < deadline:
-            _, members_after, _ = _describe_group(group)
+            _, members_after, _ = _describe_group(group, topic)
             if members_after and members_after != members_before:
                 break
             time.sleep(5)
@@ -591,7 +612,7 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
 
         # 重平衡后再灌一批：成员入组不等于能消费，LAG 归零才算
         _produce(topic, 120, "after-rebalance")
-        final_lag, _ = _wait_lag(group, lambda v: v == 0, timeout)
+        final_lag, _ = _wait_lag(group, topic, lambda v: v == 0, timeout)
         checks.append(
             check(
                 "kafka_consumes_after_rebalance",
