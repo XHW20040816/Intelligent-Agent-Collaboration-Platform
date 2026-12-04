@@ -207,6 +207,8 @@ export const EN_TEXT: Record<string, string> = {
   上传时间: 'Uploaded at',
   搜索并选择项目: 'Search and select a project',
   请先选择项目: 'Select a project first',
+  执行: 'Run',
+  续跑: 'Resume',
   选择项目后点击文件树中的文件查看内容:
     'After selecting a project, click a file in the tree to view its content',
   '选择项目后，点击文件树中的文件查看内容':
