@@ -55,7 +55,7 @@
 | 向量检索 | ChromaDB + sentence-transformers + faiss-cpu（FAISS 用于智能体发现） |
 | 知识库 | 三层架构：RAG 证据层 + LLMWiki 知识整理层 + Ontology 业务本体层 |
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
-| 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
+| 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
 | 测试 | pytest + pytest-asyncio（后端 72 个测试文件、579 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、27 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
@@ -387,7 +387,7 @@ cd iacp/frontend && npm run e2e
     全局 message 通知经 `AriaLiveMirror` 组件镜像到 `aria-live="assertive"` 区域供读屏播报。
   - 键盘 4 条（`keyboard.spec.ts`）：skip-link 跳转、菜单方向键、弹窗 Esc 关闭与焦点归还、纯键盘登录。
   - 移动端 2 条（`mobile.spec.ts`）：390×844 视口下登录页与项目页无横向溢出、侧栏自动收起、表格横向滚动。
-- 登录与基础页面用例走真实 `/auth/login` 和 JWT 落盘；`fullchain.spec.ts` 仅对意图、任务、执行接口使用确定性桩数据，不依赖外部 LLM 与邮件通道。通过情况以当次 Playwright 输出为准。
+- 登录与基础页面用例走真实 `/auth/login`（凭据由 HttpOnly Cookie 携带）；`fullchain.spec.ts` 仅对意图、任务、执行接口使用确定性桩数据，不依赖外部 LLM 与邮件通道。通过情况以当次 Playwright 输出为准。
 - Ant Design 双字按钮会渲染成“登 录 / 恢 复 / 取 消”，用例统一用正则匹配，避免空格差异导致选择器失效。
 
 ### 全站国际化（i18n）
@@ -415,7 +415,7 @@ cd iacp/frontend && npm run e2e
 - **设备信誉与分级挑战**：按设备指纹维护信任分（Redis），新设备 / 低信誉设备登录时触发分级挑战（验证码升级 / 临时锁定），`/auth/trusted-devices` 可查看与移除已信任设备。
 - **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；动态码经 Redis `SET NX EX 120` 单次消费，重复提交返回 401，存储不可用则 fail-closed 返回 503；支持一次性恢复码（遗失验证器时可自救），页头“安全设置”提供绑定、关闭、恢复码管理与登录密码修改界面。
 - **JWT 密钥环与自动轮换**：用 `JWT_KEY_RING`（JSON）或 `backend/.jwt_keys.json` 维护带 `kid` 与 `created_at` 的多把密钥；文件密钥环由每日任务在超过轮换周期时自动生成新钥并保留旧钥校验，环境变量环仍需人工替换；密钥来源抽象为可插拔 KMS 接口（文件 / 环境变量两种内置实现）；`python scripts/rotate_jwt_key.py` 可手工切换。
-- **认证边界**：业务接口只接受 Bearer JWT，旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
+- **认证边界**：浏览器请求经 HttpOnly Cookie 携带 JWT，脚本/CLI 可设 `AUTH_TOKENS_IN_BODY=true` 从响应体取 token 走 Bearer（默认关闭，防 XSS 窃取）；旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
 - **结构化审计**：`audit_logs` 表记录操作人、动作、目标、详情、结果状态、IP 与 request_id；用户状态/角色、Agent 配置、运行模式变更保存字段级 before/after（敏感字段脱敏），业务对象同样留痕——项目改名（name diff）/删除/所有权转让/ACL 授予与撤销、知识条目删除、本体概念注册、知识整理产出与证据层清空均写入审计链；审计链带哈希链字段（逐条链式摘要，可检测篡改）并支持保留期清理任务，`GET /api/v1/audit-logs` 需 `audit:read` 权限；知识库证据层清空为全库破坏性操作，仅限管理员调用。
 - **角色权限矩阵**：内置 `admin` / `ops_admin` / `biz_admin` / `user` 四类角色；`/api/v1/roles` 的角色增删改与用户角色分配仅 `admin` 可操作，管理员不能修改自己的角色，避免业务管理员自助提权；自定义角色写操作通过 Redis 频道 `iacp:roles:changed` 广播，各 worker 收到后重载进程缓存；`GET /api/v1/users/me` 返回 `permissions`，前端据此控制菜单，用户管理页可在全部可分配角色间调整并撤销 refresh token。
 - **动态权限注册表与 ACL**：权限点与「路径 → 权限」映射已从代码常量迁入数据库，管理员可通过 `/api/v1/admin/permissions`、`/api/v1/admin/path-rules` 在线增删改（Redis 失效广播，无需重启）；项目支持资源级 ACL（`/api/v1/projects/{id}/acl`）：授权指定用户读写、临时授权（带过期时间）、所有权转让，前端提供权限管理页面。
