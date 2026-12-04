@@ -130,7 +130,10 @@ def test_deploy_workflow_verifies_and_rolls_back():
     steps = workflow["jobs"]["deploy"]["steps"]
     text = "\n".join(str(step.get("run", "")) for step in steps)
     assert "kustomize edit set image" in text, "必须注入不可变 tag"
-    assert "kubectl apply -k" in text
+    # apply/等迁移/回滚都在 scripts/k8s_release.py 里，workflow 只负责调用：
+    # 这样 kind 上的回滚回归与生产发布跑的是同一份实现。
+    assert "k8s_release.py deploy" in text
+    assert "k8s_release.py rollback" in text
     assert "k8s_verify.py" in text, "发布后必须在集群内验证"
     assert any(step.get("if") == "failure()" for step in steps), "失败要有回滚"
 
@@ -214,3 +217,34 @@ def test_web_runs_unprivileged_on_high_port():
     )
     service = find_doc(BASE / "frontend.yaml", "Service", "iacp-web")
     assert service["spec"]["ports"][0]["targetPort"] == 8080
+
+
+def test_single_broker_kafka_lowers_internal_topic_replication():
+    """单 broker 必须把内部主题副本因子降到 1。
+
+    Kafka 的 offsets.topic.replication.factor 默认是 3，单节点建不出
+    __consumer_offsets，消费组永远拿不到 coordinator；表现是 Worker 日志刷
+    GroupCoordinatorNotAvailableError、消息一条都不消费，而 Pod 依然 1/1 Ready、
+    就绪探针照常通过——只有真灌消息才看得出来。
+    """
+    sts = find_doc(BASE / "infra-dev" / "manifests.yaml", "StatefulSet", "kafka")
+    replicas = sts["spec"]["replicas"]
+    env = {item["name"]: item.get("value") for item in container_of(sts)["env"]}
+    if replicas == 1:
+        assert env.get("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR") == "1"
+        assert env.get("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR") == "1"
+        assert env.get("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR") == "1"
+
+
+def test_release_logic_is_shared_by_workflow_and_runtime_check():
+    """部署/回滚必须走同一份脚本。
+
+    如果发布逻辑只写在 workflow 的 run: 块里，本地与 kind 上的回滚验证就无法
+    复用同一实现，"回滚跑通过"只是一句口头结论。
+    """
+    deploy_wf = (WORKFLOWS / "deploy-k8s.yml").read_text(encoding="utf-8")
+    assert "scripts/k8s_release.py deploy" in deploy_wf
+    assert "scripts/k8s_release.py rollback" in deploy_wf
+    runtime_wf = (WORKFLOWS / "k8s-runtime.yml").read_text(encoding="utf-8")
+    assert "k8s_runtime_verify.py all" in runtime_wf
+    assert "k8s_release.py deploy" in runtime_wf

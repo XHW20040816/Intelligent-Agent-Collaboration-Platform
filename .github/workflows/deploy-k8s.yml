@@ -99,12 +99,6 @@ jobs:
           chmod 600 "$HOME/.kube/config"
           kubectl cluster-info
 
-      - name: 记录当前版本（回滚基线）
-        run: |
-          kubectl get deploy -n "$NAMESPACE" \
-            -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.template.spec.containers[0].image}{"\n"}{end}' \
-            | tee /tmp/previous-images.txt || true
-
       - name: 注入不可变镜像 tag
         working-directory: iacp/deploy/k8s/overlays/${{ env.OVERLAY }}
         run: |
@@ -117,14 +111,16 @@ jobs:
           echo "--- 渲染出的镜像 ---"
           kustomize build . | grep -E "^\s+image:" | sort -u
 
-      - name: 发布
+      - name: 发布（记录回滚基线）
         working-directory: iacp
         run: |
-          # Job 不可变：同名 Job 带新镜像 apply 会被拒绝，必须先删除
-          kubectl delete job iacp-migrate -n "$NAMESPACE" --ignore-not-found
-          kubectl apply -k "deploy/k8s/overlays/${OVERLAY}"
-          # 迁移完成前不放流量：新版本跑到旧 schema 上会产生 500
-          kubectl wait --for=condition=complete job/iacp-migrate -n "$NAMESPACE" --timeout=300s
+          # 部署逻辑抽在 scripts/k8s_release.py 里，与 kind 上的回滚回归验证
+          # 跑同一份实现：删除不可变 Job → apply → 等迁移 → 等滚动 → 记基线。
+          python scripts/k8s_release.py deploy \
+            --namespace "$NAMESPACE" \
+            --overlay "deploy/k8s/overlays/${OVERLAY}" \
+            --json-out "../k8s-evidence/release.json" \
+            --baseline-out /tmp/baseline.json
 
       - name: 集群内验证
         id: verify
@@ -151,13 +147,15 @@ jobs:
 
       - name: 回滚到发布前版本
         if: failure()
+        working-directory: iacp
         run: |
-          echo "回滚基线："
-          cat /tmp/previous-images.txt || true
-          # 逐个 Deployment 回退到上一个 ReplicaSet；对未变更的负载执行 undo
-          # 只会切回上一个版本，如已是最旧版本则报错并由 || true 忽略。
-          while read -r name _image; do
-            [ -z "$name" ] && continue
-            kubectl rollout undo "deployment/${name}" -n "$NAMESPACE" || true
-          done < /tmp/previous-images.txt
-          kubectl rollout status deployment -n "$NAMESPACE" --timeout=180s || true
+          # 只对镜像真的变过的 Deployment 执行 undo，避免把上一次正常发布
+          # 一起退掉；回滚后会重新读镜像核对是否真的回到基线。
+          if [ ! -f /tmp/baseline.json ]; then
+            echo "没有发布基线（失败发生在发布之前），跳过回滚"
+            exit 0
+          fi
+          cat /tmp/baseline.json
+          python scripts/k8s_release.py rollback \
+            --namespace "$NAMESPACE" \
+            --baseline /tmp/baseline.json

@@ -1,0 +1,29 @@
+{
+  "checked_at": "2026-12-04T20:57:43.272840+00:00",
+  "namespace": "iacp",
+  "scenario": "rollback",
+  "passed": 4,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "broken_release_detected",
+      "ok": true,
+      "detail": "rollout status 退出码=1，异常 Pod=['iacp-api-7fc4d776c4-749bd:ImagePullBackOff']"
+    },
+    {
+      "name": "rollback_images_restored",
+      "ok": true,
+      "detail": "回滚 1 个 Deployment，镜像不一致=无"
+    },
+    {
+      "name": "rollback_pods_ready",
+      "ok": true,
+      "detail": "iacp-api=1/1 可用"
+    },
+    {
+      "name": "rollback_changed_revision",
+      "ok": true,
+      "detail": "revision 5 → 7"
+    }
+  ]
+}
