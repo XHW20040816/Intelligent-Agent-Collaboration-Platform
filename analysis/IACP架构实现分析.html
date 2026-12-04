@@ -1,9 +1,20 @@
 <!doctype html>
+<!--
+  ============================================================
+  UOM 深度项目分析 · HTML 报告骨架模板
+  用法：复制本文件为新报告，然后：
+    1. 替换 <header class="hero"> 内的标题/结论/元信息
+    2. 替换 <div class="content"> 内的 <section> 内容
+    3. 保留 style 与 script 原样（组件样式与 JS 已齐备） → 注意：本注释内不得出现裸 script 文本，否则校验脚本会误判
+    4. 改 <title> 与页脚报告名
+  完成后必须执行 SKILL.md Step 6 的校验命令。
+  ============================================================
+-->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>架构实现分析 · IACP 深度项目分析</title>
+<title>IACP 架构实现分析</title>
 <style>
 :root{
   --bg:#f3f5f4; --surface:#ffffff; --surface-subtle:#f7f8f7;
@@ -158,182 +169,183 @@ td code,li code,p code{font-family:var(--mono);font-size:12px;background:#e9efec
     <nav id="tocNav"></nav>
   </aside>
   <main>
-    <header class="hero">
-      <div class="wrap">
-        <div class="kicker">Architecture · 架构实现分析</div>
-        <h1>IACP 多智能体协同编程系统：分层、数据流与守护体系</h1>
-        <p>回答一个问题：代码是怎么组织的、为什么这么组织、一次自然语言请求如何穿过四层变成可运行的项目。</p>
-        <div class="meta">
-          <span class="chip">分析对象 <b>IACP 毕设（最终版）</b></span>
-          <span class="chip">后端规模 <b>app 116 py / core 41</b></span>
-          <span class="chip">方法 <b>逐层归类 + 全链路追踪</b></span>
-          <span class="chip">日期 <b>2026-12-03</b></span>
-        </div>
-        <div class="conclusion"><b>结论先行：</b>四层分层（路由→用例→核心→数据）服务于"把不可靠 LLM 输出驯化成可信工程产物"。核心竞争力是多层守护且不谎报通过；主要技术债是 core→api 反向依赖与 execution_engine 单文件 2516 行的巨型化。</div>
-      </div>
-    </header>
+<header class="hero">
+  <div class="wrap">
+    <div class="kicker">Deep Project Analysis · 角度一</div>
+    <h1>IACP 架构实现分析</h1>
+    <p>代码是怎么组织的、为什么这么组织、数据怎么流——以当前工作树（提交 c7dbe72）为准，每条结论带文件路径与行号。</p>
+    <div class="meta">
+      <span class="chip">分析对象 <b>IACP 多智能体协同编程系统</b></span>
+      <span class="chip">范围 <b>后端 app/ + Agent 微服务 + 双前端</b></span>
+      <span class="chip">方法 <b>逐文件归类 + 依赖实测 + 数据流追踪</b></span>
+    </div>
+    <div class="conclusion"><b>结论先行：</b>FastAPI 单体后端 + 5 个 Agent 微服务 + 双前端；四层组织 + 纯 DB 基座。核心竞争力是「多层守护且不谎报通过」；最新提交已把 DB 基座下沉、core/services 对 api 的导入清零，上一版报告的反向依赖技术债已偿还。</div>
+  </div>
+</header>
 
-    <div class="content">
+<div class="content">
 
-      <section id="s1">
-        <h2><span class="sec-no">1</span>仓库总览与分层</h2>
-        <p class="lead">这是一个 FastAPI 单体后端 + 5 个独立 Agent 微服务 + 双前端的分层系统。后端以四层组织，主链路是"自然语言意图 → 意图解析 → DAG 编排 → 拓扑分层并发执行 → Agent/IoA 调用 → 校验 + 沙箱 → 落库 + 知识沉淀"。</p>
-        <div class="layers">
-          <div class="layer l-base">
-            <div class="lname"><span class="badge badge-base">路由层</span>app/api/v1</div>
-            <div class="ldesc">HTTP 路由 / 鉴权 / 响应组装，17 个子路由统一注册</div>
-            <div class="lfiles"><span>intents.py</span><span>tasks.py</span><span>executions.py</span><span>projects.py (805 行)</span><span>router.py</span></div>
-          </div>
-          <div class="layer l-domain">
-            <div class="lname"><span class="badge badge-domain">用例层</span>app/services</div>
-            <div class="ldesc">业务用例 / 事务边界 / 外部集成（存储、审计、邮件、风险）</div>
-            <div class="lfiles"><span>intent_service.py</span><span>task_service.py</span><span>storage.py</span><span>audit_chain.py</span><span>device_risk.py</span></div>
-          </div>
-          <div class="layer l-domain">
-            <div class="lname"><span class="badge badge-domain">核心层</span>app/core · 41 文件</div>
-            <div class="ldesc">领域算法与守护：意图/DAG/执行/自愈/沙箱/校验/并发/三层知识库</div>
-            <div class="lfiles"><span>intent_parser.py</span><span>execution_engine.py (2516)</span><span>self_healing.py</span><span>sandbox.py (1362)</span><span>validator.py</span></div>
-          </div>
-          <div class="layer l-agent">
-            <div class="lname"><span class="badge badge-agent">数据/契约层</span>app/models + app/schemas</div>
-            <div class="ldesc">SQLAlchemy 模型 + Pydantic 契约（DAGNode/DAGEdge/TaskDAG）</div>
-            <div class="lfiles"><span>base.py</span><span>intent.py</span><span>task.py</span><span>project.py</span><span>schemas/task.py</span></div>
-          </div>
-        </div>
-        <table>
-          <thead><tr><th>维度</th><th>实测值</th><th>证据</th></tr></thead>
-          <tbody>
-            <tr><td>后端 Python</td><td>app 116 个（core 41）</td><td><code>find app -name '*.py'</code> 计数</td></tr>
-            <tr><td>后端测试</td><td>66 个 test_*.py</td><td><code>find tests -name 'test_*.py'</code></td></tr>
-            <tr><td>前端 TS/TSX</td><td>42 个（主前端 src）</td><td><code>find frontend/src -name '*.ts*'</code></td></tr>
-            <tr><td>Agent 微服务</td><td>5 个（code/test/review/doc/plan）</td><td><code>README.md:111-115</code></td></tr>
-            <tr><td>Git 提交</td><td>36 次，11-27 ~ 12-03</td><td><code>git log --oneline --all | wc -l</code></td></tr>
-          </tbody>
-        </table>
-      </section>
+<section id="s1">
+  <h2><span class="sec-no">1</span>仓库总览与分层图</h2>
+  <p class="lead">实测规模：<code>app/</code> 117 个 Python 文件（core 41 / services 19 / api 22 / models 21 / schemas 10），66 个测试文件、510 条用例，38 次提交（main 31 + 干净历史分支 7，无 merge）。</p>
+  <div class="layers">
+    <div class="layer l-domain">
+      <div class="lname"><span class="badge badge-domain">路由层</span>app/api/v1 — HTTP 路由 / 鉴权 / 响应组装</div>
+      <div class="ldesc">控制器不写业务逻辑；统一 Depends(get_db)；17 个子路由集中注册</div>
+      <div class="lfiles"><span>intents.py</span><span>tasks.py</span><span>executions.py</span><span>projects.py</span><span>router.py</span><span>deps.py</span></div>
+    </div>
+    <div class="layer l-domain">
+      <div class="lname"><span class="badge badge-domain">用例层</span>app/services — 业务用例 / 事务边界 / 外部集成</div>
+      <div class="ldesc">19 个文件；承载落库编排、审计链、邮件、存储与维护任务</div>
+      <div class="lfiles"><span>intent_service.py</span><span>task_service.py</span><span>audit_chain.py</span><span>storage.py</span><span>email_notifier.py</span></div>
+    </div>
+    <div class="layer l-domain">
+      <div class="lname"><span class="badge badge-domain">核心层</span>app/core — 领域算法与守护（41 个文件）</div>
+      <div class="ldesc">意图解析、DAG 编排、执行引擎、自愈、沙箱、并发、三层知识库</div>
+      <div class="lfiles"><span>intent_parser.py</span><span>task_orchestrator.py</span><span>execution_engine.py</span><span>self_healing.py</span><span>sandbox.py</span><span>jwt_keys.py</span></div>
+    </div>
+    <div class="layer l-base">
+      <div class="lname"><span class="badge badge-base">基座层</span>app/db.py — engine / async_session / 连接池配置</div>
+      <div class="ldesc">纯 DB 层，无 FastAPI 依赖；core / services / api / main 共同依赖（本轮新增）</div>
+      <div class="lfiles"><span>db.py:20-38</span><span>pool_pre_ping=True</span></div>
+    </div>
+    <div class="layer l-agent">
+      <div class="lname"><span class="badge badge-agent">数据/契约层</span>app/models + app/schemas</div>
+      <div class="ldesc">SQLAlchemy 模型 21 个 + Pydantic 契约 10 个</div>
+      <div class="lfiles"><span>base.py</span><span>project.py</span><span>task.py</span><span>schemas/task.py</span></div>
+    </div>
+  </div>
+  <div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/db.py:20-38 · 分层基座</span></div><pre><code data-lang="python">def _build_engine_kwargs(url: str) -&gt; dict:
+    kwargs = {"echo": False}
+    if url.startswith("sqlite"):
+        return kwargs
+    kwargs.update(
+        pool_size=int(os.environ.get("DB_POOL_SIZE", "8")),
+        pool_pre_ping=True,
+    )
+    return kwargs
 
-      <section id="s2">
-        <h2><span class="sec-no">2</span>各层职责表（逐文件归类）</h2>
-        <table>
-          <thead><tr><th>层</th><th>代表文件</th><th>职责与关键点</th></tr></thead>
-          <tbody>
-            <tr><td>路由</td><td><code>api/v1/intents.py:22-30</code></td><td>APIRouter(prefix="/intents") + submit_intent，Depends(get_db) + require_user (:29)</td></tr>
-            <tr><td>路由</td><td><code>api/v1/executions.py:71-123</code></td><td>执行启停/续跑/取消，原子认领 :94-99</td></tr>
-            <tr><td>用例</td><td><code>services/intent_service.py:36-69</code></td><td>落 Intent(status=parsing) → parse_intent → 写回 parsed</td></tr>
-            <tr><td>用例</td><td><code>services/task_service.py:54-99</code></td><td>build_dag :54、validate_dag :57、写 Task/SubTask :62-99</td></tr>
-            <tr><td>核心</td><td><code>core/intent_parser.py:135-218</code></td><td>意图解析五元组 + 项目文件规划</td></tr>
-            <tr><td>核心</td><td><code>core/task_orchestrator.py:4-74</code></td><td>build_dag / validate_dag / _has_cycle(DFS) / topological_levels(Kahn)</td></tr>
-            <tr><td>核心</td><td><code>core/execution_engine.py:415-643</code></td><td>执行引擎中枢：锁 / 心跳 / 拓扑调度 / 自愈 / 落库</td></tr>
-            <tr><td>核心</td><td><code>core/knowledge_base.py:53-119</code></td><td>三层知识库编排，query 三层各自独立降级 :58-82</td></tr>
-            <tr><td>数据</td><td><code>models/project.py:6-23</code></td><td>项目模型 + status 状态机（building/ready/broken）</td></tr>
-          </tbody>
-        </table>
-        <div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/task_orchestrator.py:55-74 · 拓扑分层</span></div><pre><code data-lang="python">def topological_levels(nodes):
-    in_degree = {n.node_id: len(n.dependencies) for n in nodes}
-    adj_map = {n.node_id: [] for n in nodes}
-    for n in nodes:
-        for dep in n.dependencies:
-            adj_map[dep].append(n.node_id)
-    levels = []
-    remaining = dict(in_degree)
-    while remaining:
-        level = [nid for nid, deg in remaining.items() if deg == 0]
-        if not level:
-            raise ValueError("DAG contains a cycle")
-        levels.append(level)
-        for nid in level:
-            del remaining[nid]
-            for nb in adj_map.get(nid, []):
-                if nb in remaining:
-                    remaining[nb] -= 1
-    return levels</code></pre></div>
-      </section>
+engine = create_async_engine(settings.database_url, **_build_engine_kwargs(...))
+async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)</code></pre></div>
+</section>
 
-      <section id="s3">
-        <h2><span class="sec-no">3</span>层间结合机制</h2>
-        <div class="grid2">
-          <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">全局装配</span><h4>app/main.py</h4><p>:393 创建 FastAPI；:396-403 CORS/BearerAuth 中间件；:416 include_router(prefix="/api/v1")；:276-383 lifespan 编排启动检查、多 worker 注册、孤儿恢复、后台 loop、退出清理。</p></div>
-          <div class="card"><span class="tag" style="background:var(--blue-soft);color:var(--blue)">路由注册</span><h4>app/api/v1/router.py</h4><p>:3-21 导入 17 个子路由，:31-48 逐一 include_router。新增业务域只需"写一个路由文件 + 注册一行"。</p></div>
-          <div class="card"><span class="tag" style="background:var(--amber-soft);color:var(--amber)">依赖注入</span><h4>app/api/deps.py</h4><p>:34-37 engine/async_session，:40-42 get_db yield session，:81-137 鉴权。路由统一 Depends(get_db)，控制器不自建连接。</p></div>
-          <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">声明解耦</span><h4>skill_loader / ioa_protocol</h4><p>技能用显式 @技能名（skill_loader.py:4-10），resolve_triggers 返回 (matched, unknown)；IoA 定义 9 种 Performative + 统一信封（ioa_protocol.py:16-59）。</p></div>
-        </div>
-      </section>
+<section id="s2">
+  <h2><span class="sec-no">2</span>各层职责表（逐文件归类）</h2>
+  <table>
+    <thead><tr><th>层</th><th>代表文件</th><th>职责</th><th>关键点（证据）</th></tr></thead>
+    <tbody>
+      <tr><td>基座</td><td><code>app/db.py:20-38</code></td><td>连接池配置 + engine + session 工厂</td><td>SQLite 跳过池参数（:22-23）；被 11 处引用</td></tr>
+      <tr><td>路由</td><td><code>api/v1/intents.py:26</code></td><td>意图提交入口</td><td><code>Depends(get_db)</code> + <code>require_user</code></td></tr>
+      <tr><td>路由</td><td><code>api/v1/executions.py:72</code></td><td>执行启停/续跑/取消</td><td>原子认领（条件 UPDATE）</td></tr>
+      <tr><td>用例</td><td><code>services/intent_service.py:14</code></td><td>意图落库 + 调 core 解析</td><td>落 parsing → parse_intent → 写回</td></tr>
+      <tr><td>用例</td><td><code>services/task_service.py:16</code></td><td>从意图建任务/DAG/子任务</td><td>build_dag / validate_dag / Agent 匹配</td></tr>
+      <tr><td>用例</td><td><code>services/audit_chain.py:27-46,92</code></td><td>审计哈希链计算与校验</td><td><code>sha256(prev_hash|canonical(row))</code></td></tr>
+      <tr><td>核心</td><td><code>core/intent_parser.py:135</code></td><td>意图五元组 + 文件规划</td><td>_extract_json :72 / _normalize_subtasks :98</td></tr>
+      <tr><td>核心</td><td><code>core/task_orchestrator.py:4-74</code></td><td>DAG 构造/校验/拓扑分层</td><td>build_dag :4 / _has_cycle :31 / topological_levels :55</td></tr>
+      <tr><td>核心</td><td><code>core/execution_engine.py:415,1711</code></td><td>执行引擎中枢（2516 行）</td><td>锁 / 心跳 / 调度 / 自愈 / 落库</td></tr>
+      <tr><td>核心</td><td><code>core/self_healing.py:249-269</code></td><td>断路器/转移/降级/重试</td><td><code>["code_agent", None]</code></td></tr>
+      <tr><td>核心</td><td><code>core/sandbox.py:1174</code></td><td>四级验证 + 容器隔离</td><td>1362 行，verified/degraded/skipped 三态</td></tr>
+      <tr><td>核心</td><td><code>core/role_sync.py:20-27</code></td><td>角色加载 + 跨 worker 广播</td><td>load_roles 从 API 层下沉至此</td></tr>
+      <tr><td>核心</td><td><code>core/jwt_keys.py:36-321</code></td><td>密钥环 + KMS 接入 + 轮换</td><td>_kms_provider :36 / rotate_if_due :278</td></tr>
+      <tr><td>数据</td><td><code>models/base.py:13-20</code></td><td>声明基类 + TimestampMixin</td><td>统一 id/created_at/updated_at</td></tr>
+    </tbody>
+  </table>
+</section>
 
-      <section id="s4">
-        <h2><span class="sec-no">4</span>一次完整数据流：自然语言 → 可运行项目</h2>
-        <div class="flow">
-          <div class="step"><span class="idx" style="background:var(--green)">1</span><div><div class="st">POST /api/v1/intents</div><div class="sd">幂等键校验 :36-53 → 落 Intent(status=parsing)</div></div><span class="side">intents.py:25-45</span></div>
-          <div class="join">▼</div>
-          <div class="step"><span class="idx" style="background:var(--green)">2</span><div><div class="st">parse_intent 意图解析</div><div class="sd">剥离技能触发词 → 三层知识上下文 → LLM → JSON 提取/归一 → 文件归属冲突检测</div></div><span class="side">intent_parser.py:135-218</span></div>
-          <div class="join">▼</div>
-          <div class="step"><span class="idx" style="background:var(--amber)">3</span><div><div class="st">POST /api/v1/tasks → build_dag</div><div class="sd">构造 DAG 节点/边，validate_dag 校验依赖存在性与无环，写 Task/SubTask</div></div><span class="side">task_service.py:54-99</span></div>
-          <div class="join">▼</div>
-          <div class="step"><span class="idx" style="background:var(--amber)">4</span><div><div class="st">POST /executions/{id}/start</div><div class="sd">pending→running 条件 UPDATE 原子认领，只允许一个请求成功</div></div><span class="side">executions.py:94-99</span></div>
-          <div class="join">▼</div>
-          <div class="step"><span class="idx" style="background:var(--blue)">5</span><div><div class="st">execute_task 编排执行</div><div class="sd">Redis 执行锁 :441-449、心跳 :457、topological_levels :471、层内 asyncio.gather :510-512</div></div><span class="side">execution_engine.py:415-643</span></div>
-          <div class="join">▼</div>
-          <div class="step"><span class="idx" style="background:var(--blue)">6</span><div><div class="st">_execute_subtask → Agent 调用</div><div class="sd">上下文构建 :2233 → IoA 信封 :1841 → POST /task :1894 → 结果校验 :2120 → 自愈 :2086 → LLM 兜底 :1924</div></div><span class="side">execution_engine.py:1711-2227</span></div>
-          <div class="join">▼</div>
-          <div class="step"><span class="idx" style="background:var(--green)">7</span><div><div class="st">结果落库 + 项目收敛 + 知识沉淀</div><div class="sd">_flush_subtask_output :2161 → _persist_planned 写文件 :1093-1139 → _finalize_project 沙箱验证 :1294 → 证据索引 :2165</div></div><span class="side">execution_engine.py</span></div>
-        </div>
-        <div class="callout ok"><span class="t">关键设计（实测）</span>① 执行锁 TTL = task_timeout + 300 故意大于任务超时，避免长任务期间锁过期被误判孤儿（:441-449）；② 层内子任务各自独立 session，规避 AsyncSession 并发 IllegalStateChange（:509-512）；③ 调几十秒 LLM 前显式 commit 结束只读事务，防止并发占满 DB 池（intent_parser.py:172-179）。</div>
-      </section>
+<section id="s3">
+  <h2><span class="sec-no">3</span>层间结合机制</h2>
+  <div class="grid2">
+    <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">全局装配</span><h4>app/main.py</h4><p><code>:394</code> 创建 FastAPI；<code>:396-404</code> CORS + 鉴权中间件；<code>:417</code> 挂 /api/v1；<code>:420-427</code> 全局异常只返回"服务器内部错误"。</p></div>
+    <div class="card"><span class="tag" style="background:var(--blue-soft);color:var(--blue)">路由注册</span><h4>api/v1/router.py</h4><p>集中导入 17 个子路由并逐一 include_router；新增业务域只需"写路由文件 + 注册一行"。</p></div>
+    <div class="card"><span class="tag" style="background:var(--amber-soft);color:var(--amber)">依赖注入</span><h4>api/deps.py</h4><p><code>:11-13</code> get_db yield session；<code>:57-108</code> require_user / require_admin / require_permission。</p></div>
+    <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">兼容 re-export</span><h4>重构不破坏调用方</h4><p><code>deps.py:8</code> 从 app.db re-export；<code>roles.py:8</code> 从 core.role_sync re-export——旧代码零改动。</p></div>
+  </div>
+  <h3>声明与实现解耦</h3>
+  <ul class="check">
+    <li>技能触发：<code>skill_loader.py</code> 用显式 <code>@技能名</code>，<code>resolve_triggers</code> 返回 <code>(matched, unknown)</code>，DB config 可覆盖默认映射。</li>
+    <li>IoA 协议：<code>ioa_protocol.py</code> 定义 9 种 Performative + 标准信封 + Pydantic 校验，编排器与 Agent 可独立演进。</li>
+    <li>KMS 密钥源：<code>kms.py:23-34</code> Protocol + <code>FileKMS</code>/<code>EnvKMS</code> + <code>build_provider :91</code>；<code>jwt_keys.py:29,36-42</code> 已接入运行链路。</li>
+  </ul>
+</section>
 
-      <section id="s5">
-        <h2><span class="sec-no">5</span>校验与守护体系（三层，不谎报通过）</h2>
-        <table>
-          <thead><tr><th>层</th><th>文件</th><th>守什么</th></tr></thead>
-          <tbody>
-            <tr><td>1 · 结果契约</td><td><code>validator.py:79-180</code></td><td>结构/类型/内容三层；EXPECTED_SCHEMAS :9-35、语法检查 :122；返回 ValidationResult(passed/errors/warnings)</td></tr>
-            <tr><td>2 · 项目规划</td><td><code>project_manifest.py:25-248</code></td><td>spec 归一、文件归属冲突/无人负责检测、跨文件 import / 入口 / 语法</td></tr>
-            <tr><td>3 · 沙箱验证</td><td><code>sandbox.py:1174-1362</code></td><td>四级 compile/import/typecheck/run，资源限制，容器隔离；如实记录未执行/降级项 :1208-1222；全阶段 ok 才 ok :1350-1355</td></tr>
-          </tbody>
-        </table>
-        <div class="callout info"><span class="t">补充守护</span>并发闸门 concurrency.py:95-168（本地 Semaphore + shield 防漏 release）、:220-319（Redis 租约）、:369-418（三级 slot + /health snapshot）；启动 schema fail-fast main.py:61-120；孤儿任务心跳判活 main.py:148-188。</div>
-      </section>
+<section id="s4">
+  <h2><span class="sec-no">4</span>一次完整数据流（意图 → 代码落库）</h2>
+  <div class="flow">
+    <div class="step"><span class="idx" style="background:var(--blue)">1</span><div><div class="st">POST /api/v1/intents</div><div class="sd">幂等/额度校验，意图落 parsing</div></div><span class="side">api/v1/intents.py:26</span></div>
+    <div class="join">▼</div>
+    <div class="step"><span class="idx" style="background:var(--green)">2</span><div><div class="st">parse_intent 五元组解析</div><div class="sd">技能触发剥离 → 三层知识上下文 → LLM → JSON 归一 → 文件归属冲突检测</div></div><span class="side">core/intent_parser.py:135</span></div>
+    <div class="join">▼</div>
+    <div class="step"><span class="idx" style="background:var(--amber)">3</span><div><div class="st">build_dag + validate_dag</div><div class="sd">任务转 DAG，环检测 + 拓扑分层，写 Task/SubTask</div></div><span class="side">task_orchestrator.py:4,22,55</span></div>
+    <div class="join">▼</div>
+    <div class="step"><span class="idx" style="background:var(--blue)">4</span><div><div class="st">execute_task 原子认领</div><div class="sd">pending→running 条件 UPDATE + Redis 执行锁（TTL = task_timeout+300）</div></div><span class="side">executions.py:72 / execution_engine.py:441</span></div>
+    <div class="join">▼</div>
+    <div class="step"><span class="idx" style="background:var(--green)">5</span><div><div class="st">层内并发执行子任务</div><div class="sd">asyncio.gather + 每子任务独立 session，规避 IllegalStateChange</div></div><span class="side">execution_engine.py:509-512</span></div>
+    <div class="join">▼</div>
+    <div class="step"><span class="idx" style="background:var(--amber)">6</span><div><div class="st">IoA /task → 结果校验 → 自愈</div><div class="sd">三层校验 + 断路器 + LLM 纯文本兜底；警告写入输出</div></div><span class="side">execution_engine.py:2119-2129</span></div>
+    <div class="join">▼</div>
+    <div class="step"><span class="idx" style="background:var(--green)">7</span><div><div class="st">落库 + 项目收敛 + 知识沉淀</div><div class="sd">写文件 → 沙箱验证 → _finalize_project → 证据入库</div></div><span class="side">execution_engine.py:1169,1251</span></div>
+  </div>
+  <div class="callout ok"><span class="t">关键设计点</span>意图解析在调几十秒的 LLM 前显式 <code>db.commit()</code> 结束只读事务（<code>intent_parser.py:172-179</code>），否则并发提交会占满 DB 池、连健康检查都拿不到连接；进程崩溃后 <code>main.py:149-189</code> 以 Redis 心跳判活并补一次项目收敛，避免产物永远停在 building。</div>
+</section>
 
-      <section id="s6">
-        <h2><span class="sec-no">6</span>分层依赖方向：实测存在越界</h2>
-        <p>期望依赖单向流动（路由 → 用例 → 核心 → 数据），实测存在 core → api 的反向依赖：</p>
-        <table>
-          <thead><tr><th>越界</th><th>证据</th><th>说明</th></tr></thead>
-          <tbody>
-            <tr><td>core → api.v1.roles</td><td><code>core/role_sync.py:35-36</code></td><td>函数体内 from app.api.deps import async_session + from app.api.v1.roles import load_roles（最明确越界）</td></tr>
-            <tr><td>core → api.deps</td><td><code>execution_engine.py:423,1175,2186</code> 等</td><td>session 工厂放在 API 层，core 不得不反向引用</td></tr>
-            <tr><td>services → api.deps</td><td><code>intent_service.py:75,96</code>、<code>email_notifier.py:140</code></td><td>用例层同样依赖 API 层 session</td></tr>
-            <tr><td>未见</td><td>models → api/core/services Grep 无匹配</td><td>数据层保持干净</td></tr>
-          </tbody>
-        </table>
-        <div class="callout warn"><span class="t">推断（非实测）</span>session 工厂放在 API 层是历史选择，导致 core 无法完全脱离 FastAPI 独立复用/测试。修正方向：把 async_session 下沉到 app/db.py，再让 api/core/services 共同依赖它。</div>
-      </section>
+<section id="s5">
+  <h2><span class="sec-no">5</span>校验与守护体系（三层）</h2>
+  <table>
+    <thead><tr><th>层</th><th>文件</th><th>守什么</th><th>证据</th></tr></thead>
+    <tbody>
+      <tr><td>1 · 结果契约</td><td><code>core/validator.py:79-90</code></td><td>结构/类型/内容三层 + 语法检查</td><td><code>ValidationResult(passed/errors/warnings)</code></td></tr>
+      <tr><td>2 · 项目级规划</td><td><code>core/project_manifest.py:25-76,206-248</code></td><td>文件归属冲突/遗漏、跨文件 import、入口点</td><td>防"多 Agent 产物拼不成项目"</td></tr>
+      <tr><td>3 · 沙箱验证</td><td><code>core/sandbox.py:1174-1222,1350-1355</code></td><td>compile/import/typecheck/run + 容器隔离</td><td>未执行项记 degraded（:1194-1220）</td></tr>
+    </tbody>
+  </table>
+  <div class="callout info"><span class="t">补充守护</span>并发闸门 <code>concurrency.py:95-168,192-226</code>；启动 schema fail-fast <code>main.py:62-121</code>（含动态解析 alembic head <code>:44-59</code>）；多 worker 时 Redis 不可用直接拒绝启动 <code>:285-291</code>；孤儿任务心跳判活 <code>:149-189</code>。</div>
+</section>
 
-      <section id="s7">
-        <h2><span class="sec-no">7</span>架构评估：优势 vs 代价</h2>
-        <div class="dual">
-          <div class="card"><h4 style="color:var(--green)">✓ 优势</h4>
-            <p><b>1. 统一装配 + DI</b>：main.py:393-416 + deps.py:34-42，路由统一 Depends(get_db)（intents.py:29）。推断：测试替换与事务边界清晰。</p>
-            <p><b>2. 多层守护不谎报通过</b>：validator.py:79-180、sandbox.py:1208-1222/1350-1355、execution_engine.py:2119-2129 区分未验证/降级/真通过。推断：防 LLM 生成代码的假阳性交付。</p>
-            <p><b>3. 并发与自愈恢复</b>：concurrency.py:11-24 两级闸门 + execution_engine.py:378-382 槽位 + main.py:148-188 孤儿心跳回收，支撑多 worker。</p>
-          </div>
-          <div class="card"><h4 style="color:var(--red)">△ 代价</h4>
-            <p><b>1. 反向依赖</b>：role_sync.py:35-36 等（见第 6 节）。推断：core 不可独立复用，分层不纯。</p>
-            <p><b>2. 执行引擎巨型化</b>：execution_engine.py 2516 行，_execute_subtask :1711-2227 单函数逾 500 行且嵌套多闭包，大量条件 UPDATE（:1606-1659 等）。推断：维护测试成本高。</p>
-            <p><b>3. 请求内同步 LLM</b>：intents.py:33-35 注明 120s×2 重试、前端 180s 超时，需 DB 幂等键兜底。推断：链路延迟与状态补偿复杂度上升。</p>
-          </div>
-        </div>
-      </section>
+<section id="s6">
+  <h2><span class="sec-no">6</span>分层依赖方向：从越界到清零</h2>
+  <div class="dual">
+    <div class="card" style="border-color:var(--line-strong)"><span class="tag" style="background:var(--red-soft);color:var(--red)">上一版（已修复）</span><h4>core → api 反向依赖</h4><p>session 工厂在 <code>app.api.deps</code>：core×3、services×4、main、websocket 反向引用；<code>load_roles</code> 住在路由文件里，role_sync 在函数体内延迟导入它。</p></div>
+    <div class="card" style="border-color:#c4e0d1"><span class="tag" style="background:var(--green-soft);color:var(--green)">当前实测</span><h4>导入清零</h4><p><code>grep -rn "from app\.api|import app\.api" app/core app/services app/models app/schemas</code> → <b>无匹配</b>。session 真源唯一化为 <code>app/db.py</code>。</p></div>
+  </div>
+  <div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/db.py:1-6 · 模块 docstring 写明动机</span></div><pre><code data-lang="python">"""数据库引擎与会话工厂——分层基座。
 
-      <section id="s8">
-        <h2><span class="sec-no">8</span>结论</h2>
-        <div class="callout ok"><span class="t">架构命题</span>IACP 的分层、DAG 编排、IoA 协议、三层知识库都服务于一个清晰命题：让不可靠的 LLM 输出，通过分层守护变成可信的软件工程产物。当前最值得关注的技术债是 core→api 反向依赖与执行引擎巨型化——不影响功能正确性，但持续抬高维护成本。</div>
-        <footer style="margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
-          <span>架构实现分析 · 生成于 analysis/IACP架构实现分析.md</span>
-          <span>互链：<a href="IACP基础层与领域模型演化分析.html">演化分析</a> · <a href="IACP第一性原理与设计巧思分析.html">第一性原理与巧思</a></span>
-        </footer>
-      </section>
+core / api / scripts 三层共同依赖本模块，core 层不得反向 import
+app.api.*（此前 async_session 定义在 app.api.deps，导致 core→api 反向
+依赖、core 无法脱离 FastAPI 复用）。路由依赖 get_db 仍在 app.api.deps。
+"""</code></pre></div>
+  <p><b>基座复用证据</b>：<code>app/db.py</code> 被 11 处引用——<code>api/deps.py</code>、<code>api/v1/websocket.py</code>、<code>main.py</code>、<code>core/audit.py</code>、<code>core/auth_middleware.py</code>、<code>core/execution_engine.py</code>、<code>core/role_sync.py</code>、<code>services/agent_service.py</code>、<code>email_notifier.py</code>、<code>intent_service.py</code>、<code>maintenance.py</code>。</p>
+  <div class="callout warn"><span class="t">兼容面残留（推断，非缺陷）</span><code>main.py:326</code> 仍从 <code>app.api.v1.roles</code> 导入 <code>load_roles</code>（经 <code>roles.py:8</code> re-export）。功能正确，但语义上可直接从 <code>app.core.role_sync</code> 导入，可作下一轮小清理点。</div>
+</section>
+
+<section id="s7">
+  <h2><span class="sec-no">7</span>架构评估：优势 vs 代价</h2>
+  <div class="dual">
+    <div class="card" style="border-color:#c4e0d1"><span class="tag" style="background:var(--green-soft);color:var(--green)">优势</span><h4>四条，均有代码依据</h4><ul class="check">
+      <li>统一装配 + 单一 session 真源：<code>main.py:394-417</code>、<code>db.py:35-38</code></li>
+      <li>多层守护且不谎报通过：<code>validator.py:79-180</code>、<code>sandbox.py:1194-1220</code></li>
+      <li>并发与崩溃恢复：<code>concurrency.py:192-226</code>、<code>main.py:149-189</code></li>
+      <li>重构兼容：re-export + 测试 patch 点统一迁移（<code>c7dbe72</code>）</li>
+    </ul></div>
+    <div class="card" style="border-color:var(--line-strong)"><span class="tag" style="background:var(--red-soft);color:var(--red)">代价</span><h4>三条，均有代码依据</h4><ul class="check">
+      <li>执行引擎巨型化：<code>execution_engine.py</code> 2516 行，<code>_execute_subtask :1711</code> 逾 500 行</li>
+      <li>请求内同步 LLM 延迟：120s×2 重试，需幂等键 + <code>fail_stale_parsing_intents</code></li>
+      <li>兼容 re-export 形成双导入面：同一对象有"新真源"与"历史别名"两条路径</li>
+    </ul></div>
+  </div>
+</section>
+
+<section id="s8">
+  <h2><span class="sec-no">8</span>结论</h2>
+  <div class="callout ok"><span class="t">一句话</span>IACP 的架构服务于一个清晰命题：<b>让不可靠的 LLM 输出，通过分层守护变成可信的软件工程产物</b>。分层、DAG 编排、IoA 协议、三层知识库都是这一命题的直接结果。本轮最重要的变化是分层纯化落地——DB 基座下沉、角色加载器下沉、core/services 对 api 导入清零，上一版报告的技术债已被偿还；当前主要技术债转为执行引擎巨型化与兼容 re-export 的双导入面。</div>
+  <footer style="margin-top:70px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+    <span>IACP 架构实现分析 · 生成于 docs/文档汇编/07_架构实现分析.md</span>
+    <span><a href="IACP基础层与领域模型演化分析.html">演化分析</a> · <a href="IACP第一性原理与设计巧思分析.html">第一性原理与巧思</a></span>
+  </footer>
+</section>
+
+</div>
 
     </div>
-
   </main>
 </div>
 <script>

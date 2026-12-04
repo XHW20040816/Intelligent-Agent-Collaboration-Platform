@@ -1,9 +1,20 @@
 <!doctype html>
+<!--
+  ============================================================
+  UOM 深度项目分析 · HTML 报告骨架模板
+  用法：复制本文件为新报告，然后：
+    1. 替换 <header class="hero"> 内的标题/结论/元信息
+    2. 替换 <div class="content"> 内的 <section> 内容
+    3. 保留 style 与 script 原样（组件样式与 JS 已齐备） → 注意：本注释内不得出现裸 script 文本，否则校验脚本会误判
+    4. 改 <title> 与页脚报告名
+  完成后必须执行 SKILL.md Step 6 的校验命令。
+  ============================================================
+-->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>第一性原理与设计巧思分析 · IACP 深度项目分析</title>
+<title>IACP 第一性原理与设计巧思分析</title>
 <style>
 :root{
   --bg:#f3f5f4; --surface:#ffffff; --surface-subtle:#f7f8f7;
@@ -153,129 +164,138 @@ td code,li code,p code{font-family:var(--mono);font-size:12px;background:#e9efec
   <aside class="toc">
     <div class="brand">
       <div class="brand-mark">IACP</div>
-      <div><strong>第一性原理与设计巧思分析</strong><span>深度项目分析 · 2026-12-03</span></div>
+      <div><strong>第一性原理与巧思</strong><span>深度项目分析 · 2026-12-03</span></div>
     </div>
     <nav id="tocNav"></nav>
   </aside>
   <main>
-    <header class="hero">
-      <div class="wrap">
-        <div class="kicker">First Principles · 第一性原理与设计巧思</div>
-        <h1>让不可靠的 LLM，可靠地操作系统化业务</h1>
-        <p>回到不可再分的基本事实，再推导哪些设计是必然——以及代码里那些"看起来过度设计"的机制到底防住了什么。</p>
-        <div class="meta">
-          <span class="chip">根本问题 <b>LLM 概率输出 → 确定性业务</b></span>
-          <span class="chip">巧思 <b>13 项 / 7 层</b></span>
-          <span class="chip">方法 <b>第一性原理 + 逐层深挖</b></span>
-          <span class="chip">日期 <b>2026-12-03</b></span>
-        </div>
-        <div class="conclusion"><b>结论先行：</b>系统面对三条不可再分的基本事实——LLM 输出不可信、分布式状态会不一致、外部依赖随时会挂。沙箱、自愈、并发、审计、安全边界的一系列"过度设计"都是这三条事实的直接后果。诚实记录一处文档与实现不符：降级链文档写 description_only，实现是 LLM 纯文本兜底。</div>
-      </div>
-    </header>
+<header class="hero">
+  <div class="wrap">
+    <div class="kicker">Deep Project Analysis · 角度三 + 四</div>
+    <h1>IACP 第一性原理与设计巧思分析</h1>
+    <p>这个系统在为谁解决什么不可回避的问题？代码里哪些设计防住了不可靠性、支撑了可演化性？为什么它们必然存在？</p>
+    <div class="meta">
+      <span class="chip">根本问题 <b>不可靠 LLM → 可靠软件工程产物</b></span>
+      <span class="chip">基本事实 <b>4 条</b></span>
+      <span class="chip">巧思 <b>18 项 · 覆盖 11 层</b></span>
+    </div>
+    <div class="conclusion"><b>结论先行：</b>四条不可再分的基本事实——LLM 输出不可信、分布式状态会不一致、外部依赖随时会挂、未经验证不等于验证通过——推导出沙箱、自愈、并发、审计、安全、密钥、基座等 18 项巧思。上一版报告指出的两处边界（KMS 未接线、降级链文档失实）已被修复；剩余边界如实记录。</div>
+  </div>
+</header>
 
-    <div class="content">
+<div class="content">
 
-      <section id="s1">
-        <h2><span class="sec-no">1</span>根本问题与四条基本事实</h2>
-        <div class="callout red"><span class="t">根本问题</span>不可靠的 LLM 要在没有人实时兜底的情况下，可靠地完成有副作用的软件工程任务（写文件、起进程、多人协作、留审计）。LLM 的本质是概率生成——IACP 的全部架构重量，都是为了把这种概率性"驯化"成确定性业务结果。</div>
-        <div class="grid2">
-          <div class="card"><span class="tag" style="background:var(--red-soft);color:var(--red)">F1</span><h4>LLM 输出不可信，必须由外部约束兜底</h4><p><b>推翻的表面答案：</b>"提示词写好就能拿到干净 JSON/正确代码"。现实：会输出 markdown 围栏 JSON、重复 node_id、两子任务写同一文件、把 @技能名 当任务抄写。证据 <code>intent_parser.py:72-95,98-132,187-198</code></p></div>
-          <div class="card"><span class="tag" style="background:var(--blue-soft);color:var(--blue)">F2</span><h4>分布式状态会不一致，须用原子操作+流水推导</h4><p><b>推翻的表面答案：</b>"用内存计数/锁就够了"。现实：多 worker、崩溃、并发重试使内存状态失真；必须 Redis Lua 原子改态、可过期租约、条件 UPDATE、prev_hash 链。证据 <code>self_healing.py:112-149</code>、<code>audit_chain.py:27-46</code></p></div>
-          <div class="card"><span class="tag" style="background:var(--amber-soft);color:var(--amber)">F3</span><h4>外部依赖随时会挂，失败方向按业务语义选择</h4><p><b>推翻的表面答案：</b>"依赖挂了统一报错/统一放行"。现实：安全扫描挂了必须拒绝（fail-closed），限流挂了必须放行（fail-open），知识库挂了当无上下文继续。证据 <code>virus_scan.py:42-55</code>、<code>self_healing.py:147-149</code></p></div>
-          <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">F4</span><h4>未经验证 ≠ 验证通过，失败要如实上报</h4><p><b>推翻的表面答案：</b>"returncode=0 就是成功、跳过检查就是没问题"。现实：没做的检查标记 degraded，声明服务却退出的判失败，链上日志要能事后检测篡改。证据 <code>sandbox.py:1184-1222,818-890</code></p></div>
-        </div>
-      </section>
+<section id="s1">
+  <h2><span class="sec-no">1</span>根本问题与四条基本事实</h2>
+  <div class="callout info"><span class="t">根本问题（一句话）</span><b>不可靠的 LLM 要在没有人实时兜底的情况下，可靠地完成有副作用的软件工程任务（写文件、起进程、多人协作、留审计）。</b> LLM 的本质是概率生成：可能返回非 JSON、写重复文件、生成泄密代码、调用失败、多 Agent 互相覆盖——IACP 的全部架构重量，都是为了把概率性输出"驯化"成确定性业务结果。</div>
+  <div class="grid2">
+    <div class="card"><span class="tag" style="background:var(--red-soft);color:var(--red)">F1 · 本体/能力</span><h4>LLM 输出不可信，必须由外部约束兜底</h4><p><b>推翻的表面答案</b>："提示词写得好就能拿到干净 JSON/正确代码"。现实：markdown 围栏、重复 node_id、多任务写同一文件、@技能名被当任务抄写。<br><code>intent_parser.py:72-95,187-198</code></p></div>
+    <div class="card"><span class="tag" style="background:var(--amber-soft);color:var(--amber)">F2 · 工程/状态</span><h4>分布式状态会不一致，须用原子操作与流水推导</h4><p><b>推翻的表面答案</b>："用内存计数/锁就够了"。现实：多 worker、进程崩溃、并发重试让内存失真，必须 Lua 原子改态、可过期租约、条件 UPDATE、prev_hash 链。<br><code>concurrency.py:192-226</code>、<code>audit_chain.py:27-46</code></p></div>
+    <div class="card"><span class="tag" style="background:var(--blue-soft);color:var(--blue)">F3 · 外部依赖</span><h4>外部依赖随时会挂，失败方向按业务语义选择</h4><p><b>推翻的表面答案</b>："依赖挂了就统一报错/统一放行"。现实：安全扫描挂了必须拒绝，限流组件挂了必须放行，知识库挂了当无上下文继续。<br><code>virus_scan.py:42-55</code>、<code>knowledge_base.py:53-82</code></p></div>
+    <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">F4 · 认知/验证</span><h4>未经验证不等于验证通过，失败要如实上报</h4><p><b>推翻的表面答案</b>："returncode=0 就是成功，跳过检查就是没问题"。现实：没做的检查标 skipped/degraded，声明服务却退出的判失败，链上日志要能检测篡改。<br><code>sandbox.py:1184-1222</code></p></div>
+  </div>
+</section>
 
-      <section id="s2">
-        <h2><span class="sec-no">2</span>巧思全景（点击展开 · 按层）</h2>
-        <p class="lead">共 13 项巧思，覆盖自愈、沙箱、并发、审计、安全边界、调度、存储 7 层。每项含代码证据与"为什么必然"。</p>
+<section id="s2">
+  <h2><span class="sec-no">2</span>设计巧思全景 · 自愈 / 沙箱 / 并发</h2>
+  <div class="clever">
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">1</span><span class="cv-t">Lua 原子改态 + generation 令牌防过期探测覆盖</span><span class="cv-f">self_healing.py:112-219</span><span class="toggle">+</span></div><div class="cv-b"><p>断路器状态唯一来源是 Redis（多进程共享）；<code>acquire_request</code> Lua 原子改态；<code>record_success/failure</code> 用 <code>probe_token</code> 防过期探测覆盖，避免旧探测把已重新熔断的 Agent 误判恢复。</p><div class="why"><b>为什么必然：</b>服务 F2——并发重试时的过期探测会让状态倒退，必须用原子操作 + 版本令牌推导，而非本地内存。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">2</span><span class="cv-t">降级链 ["code_agent", None]：LLM 纯文本兜底（文档已对齐）</span><span class="cv-f">self_healing.py:249-269</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/self_healing.py</span></div><pre><code data-lang="python">DEGRADATION_CHAIN = {
+    "full_cycle": ["code_agent", None],
+    "code_generation": [None],
+    ...
+}</code></pre></div><p><code>None</code> 表示不走 Agent 协议、直接由 LLM 纯文本执行，作为最终兜底。<b>本轮修复</b>：<code>:7-8</code> docstring 与 README 已改为"LLM 纯文本兜底"，与实现一致。</p><div class="why"><b>为什么必然：</b>服务 F3——所有 Agent 都挂掉时仍要有产出；降级语义必须诚实写在文档里，否则后来者按不存在的 description_only 排障。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">3</span><span class="cv-t">自适应重试：降温度 + 简化 prompt 但不截断任务描述</span><span class="cv-f">self_healing.py:275-339</span><span class="toggle">+</span></div><div class="cv-b"><p><code>temp = min(0.3 + attempt * 0.15, 0.9)</code>；<code>simplify_prompt</code> 只追加指令，不截断输入。</p><div class="why"><b>为什么必然：</b>服务 F1——重试策略本身不能引入新的信息丢失，粗暴截断会让越重试越离谱。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">4</span><span class="cv-t">环境变量白名单：生成代码即使执行也拿不到密钥</span><span class="cv-f">sandbox.py:255-281</span><span class="toggle">+</span></div><div class="cv-b"><p>白名单只含 PATH / PATHEXT / SYSTEMROOT / HOME 等；刻意不含 <code>DATABASE_URL</code>、<code>OPENAI_API_KEY</code>、<code>JWT_SECRET_KEY</code>、<code>AGENT_TOKEN</code>。</p><div class="why"><b>为什么必然：</b>服务 F1 + F3——LLM 输出不可信且执行不可逆，必须从环境层面做能力剥夺（capability deprivation）。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">5</span><span class="cv-t">verified / degraded / skipped 三态如实记录</span><span class="cv-f">sandbox.py:1190-1222</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/sandbox.py</span></div><pre><code data-lang="python">result.degraded.append("沙箱验证已关闭，未做编译验证")
+result.degraded.append(f"暂不支持 {lang} 的编译验证")
+result.ok = all(s.ok for s in result.stages)</code></pre></div><p>目录不存在、沙箱关闭、不支持的语言都标 degraded；各阶段自报的"没验到"统一收进 <code>result.degraded</code>。</p><div class="why"><b>为什么必然：</b>服务 F4——"没验证"与"验证通过"必须可区分，否则项目页会显示一个从来没跑过的"编译验证通过"。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">6</span><span class="cv-t">启动判据不迷信 returncode</span><span class="cv-f">sandbox.py:818-1019</span><span class="toggle">+</span></div><div class="cv-b"><p>声明了启动服务的代码若 returncode=0 直接退出判为失败；"超时仍存活=成功 / 声明服务却退出=失败 / 无启动块=degraded"。</p><div class="why"><b>为什么必然：</b>服务 F4——表面信号（退出码）不足以证明业务事实（服务在跑）。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">7</span><span class="cv-t">严格模式下容器不可用即拒绝</span><span class="cv-f">sandbox.py:436-443</span><span class="toggle">+</span></div><div class="cv-b"><p><code>SANDBOX_DOCKER_ISOLATION=on</code> 时容器启动失败直接拒绝，不退回非隔离执行。</p><div class="why"><b>为什么必然：</b>服务 F3——安全边界必须 fail-closed，不能"扫描器挂了反而放行"。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">8</span><span class="cv-t">Redis 租约有序集替代 INCR/DECR 计数器</span><span class="cv-f">concurrency.py:192-226</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">Lua · _ACQUIRE_LUA</span></div><pre><code data-lang="python">redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
+if redis.call('ZCARD', key) &gt;= limit then return 0 end
+redis.call('ZADD', key, now + lease, ARGV[1])</code></pre></div><p>分数存"租约到期时间戳"，每 lease/3 续一次；进程崩溃后条目在下次抢配额时被清掉，配额自动回收。</p><div class="why"><b>为什么必然：</b>服务 F2——INCR/DECR 在崩溃时永久泄漏配额，必须用以可过期租约推导当前占用。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">9</span><span class="cv-t">asyncio.shield 防漏 release + 等待期心跳</span><span class="cv-f">concurrency.py:95-168</span><span class="toggle">+</span></div><div class="cv-b"><p>等待 Semaphore 时被取消，finally 里的 release 不会误释放别人的槽位；<code>on_wait</code> 在排队期间按 tick 续任务心跳，避免被看门狗误判孤儿（<code>:103-104</code>）。</p><div class="why"><b>为什么必然：</b>服务 F2——并发状态一致性需要精确的获取/释放配对，且等待期不能丢失活性信号。</div></div></div>
+  </div>
+</section>
 
-        <h3>自愈容错层</h3>
-        <div class="clever">
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">1</span><span class="cv-t">Lua 原子改态 + generation 令牌防过期探测覆盖</span><span class="cv-f">self_healing.py:112-219</span><span class="toggle">+</span></div><div class="cv-b"><p>断路器状态唯一来源是 Redis（多进程共享）；acquire_request 用 Lua 原子改态，record_success/failure 用 probe_token 防止过期探测结果覆盖新状态。</p><div class="why"><b>为什么必然：</b>服务 F2——并发重试时旧探测成功可能把已重新熔断的 Agent 误判恢复，必须用原子操作+版本令牌推导。</div></div></div>
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">2</span><span class="cv-t">降级链 ["code_agent", None]：LLM 纯文本兜底</span><span class="cv-f">self_healing.py:248-268</span><span class="toggle">+</span></div><div class="cv-b"><p>所有 Agent 全挂时降级为直接调用 LLM 输出纯文本，任务不至于完全失败。⚠ 实测：docstring :7 与 README.md:36 写 description_only，实际 DEGRADATION_CHAIN 无此级。</p><div class="why"><b>为什么必然：</b>服务 F3——外部依赖全挂时仍要优雅降级，至少有产出。</div></div></div>
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">3</span><span class="cv-t">自适应重试：降温度 + 简化 prompt 但不截断描述</span><span class="cv-f">self_healing.py:275-339</span><span class="toggle">+</span></div><div class="cv-b"><p>temp=min(0.3+attempt*0.15, 0.9)；simplify_prompt 只追加指令不截断输入。</p><div class="why"><b>为什么必然：</b>服务 F1——简化 prompt 时粗暴截断会把任务描述切掉，越重试越离谱，重试策略本身不能引入新信息丢失。</div></div></div>
-        </div>
+<section id="s3">
+  <h2><span class="sec-no">3</span>设计巧思全景 · 审计 / 安全 / 调度 / 存储</h2>
+  <div class="clever">
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">10</span><span class="cv-t">审计哈希链 + purge 锚点</span><span class="cv-f">audit_chain.py:27-108</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/services/audit_chain.py</span></div><pre><code data-lang="python">return hashlib.sha256(
+    f"{prev_hash}|{_canonical(row)}".encode("utf-8")
+).hexdigest()</code></pre></div><p>链顺序由 <code>prev_hash</code> 指针决定而非 <code>created_at</code>；回放时 hash 不符报篡改，断链报缺失；purge 后锚点落 system_config，从链头截断续接。</p><div class="why"><b>为什么必然：</b>服务 F2 + F4——审计是"状态流水"，事后可验证依赖哈希链；保留期清理不能破坏链可验证性。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">11</span><span class="cv-t">失败方向按业务语义分流（fail-closed / fail-open）</span><span class="cv-f">virus_scan.py / device_risk.py / self_healing.py</span><span class="toggle">+</span></div><div class="cv-b"><table><thead><tr><th>组件</th><th>失败方向</th><th>理由</th></tr></thead><tbody><tr><td>病毒扫描</td><td>503 拒绝上传</td><td>安全边界不能放行</td></tr><tr><td>设备风险</td><td>high/100</td><td>未知设备按最高风险</td></tr><tr><td>断路器</td><td>按 CLOSED 放行</td><td>不让限流组件成单点</td></tr><tr><td>知识库</td><td>该层降级为空</td><td>增强项不能阻断主需求</td></tr></tbody></table><div class="why"><b>为什么必然：</b>服务 F3——失败方向不是技术问题，是业务语义选择：安全相关 fail-closed，可用性相关 fail-open。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">12</span><span class="cv-t">结构化错误与显式触发词</span><span class="cv-f">skill_loader.py / validator.py:42-74</span><span class="toggle">+</span></div><div class="cv-b"><p>用显式 <code>@技能名</code> 而非关键词猜测；<code>resolve_triggers</code> 返回 <code>(matched, unknown)</code>；上游失败时下游给出 <code>blocked</code> 与错误文案；<code>ValidationResult(passed/errors/warnings)</code> 让校验可解释。</p><div class="why"><b>为什么必然：</b>服务 F1——LLM 行为必须可预期可解释，不能把无关 prompt 静默塞进上下文。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">13</span><span class="cv-t">竞速择优 + Beta 平滑</span><span class="cv-f">agent_race.py:89-140 / agent_metrics.py:19-23</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/agent_race.py</span></div><pre><code data-lang="python">best = sorted(winners, key=lambda r: (r.warnings, len(_signature(r.output))))[0]
+# Beta(alpha, beta) 先验平滑
+return (successes + a) / (attempts + a + b)</code></pre></div><p>多 Agent 并行执行，按 (warnings, signature_len) 取最优并结构化合并冲突文件；成功率用 Beta 先验平滑避免低样本抖动。</p><div class="why"><b>为什么必然：</b>服务 F1 + F2——不可靠输出需多源校验，统计信号需平滑后才可作为调度依据。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">14</span><span class="cv-t">软删除 + 保留期回收站</span><span class="cv-f">storage.py:63-306</span><span class="toggle">+</span></div><div class="cv-b"><p>本地 <code>trash/</code> + <code>manifest.json{purge_at}</code>；OSS <code>copy_object + delete_object</code> + 生命周期规则（<code>:257-294</code>）。</p><div class="why"><b>为什么必然：</b>服务 F4——不可逆操作必须留恢复窗口，误删不是"下次注意"能解决的。</div></div></div>
+  </div>
+</section>
 
-        <h3>沙箱与验证层</h3>
-        <div class="clever">
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">4</span><span class="cv-t">环境变量白名单：生成代码即使执行也拿不到密钥</span><span class="cv-f">sandbox.py:255-281</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/sandbox.py:259-263</span></div><pre><code data-lang="python">_ENV_ALLOWLIST = (
-    "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC",
-    "TEMP", "TMP", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS",
-    "LANG", "LC_ALL", "HOME", "USERPROFILE",
-)
-# 刻意不含 DATABASE_URL / OPENAI_API_KEY / JWT_SECRET_KEY / AGENT_TOKEN</code></pre></div><div class="why"><b>为什么必然：</b>服务 F1+F3——LLM 输出不可信且执行不可逆，必须从环境层面做能力剥夺（capability deprivation）。</div></div></div>
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">5</span><span class="cv-t">verified / degraded / skipped 三态如实记录</span><span class="cv-f">sandbox.py:93-161,1184-1222</span><span class="toggle">+</span></div><div class="cv-b"><p>目录不存在、关闭、语言不支持、动态 import 无法静态解析均记 degraded，不做 run 记 degraded；全阶段 ok 才 ok（:1350-1355）。</p><div class="why"><b>为什么必然：</b>服务 F4——把"没验证"当"通过"是假阳性交付。</div></div></div>
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">6</span><span class="cv-t">启动判据不迷信 returncode</span><span class="cv-f">sandbox.py:818-890</span><span class="toggle">+</span></div><div class="cv-b"><p>超时仍存活=成功、声明服务却退出=失败、无启动块=degraded；JS 侧同理（:958-1019）。</p><div class="why"><b>为什么必然：</b>服务 F4——表面信号（退出码）不足以证明业务事实（服务在跑），需多重判据。</div></div></div>
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--amber)">7</span><span class="cv-t">严格模式下容器不可用即拒绝执行</span><span class="cv-f">sandbox.py:436-443 / container.py</span><span class="toggle">+</span></div><div class="cv-b"><p>SANDBOX_DOCKER_ISOLATION=on 时容器启动/attach 失败直接拒绝，不退回非隔离执行。</p><div class="why"><b>为什么必然：</b>服务 F3——安全边界必须 fail-closed，不能静默降级。</div></div></div>
-        </div>
+<section id="s4">
+  <h2><span class="sec-no">4</span>设计巧思全景 · 密钥 / 基座 / 启动治理（本轮新增）</h2>
+  <div class="clever">
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">15</span><span class="cv-t">KMS Provider 协议 + 默认零改动接线</span><span class="cv-f">kms.py:23-103 / jwt_keys.py:36-42</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/core/kms.py</span></div><pre><code data-lang="python">class KMSProvider(Protocol):
+    def load_ring(self) -&gt; list[dict]: ...
+    def store_ring(self, entries: list[dict]) -&gt; None:
+        """只读后端抛 NotImplementedError"""</code></pre></div><p>Protocol 定义读写契约，FileKMS / EnvKMS 两种实现，build_provider 工厂按配置选择；jwt_keys 在读环、写环、缓存 token、轮换四处接入，未配置时保持原 env→file→单密钥优先级。</p><div class="why"><b>为什么必然：</b>服务 F3 + F4——密钥存放是外部依赖，必须可插拔；"不可持久化"（env）要用 NotImplementedError 显式暴露而非静默失败；默认零改动保证既有部署不被升级打断。<b>闭环</b>：f4f07f2 已把上一版报告标注的"未接线孤岛"接入主链路。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">16</span><span class="cv-t">JWT 密钥环 kid + 全环校验 + 跨进程轮换锁</span><span class="cv-f">jwt_keys.py:83-321</span><span class="toggle">+</span></div><div class="cv-b"><p>签发只用 active key 并把 kid 写 header；校验按 kid 优先遍历全环，旧 token 过渡期仍有效；<code>_normalize</code> 强制恰好一个 active；<code>O_EXCL</code> 文件锁 + <b>拿锁后重读</b>避免多 worker 重复轮换；写盘走 tmp + chmod 600 + os.replace。</p><div class="why"><b>为什么必然：</b>服务 F2 + F4——密钥轮换是跨进程状态变更，必须原子化且可验证；配置错误（多个 active）不能悄悄选一个，必须归一化并告警。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">17</span><span class="cv-t">DB 基座下沉 + re-export 兼容重构</span><span class="cv-f">db.py:1-38 / deps.py:8 / role_sync.py:20</span><span class="toggle">+</span></div><div class="cv-b"><p>把 engine/async_session/连接池配置从 API 层抽成纯基座；load_roles 从路由文件下沉 core；旧位置保留 <code>noqa: F401</code> re-export，测试 patch 点统一迁移。实测 core/services 对 api 导入清零。</p><div class="why"><b>为什么必然：</b>服务 F4——架构约束要成为可验证事实（导入清零可 grep 证明），同时重构不能破坏既有调用方；re-export 让"内部换骨、外部无感"成为可执行迁移策略。</div></div></div>
+    <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">18</span><span class="cv-t">启动 fail-fast + 风险显式化</span><span class="cv-f">main.py:44-59,62-146,149-189</span><span class="toggle">+</span></div><div class="cv-b"><p>迁移版本用 <code>_alembic_head()</code> 运行时解析；缺表/缺列/版本不符直接拒绝启动；多 worker 时 Redis 不可用直接拒绝；空库且无引导令牌时打印"第一个注册者会成为管理员"警告；孤儿任务用 Redis 心跳（而非锁 TTL）判活并补收敛。</p><div class="why"><b>为什么必然：</b>服务 F2 + F4——带病启动会让错误以"业务 500"的形式持续伪装，比直接退出危险；危险默认配置必须被说出来而不是靠文档提醒。</div></div></div>
+  </div>
+</section>
 
-        <h3>并发与状态层</h3>
-        <div class="clever">
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">8</span><span class="cv-t">Redis 租约有序集替代 INCR/DECR 计数器</span><span class="cv-f">concurrency.py:192-312</span><span class="toggle">+</span></div><div class="cv-b"><p>Lua ZREMRANGEBYSCORE/ZADD 实现可过期租约；Redis 不可用 yield False 降级，degraded+=1，丢租约告警。注释说明比 INCR/DECR 安全。</p><div class="why"><b>为什么必然：</b>服务 F2——进程崩溃后 INCR 计数永不归还，配额泄漏会让所有任务卡死，必须用可过期租约推导。</div></div></div>
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">9</span><span class="cv-t">asyncio.shield 防漏 release</span><span class="cv-f">concurrency.py:95-159</span><span class="toggle">+</span></div><div class="cv-b"><p>acquire 用 shield(pending) 分片等待 + on_wait 心跳，超时抛 ConcurrencyWaitTimeout；finally 处理取消/唤醒竞争避免漏 release。</p><div class="why"><b>为什么必然：</b>服务 F2——等待 Semaphore 时被取消，release 可能误放别人的槽位或漏放，闸门计数必须精确配对。</div></div></div>
-        </div>
+<section id="s5">
+  <h2><span class="sec-no">5</span>巧思 → 基本事实映射表（闭环）</h2>
+  <table>
+    <thead><tr><th>巧思</th><th>层</th><th>基本事实</th><th>巧思</th><th>层</th><th>基本事实</th></tr></thead>
+    <tbody>
+      <tr><td>1 Lua 原子改态</td><td>自愈</td><td>F2</td><td>10 审计哈希链</td><td>审计</td><td>F2, F4</td></tr>
+      <tr><td>2 降级链 LLM 兜底</td><td>自愈</td><td>F3</td><td>11 失败方向分流</td><td>安全边界</td><td>F3</td></tr>
+      <tr><td>3 重试不截断描述</td><td>自愈</td><td>F1</td><td>12 结构化错误</td><td>可解释性</td><td>F1</td></tr>
+      <tr><td>4 环境变量白名单</td><td>沙箱</td><td>F1, F3</td><td>13 竞速 + Beta</td><td>调度</td><td>F1, F2</td></tr>
+      <tr><td>5 verified/degraded</td><td>沙箱</td><td>F4</td><td>14 软删除回收站</td><td>存储</td><td>F4</td></tr>
+      <tr><td>6 不迷信 returncode</td><td>沙箱</td><td>F4</td><td>15 KMS Provider</td><td>密钥</td><td>F3, F4</td></tr>
+      <tr><td>7 容器 fail-closed</td><td>沙箱</td><td>F3</td><td>16 密钥环 + 轮换锁</td><td>密钥</td><td>F2, F4</td></tr>
+      <tr><td>8 租约有序集</td><td>并发</td><td>F2</td><td>17 DB 基座 + re-export</td><td>基座</td><td>F4</td></tr>
+      <tr><td>9 shield + 等待期心跳</td><td>并发</td><td>F2</td><td>18 启动 fail-fast</td><td>启动治理</td><td>F2, F4</td></tr>
+    </tbody>
+  </table>
+  <div class="callout ok"><span class="t">覆盖</span>11 层（自愈、沙箱、并发、审计、安全边界、可解释性、调度、存储、密钥、基座、启动治理），远超"≥3 层"要求；每一项都能回指一条基本事实——<b>没有服务基本事实的设计在这里不被算作巧思</b>。</div>
+</section>
 
-        <h3>审计与可追溯层</h3>
-        <div class="clever">
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">10</span><span class="cv-t">审计哈希链 + purge 锚点</span><span class="cv-f">audit_chain.py:27-156</span><span class="toggle">+</span></div><div class="cv-b"><div class="codebox"><div class="bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="fname">app/services/audit_chain.py:45-46</span></div><pre><code data-lang="python">def compute_hash(prev_hash: str, row: AuditLog) -&gt; str:
-    return hashlib.sha256(f"{prev_hash}|{_canonical(row)}".encode("utf-8")).hexdigest()</code></pre></div><p>verify 按 prev_hash 指针重放（不按 created_at，避免归档打乱顺序），hash mismatch 报 broken_at；purge 只从链头截断并把新锚点落 system_config。</p><div class="why"><b>为什么必然：</b>服务 F2+F4——审计是状态流水，事后可验证依赖哈希链；保留期清理不能破坏链可验证性。</div></div></div>
-        </div>
+<section id="s6">
+  <h2><span class="sec-no">6</span>诚实边界与代价</h2>
+  <div class="grid2">
+    <div class="card"><span class="tag" style="background:var(--red-soft);color:var(--red)">仍需关注</span><ul class="check">
+      <li>执行引擎巨型化：2516 行，_execute_subtask 逾 500 行</li>
+      <li>无 <code>blocked_reasons</code> 字段：代码中对应 blocked 列表与 matched/unknown</li>
+      <li>无显式"ID 永不复用"策略：UUID 天然不复用但属隐式保障（推断）</li>
+      <li>兼容 re-export 双导入面：main.py:326 仍走 api.v1.roles</li>
+    </ul></div>
+    <div class="card"><span class="tag" style="background:var(--green-soft);color:var(--green)">本轮已修复</span><ul class="check">
+      <li>~~降级链文档失实~~ → :7-8 与 README 已对齐（c7dbe72）</li>
+      <li>~~KMS 未接线~~ → 已接入读写链路 + 3 项集成测试（f4f07f2）</li>
+      <li>~~core→api 反向依赖~~ → DB 基座下沉、导入清零（c7dbe72）</li>
+      <li>~~测试数字三处口径不一~~ → 统一为 66 文件 / 510 用例</li>
+    </ul></div>
+  </div>
+</section>
 
-        <h3>安全边界与可解释性层</h3>
-        <div class="clever">
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--red)">11</span><span class="cv-t">失败方向按业务语义分流（fail-closed / fail-open）</span><span class="cv-f">多文件</span><span class="toggle">+</span></div><div class="cv-b"><table><thead><tr><th>组件</th><th>方向</th><th>证据</th></tr></thead><tbody><tr><td>病毒扫描</td><td>fail-closed→503 拒绝</td><td>virus_scan.py:42-55</td></tr><tr><td>设备风险</td><td>fail-closed→high/100</td><td>device_risk.py:75-77</td></tr><tr><td>断路器</td><td>fail-open→按 CLOSED 放行</td><td>self_healing.py:147-149</td></tr><tr><td>并发闸门</td><td>fail-open→yield False</td><td>concurrency.py:269-275</td></tr><tr><td>知识库</td><td>降级为空</td><td>knowledge_base.py:58-82</td></tr></tbody></table><div class="why"><b>为什么必然：</b>服务 F3——失败方向不是技术问题而是业务语义：安全相关 fail-closed，可用性相关 fail-open。</div></div></div>
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--green)">12</span><span class="cv-t">结构化错误 + 显式触发词</span><span class="cv-f">skill_loader / validator</span><span class="toggle">+</span></div><div class="cv-b"><p>resolve_triggers 返回 (matched, unknown)（skill_loader.py:134-157）；上游失败给出 blocked 列表 + error_message（execution_engine.py:536-545）；ValidationResult(passed/errors/warnings)（validator.py:42-74）。实测：app/ 中无 blocked_reasons 字段。</p><div class="why"><b>为什么必然：</b>服务 F1——关键词猜技能会把无关 prompt 塞进上下文且不可解释，LLM 行为必须可预期。</div></div></div>
-        </div>
+<section id="s7">
+  <h2><span class="sec-no">7</span>综合结论</h2>
+  <div class="callout ok"><span class="t">一句话还原</span>IACP 的设计巧思有一个共同特征：<b>每一处"看起来多余"的防御，背后都对应一条不可回避的基本事实</b>。沙箱白名单对应"LLM 不可信"，租约对应"分布式状态会乱"，哈希链对应"日志要能自证清白"，fail-closed/fail-open 分流对应"失败方向是业务决策而非技术默认"，KMS provider 对应"密钥存放是外部依赖"，DB 基座对应"架构约束应可验证而非靠自觉"。更难得的是，上一版分析指出的三处问题在最后两个提交中被逐条修复——<b>分析结论真正转化为了代码改进</b>。</div>
+  <footer style="margin-top:70px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+    <span>IACP 第一性原理与设计巧思分析 · 生成于 docs/文档汇编/09_第一性原理与设计巧思分析.md</span>
+    <span><a href="IACP架构实现分析.html">架构实现</a> · <a href="IACP基础层与领域模型演化分析.html">演化分析</a></span>
+  </footer>
+</section>
 
-        <h3>调度与存储层</h3>
-        <div class="clever">
-          <div class="cv"><div class="cv-h"><span class="cv-n" style="background:var(--blue)">13</span><span class="cv-t">竞速择优 + Beta 平滑 + 软删除回收站</span><span class="cv-f">agent_race.py / storage.py</span><span class="toggle">+</span></div><div class="cv-b"><p>竞速：多 Agent 并行，按 (warnings, signature_len) 排序取最优（agent_race.py:127-130）；成功率 Beta 平滑 (s+α)/(n+α+β)，attempts=0 不参与（agent_metrics.py:19-23,43-60）。存储：本地 trash/+manifest.json{purge_at}，OSS copy+delete+生命周期（storage.py:128-180,257-294）。</p><div class="why"><b>为什么必然：</b>服务 F1+F2+F4——不可靠输出需多源校验+平滑统计；不可逆操作必须留恢复窗口。</div></div></div>
-        </div>
-      </section>
-
-      <section id="s3">
-        <h2><span class="sec-no">3</span>巧思 → 基本事实映射闭环</h2>
-        <table>
-          <thead><tr><th>巧思</th><th>层</th><th>基本事实</th></tr></thead>
-          <tbody>
-            <tr><td>1 Lua 原子改态+generation 令牌</td><td>自愈</td><td>F2</td></tr>
-            <tr><td>2 降级链 LLM 兜底</td><td>自愈</td><td>F3</td></tr>
-            <tr><td>3 自适应重试不截断描述</td><td>自愈</td><td>F1</td></tr>
-            <tr><td>4 环境变量白名单</td><td>沙箱</td><td>F1, F3</td></tr>
-            <tr><td>5 verified/degraded 三态</td><td>沙箱</td><td>F4</td></tr>
-            <tr><td>6 启动判据不迷信 returncode</td><td>沙箱</td><td>F4</td></tr>
-            <tr><td>7 严格模式容器 fail-closed</td><td>沙箱</td><td>F3</td></tr>
-            <tr><td>8 租约有序集</td><td>并发</td><td>F2</td></tr>
-            <tr><td>9 shield 防漏 release</td><td>并发</td><td>F2</td></tr>
-            <tr><td>10 审计哈希链+锚点</td><td>审计</td><td>F2, F4</td></tr>
-            <tr><td>11 失败方向语义分流</td><td>安全边界</td><td>F3</td></tr>
-            <tr><td>12 结构化错误+显式触发词</td><td>可解释性</td><td>F1</td></tr>
-            <tr><td>13 竞速择优+Beta 平滑+回收站</td><td>调度/存储</td><td>F1, F2, F4</td></tr>
-          </tbody>
-        </table>
-        <div class="callout ok"><span class="t">闭环成立</span>13 项巧思全部可映射到至少一条基本事实，覆盖 7 层（要求 ≥8 项 / ≥3 层，满足）。每一处"看起来多余"的防御，背后都对应一条不可回避的事实。</div>
-      </section>
-
-      <section id="s4">
-        <h2><span class="sec-no">4</span>诚实边界与代价</h2>
-        <div class="callout warn"><span class="t">1. 文档与实现不符（实测）</span>self_healing.py:7 与 README.md:36 均写降级链含 description_only，实际 DEGRADATION_CHAIN 是 ["code_agent", None]（LLM 纯文本），无 description_only 这一级。建议统一文档。</div>
-        <div class="callout warn"><span class="t">2. KMS 抽象未落地</span>core/kms.py 定义 KMSProvider Protocol，但 git grep 仅命中 kms.py 自身，jwt_keys.py 未接入——"可插拔 KMS"是预留插槽而非运行链路。</div>
-        <div class="callout warn"><span class="t">3. 字段口径不一致</span>app/ 中无 blocked_reasons 字段（仅技能 SKILL.md 有 blocked_reason）；代码中对应的是 blocked 列表与结构化 code。无显式"ID 不复用"策略，UUID 天然不复用。</div>
-        <div class="callout red"><span class="t">4. 代价：执行引擎巨型化</span>execution_engine.py 2516 行，_execute_subtask 单函数逾 500 行且嵌套多个闭包——巧思集中在此，维护成本也集中在此。</div>
-      </section>
-
-      <section id="s5">
-        <h2><span class="sec-no">5</span>综合结论</h2>
-        <div class="callout ok"><span class="t">设计品质</span>IACP 的巧思有共同特征：从第一性原理推导设计的一致性。沙箱白名单对应"LLM 不可信"，租约对应"分布式状态会乱"，哈希链对应"日志要能自证清白"，fail-closed/fail-open 分流对应"失败方向是业务决策"。这是项目最值得肯定的工程品质。收尾时需修正文档口径（description_only）与未落地的 KMS 插槽——都不影响当前功能，但会误导后来者。</div>
-        <footer style="margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
-          <span>第一性原理与设计巧思分析 · 生成于 analysis/IACP第一性原理与设计巧思分析.md</span>
-          <span>互链：<a href="IACP架构实现分析.html">架构实现</a> · <a href="IACP基础层与领域模型演化分析.html">演化分析</a></span>
-        </footer>
-      </section>
+</div>
 
     </div>
-
   </main>
 </div>
 <script>
