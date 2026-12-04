@@ -1,13 +1,50 @@
-"""Worker 通用生命周期：信号处理、日志、优雅退出。"""
+"""Worker 通用生命周期：信号处理、心跳、日志、优雅退出。"""
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
+import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 from loguru import logger
 
 from app.config import settings
+from app.core.instance import install_log_context, instance_id
+
+# 心跳间隔与探针过期阈值（scripts/worker_healthcheck.py 读取同一组环境变量）
+HEARTBEAT_INTERVAL_SECONDS = 5.0
+DEFAULT_HEALTH_FILE = "/tmp/iacp-worker.health"
+
+
+def heartbeat_path() -> Path:
+    return Path(os.environ.get("WORKER_HEALTH_FILE", DEFAULT_HEALTH_FILE))
+
+
+def touch_heartbeat() -> None:
+    """刷新心跳文件。由事件循环内的协程调用，写失败不阻塞主循环。"""
+    path = heartbeat_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+    except OSError as exc:  # pragma: no cover - 只读根文件系统等异常环境
+        logger.debug(f"[Worker] 心跳写入失败（{path}）: {exc}")
+
+
+async def _heartbeat_loop(stop: asyncio.Event) -> None:
+    """周期性刷新心跳。
+
+    探针读的是这个文件的 mtime：事件循环被同步调用、锁等待或死循环阻塞时，
+    本协程无法被调度，心跳随之停止，readiness 判定副本不可用；
+    而 ``kill -0 1`` 在这种场景下依然通过，无法反映"进程活着但不干活"。
+    """
+    while not stop.is_set():
+        touch_heartbeat()
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=HEARTBEAT_INTERVAL_SECONDS)
+        except asyncio.TimeoutError:
+            pass
 
 
 def install_stop_handlers(stop: asyncio.Event) -> None:
@@ -25,12 +62,14 @@ def install_stop_handlers(stop: asyncio.Event) -> None:
 
 async def run_worker(kind: str, body: Callable[[asyncio.Event], Awaitable[None]]) -> None:
     """运行一个 Worker 主循环，直到收到停止信号或异常退出。"""
+    install_log_context()
     stop = asyncio.Event()
     install_stop_handlers(stop)
     logger.info(
-        f"[Worker] {kind} 启动（pid={__import__('os').getpid()}，"
+        f"[Worker] {kind} 启动（instance={instance_id()}，pid={os.getpid()}，"
         f"mode={settings.execution_mode}，bus={settings.event_bus}）"
     )
+    heartbeat = asyncio.create_task(_heartbeat_loop(stop), name="worker-heartbeat")
     try:
         await body(stop)
     except asyncio.CancelledError:
@@ -39,4 +78,11 @@ async def run_worker(kind: str, body: Callable[[asyncio.Event], Awaitable[None]]
         logger.exception(f"[Worker] {kind} 异常退出: {exc}")
         raise
     finally:
+        # 收到 SIGTERM 后先停止心跳（探针不再判为就绪），再退出当前任务。
+        stop.set()
+        heartbeat.cancel()
+        try:
+            await heartbeat
+        except (asyncio.CancelledError, Exception):
+            pass
         logger.info(f"[Worker] {kind} 已停止")

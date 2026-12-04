@@ -4,12 +4,21 @@ metadata:
   name: iacp-config
   namespace: iacp
 data:
+  # 生产模式：缺少 JWT_SECRET_KEY / BOOTSTRAP_ADMIN_TOKEN 等关键配置时
+  # 直接拒绝启动，而不是静默退化为进程内随机密钥或开放注册
+  ENVIRONMENT: production
   REDIS_URL: redis://redis:6379/0
   # 双执行面：Web 只路由，Flash/Pro 由独立 Worker 执行
   EXECUTION_MODE: external
   EVENT_BUS: kafka
+  # 生产必须使用托管 Kafka（或至少 3 broker 的自建集群，主题副本数 >= 3）；
+  # 多个地址用逗号分隔。下面的 kafka:9092 仅对应 infra-dev 演示集群。
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   KAFKA_CONSUMER_GROUP: iacp-pro
+  # 托管 Kafka 认证：PLAINTEXT / SASL_PLAINTEXT / SASL_SSL / SSL
+  KAFKA_SECURITY_PROTOCOL: PLAINTEXT
+  KAFKA_SASL_MECHANISM: PLAIN
+  # KAFKA_SASL_USERNAME / KAFKA_SASL_PASSWORD 放 iacp-secrets
   KAFKA_TOPIC_EXECUTION_REQUESTED: iacp.execution.requested
   KAFKA_TOPIC_EXECUTION_CANCEL: iacp.execution.cancel_requested
   KAFKA_TOPIC_TASK_STATUS: iacp.task.status_changed
@@ -29,8 +38,14 @@ data:
   CORS_ORIGINS: https://iacp.example.com
   # HTTPS 链路必须开启：HttpOnly Cookie 仅经 TLS 传输，防中间人降级窃取
   COOKIE_SECURE: "true"
+  # 部署在 Ingress/nginx 之后：信任其注入的 X-Real-IP / X-Forwarded-For
+  TRUST_PROXY_HEADERS: "true"
   DOCS_ENABLED: "false"
-  WEB_CONCURRENCY: "4"
+  # uvicorn worker 数。刻意不是 4：api 镜像里有 torch / chromadb / sentence-transformers，
+  # kind 上实测单 worker 常驻约 0.55GiB，4 worker 直接越过 2Gi 上限被 OOMKill（exit 137）。
+  # 这里 2 worker 配 4Gi 上限，给任务期的峰值留余量；并发不够时优先加副本（HPA），
+  # 副本之间不共享内存，而 worker 是线性吃内存的纵向扩张。
+  WEB_CONCURRENCY: "2"
   ORPHAN_REQUEUE_ENABLED: "true"
   ORPHAN_REQUEUE_MAX_ATTEMPTS: "3"
   # 迁移只由 iacp-migrate Job 执行；API/Worker 启动时跳过，避免多副本 DDL 竞争

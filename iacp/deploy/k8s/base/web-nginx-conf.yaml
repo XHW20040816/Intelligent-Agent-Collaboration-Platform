@@ -1,0 +1,45 @@
+# 前端静态站点的 nginx 配置（K8s 用）。
+#
+# 为什么不复用 deploy/nginx/default.conf：那份是 Compose 口径，里面 `upstream iacp_backend`
+# 指 compose 服务名、并按单入口补齐 /api 反代。K8s 里 API 由 Ingress 按前缀分流到
+# iacp-api / iacp-websocket，web 只负责静态资源，所以这里只保留"托管 dist + SPA 兜底"。
+#
+# 监听 8080：容器以非 root（uid 101）运行，不能绑定 80。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iacp-web-nginx
+  namespace: iacp
+data:
+  default.conf: |
+    server {
+        listen 8080;
+        server_name _;
+        root /usr/share/nginx/html;
+        index index.html;
+
+        # 与后端 MAX_UPLOAD_BYTES（50MB）保持一致
+        client_max_body_size 50m;
+
+        # 入口层屏蔽 API 文档，不向外网确认"这里有文档"
+        location = /docs        { return 404; }
+        location = /redoc       { return 404; }
+        location = /openapi.json { return 404; }
+
+        # 带指纹的构建产物可长缓存
+        location /assets/ {
+            expires 1y;
+            add_header Cache-Control "public, immutable";
+        }
+
+        # index.html 不缓存，保证发版后立即生效
+        location = /index.html {
+            add_header Cache-Control "no-store";
+        }
+
+        # history 路由兜底：/executions 之类的深链回落到 index.html，
+        # 否则刷新页面会 404（镜像默认配置没有 try_files）
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    }

@@ -13,16 +13,38 @@ spec:
       labels:
         app: iacp-api
     spec:
+      # 滚动发布时先摘流量再终止进程：preStop 的 sleep 让 kube-proxy/Ingress
+      # 完成端点摘除，避免进程已退出但路由仍指向它造成的 502。
+      # 45s 覆盖 uvicorn 处理中的请求与 alembic 之外的收尾工作。
+      terminationGracePeriodSeconds: 45
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: api
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 8000
           envFrom:
             - configMapRef:
                 name: iacp-config
           env:
+            # Downward API：把 Pod 名注入进程，日志与探针响应可归因到具体副本
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -38,6 +60,12 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: ENCRYPTION_KEY
+            # 生产环境空库启动时用于首个管理员注册；未配置会按设计拒绝启动
+            - name: BOOTSTRAP_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: BOOTSTRAP_ADMIN_TOKEN
             - name: AGENT_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -53,25 +81,46 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: NEO4J_PASSWORD
+          # 就绪：依赖（DB/Redis/存储）不可用时 503，摘流量但不重启
           readinessProbe:
             httpGet:
-              path: /health
+              path: /health/ready
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # 存活：只看进程能否响应 HTTP。用 /health 会让数据库抖动引发全体重启
           livenessProbe:
             httpGet:
-              path: /health
+              path: /health/live
               port: 8000
             initialDelaySeconds: 30
             periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # 启动：慢启动（依赖导入/模型加载）期间不触发 liveness 重启
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: 8000
+            periodSeconds: 5
+            failureThreshold: 36
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 10"]
           resources:
             requests:
               cpu: 250m
               memory: 512Mi
             limits:
               cpu: "2"
-              memory: 2Gi
+              # 实测单 worker 常驻约 0.55GiB（torch/chromadb 已加载），2 worker 加任务期
+              # 峰值留到 4Gi。原 2Gi 上限在 4 worker 下会被 OOMKill（exit 137），表现为
+              # CrashLoopBackOff 且日志停在 "Started parent process"，只有
+              # `kubectl describe` 的 lastState 看得到 OOMKilled。
+              memory: 4Gi
           volumeMounts:
             - name: uploads
               mountPath: /app/uploads

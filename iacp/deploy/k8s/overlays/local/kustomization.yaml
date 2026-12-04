@@ -1,0 +1,123 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 本地集群 overlay：kind / minikube / Docker Desktop 上做真实部署验证。
+#
+# 用法（kind）：
+#   kind create cluster --name iacp
+#   docker build -t iacp-backend:local -f backend/Dockerfile backend
+#   kind load docker-image iacp-backend:local --name iacp
+#   kubectl apply -k deploy/k8s/overlays/local
+#   python ../scripts/k8s_verify.py --namespace iacp
+#
+# 与生产的差异只写在 overlay 里，base 保持生产口径（见 13_双执行面设计.md）。
+
+namespace: iacp
+
+resources:
+  - ../../base
+  # 集群内 PostgreSQL / Redis / Kafka / Neo4j：本地没有托管中间件
+  - ../../base/infra-dev
+
+images:
+  - name: iacp-backend
+    newTag: local
+  - name: iacp-agents
+    newTag: local
+  - name: iacp-web
+    newTag: local
+
+# 单副本即可验证编排正确性；kind 节点资源有限，多副本只会拖慢就绪时间
+replicas:
+  - name: iacp-api
+    count: 1
+  - name: flash-worker
+    count: 1
+  - name: pro-worker
+    count: 1
+  - name: outbox-relay
+    count: 1
+  - name: notification-worker
+    count: 1
+  - name: iacp-websocket
+    count: 1
+  - name: iacp-web
+    count: 1
+  - name: iacp-agents
+    count: 1
+
+patches:
+  # kind 里镜像是 `kind load docker-image` 导入的，不存在于任何 registry。
+  # base 为生产声明了 imagePullPolicy: Always，会强制 kubelet 回源拉取并失败，
+  # 本地必须改成 IfNotPresent 才会用节点上已有的镜像。
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: StatefulSet
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  - target:
+      kind: Job
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+  # kind 默认 StorageClass（standard）只支持 ReadWriteOnce；
+  # base 为生产声明的 RWX 在这里会一直 Pending，API 挂不上卷。
+  - target:
+      kind: PersistentVolumeClaim
+    patch: |-
+      - op: replace
+        path: /spec/accessModes
+        value: ["ReadWriteOnce"]
+  # 本地没有 metrics-server：HPA 会持续报 FailedGetResourceMetric 事件，
+  # 固定单副本后不再需要自动伸缩。
+  - target:
+      kind: HorizontalPodAutoscaler
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 1
+  # kind 走 HTTP：Secure Cookie 无法在 http 下回传；本地同时关闭生产专用开关
+  - target:
+      kind: ConfigMap
+      name: iacp-config
+    patch: |-
+      - op: replace
+        path: /data/ENVIRONMENT
+        value: development
+      - op: replace
+        path: /data/COOKIE_SECURE
+        value: "false"
+      - op: replace
+        path: /data/CORS_ORIGINS
+        value: http://localhost:30080
+      # kind 单节点资源有限：2 个 worker × ~1GB 在本地节点上没必要，
+      # 单 worker 足以验证编排（base 的 2 worker / 4Gi 是生产口径）
+      - op: replace
+        path: /data/WEB_CONCURRENCY
+        value: "1"
+      - op: replace
+        path: /data/PRO_AUTOGEN_ENABLED
+        value: "false"
+      - op: replace
+        path: /data/PRO_CREWAI_ENABLED
+        value: "false"
+      - op: replace
+        path: /data/PRO_LANGGRAPH_ENABLED
+        value: "false"
+      - op: replace
+        path: /data/PRO_LANGCHAIN_ENABLED
+        value: "false"
+      - op: replace
+        path: /data/NEO4J_ENABLED
+        value: "false"

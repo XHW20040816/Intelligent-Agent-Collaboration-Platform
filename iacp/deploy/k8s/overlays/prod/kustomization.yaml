@@ -1,0 +1,43 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 生产 overlay：镜像来自镜像仓库，拉取需要私有凭据。
+#
+# 部署前由流水线（.github/workflows/deploy-k8s.yml）或人工执行：
+#   cd iacp/deploy/k8s/overlays/prod
+#   kustomize edit set image iacp-backend=ghcr.io/<owner>/<repo>/backend:<git-sha>
+#   kustomize edit set image iacp-agents=ghcr.io/<owner>/<repo>/agents:<git-sha>
+#   kustomize edit set image iacp-web=ghcr.io/<owner>/<repo>/frontend:<git-sha>
+#   kubectl apply -k .
+#
+# 下面的 registry.example.com 只是占位：没有执行 set image 直接 apply，
+# 会因为镜像不存在而拉取失败——这是刻意的，避免把本地镜像名误当生产镜像。
+
+namespace: iacp
+
+resources:
+  - ../../base
+
+images:
+  - name: iacp-backend
+    newName: registry.example.com/iacp-backend
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: iacp-agents
+    newName: registry.example.com/iacp-agents
+    newTag: REPLACE_WITH_GIT_SHA
+  - name: iacp-web
+    newName: registry.example.com/iacp-web
+    newTag: REPLACE_WITH_GIT_SHA
+
+patches:
+  # 私有仓库拉取凭据：目标集群里先创建同名 Secret
+  #   kubectl create secret docker-registry regcred -n iacp \
+  #     --docker-server=ghcr.io --docker-username=<user> --docker-password=<token>
+  # 对所有工作负载统一注入，避免逐个 Deployment 复制粘贴时漏掉某个 Worker。
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: regcred

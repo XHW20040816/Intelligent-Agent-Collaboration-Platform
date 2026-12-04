@@ -4,7 +4,7 @@ import traceback
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from loguru import logger
@@ -12,8 +12,9 @@ from sqlalchemy import func, inspect, select, text
 
 from app.api.deps import check_system_health
 from app.api.v1.router import api_router
-from app.config import get_worker_count, settings
+from app.config import get_worker_count, is_production, settings
 from app.core.auth_middleware import BearerAuthMiddleware
+from app.core.instance import install_log_context, instance_id, workload_kind
 from app.core.origin_guard import OriginGuardMiddleware
 from app.core.redis_client import (
     close_redis,
@@ -141,10 +142,15 @@ async def _warn_open_registration() -> None:
     except Exception:
         return
     if total == 0:
-        logger.warning(
+        message = (
             "[Startup] 安全提示：系统还没有任何用户，且 BOOTSTRAP_ADMIN_TOKEN 为空 —— "
             "第一个调用 /auth/register 的人会直接成为管理员。公网部署前请设置该变量。"
         )
+        if is_production():
+            raise RuntimeError(
+                message + " 生产环境已拒绝启动：请先设置 BOOTSTRAP_ADMIN_TOKEN。"
+            )
+        logger.warning(message)
 
 
 async def recover_orphan_tasks(min_idle_seconds: int = 60) -> int:
@@ -398,6 +404,11 @@ async def _message_cleanup_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    install_log_context()
+    logger.info(
+        f"[Startup] 实例 {instance_id()} 启动（workload={workload_kind()}，"
+        f"workers={get_worker_count()}）"
+    )
     schema_ready = await _check_schema()
     if not schema_ready:
         raise RuntimeError("数据库结构检查失败，请执行 alembic upgrade head 后重启")
@@ -420,6 +431,8 @@ async def lifespan(app: FastAPI):
         # 空库 + 无引导令牌时，首个注册者会成为管理员：启动就说清楚
         try:
             await _warn_open_registration()
+        except RuntimeError:
+            raise
         except Exception as e:
             logger.debug(f"[Startup] 开放注册检查失败: {e}")
 
@@ -428,7 +441,9 @@ async def lifespan(app: FastAPI):
         try:
             recovered = await recover_orphan_tasks(min_idle_seconds=30)
             if recovered:
-                logger.warning(f"[Startup] 已恢复 {recovered} 个孤儿 running 任务为 failed")
+                logger.warning(
+                    f"[Startup] 已重新投递/收敛 {recovered} 个无执行心跳的 running 任务"
+                )
         except Exception as e:
             logger.error(f"[Startup] 孤儿任务恢复失败: {e}")
 
@@ -570,5 +585,36 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 @app.get("/health")
 async def health():
-    return await check_system_health()
+    # 与 /api/v1/health 一致：公开探活只返回整体状态，不泄露内部组件细节。
+    result = await check_system_health()
+    return {"status": result.get("status", "unknown")}
+
+
+@app.get("/health/live")
+async def health_live():
+    """存活探针：只证明进程还能响应 HTTP，不检查任何外部依赖。
+
+    与 ``/health`` 的区别在于语义：数据库或 Redis 抖动时，``/health`` 会变成
+    degraded，若直接拿它做 liveness，kubelet 会把所有 API 副本一起重启——
+    重启既修不好下游，又会在重启窗口里放大故障。liveness 只回答
+    "这个容器还需要被重启吗"，依赖问题交给 readiness 摘流量。
+    """
+    return {"status": "alive", "instance": instance_id(), "workload": workload_kind()}
+
+
+@app.get("/health/ready")
+async def health_ready(response: Response):
+    """就绪探针：依赖不可用返回 503，摘出 Service 端点但不重启容器。
+
+    数据库不可用时 API 无法提供任何业务能力，继续接流量只会产生 500，
+    因此 readiness 必须跟随依赖状态；恢复后自动重新加入端点。
+    """
+    result = await check_system_health()
+    ready = result.get("status") == "ok"
+    response.status_code = 200 if ready else 503
+    return {
+        "status": "ready" if ready else "not_ready",
+        "instance": instance_id(),
+        "workload": workload_kind(),
+    }
 

@@ -1,0 +1,146 @@
+# 五类 Agent 服务工作负载（方案 7.6：iacp-agent-*）。
+# 使用 iacp-agents 镜像（agents/Dockerfile 构建，构建上下文为 iacp/），
+# 单容器内按 agents.json 拉起 code/test/review/doc/plan 五个 HTTP 服务，
+# 通过 PLATFORM_URL 注册到 API。扩缩容依据：Agent 调用量与资源使用。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iacp-agents
+  namespace: iacp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: iacp-agents
+  template:
+    metadata:
+      labels:
+        app: iacp-agents
+    spec:
+      # 非 root 运行：与 agents/Dockerfile 中创建的用户 uid/gid 10001 对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      # Agent 处理的是 LLM 长调用，默认 30s 会在滚动发布时把在途请求硬切；
+      # 给到 90s 与 pro-worker 的 grace 对齐，超时仍由上游 cancel 兜底。
+      terminationGracePeriodSeconds: 90
+      containers:
+        - name: agents
+          image: iacp-agents:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8001
+            - containerPort: 8002
+            - containerPort: 8003
+            - containerPort: 8004
+            - containerPort: 8005
+          envFrom:
+            - configMapRef:
+                name: iacp-config
+          env:
+            # 必须显式覆盖成 1：configMap 里为 API 设的 WEB_CONCURRENCY 会经 envFrom 灌进
+            # 本容器，而 agents 内部用 `uvicorn.run(app_object)` 启服务，uvicorn 一旦读到
+            # WEB_CONCURRENCY>1 就要求 app 是 import string，直接
+            #   WARNING: You must pass the application as an import string ... → SystemExit(1)
+            # 导致 5 个 Agent 全部起不来、readiness 永远不通过。
+            - name: WEB_CONCURRENCY
+              value: "1"
+            # 容器内监听 0.0.0.0，Service/平台才能访问 8001-8005
+            - name: AGENT_HOST
+              value: "0.0.0.0"
+            # 注册端点前缀：launch_agents.py 按端口拼成 {base}:{port}
+            # 必须与下方 Service 名 iacp-agents 一致
+            - name: AGENT_ENDPOINT_BASE
+              value: http://iacp-agents
+            # 注册令牌等状态落 PVC（否则默认写 HOME，重启即丢）
+            - name: AGENT_STATE_DIR
+              value: /workspace/.agent_state
+            - name: PLATFORM_URL
+              value: http://iacp-api:8000/api/v1
+            # 共享令牌只用于首次注册；/task 使用注册时下发的专属令牌。
+            # 不注入 AGENT_TASK_TOKEN，避免任一 Agent 被攻破后横向调用其他实例。
+            - name: AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: AGENT_TOKEN
+          # 五个 Agent 进程逐个探活，全部 200 才算健康（exec 默认超时 1s 不够，
+          # 5 次请求各 2s 超时，故显式放大 timeoutSeconds）
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import urllib.request; [urllib.request.urlopen(f'http://127.0.0.1:{p}/health', timeout=2) for p in (8001,8002,8003,8004,8005)]"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 15
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - "import urllib.request; [urllib.request.urlopen(f'http://127.0.0.1:{p}/health', timeout=2) for p in (8001,8002,8003,8004,8005)]"
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 15
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: agent-state
+              mountPath: /workspace/.agent_state
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+      volumes:
+        - name: agent-state
+          persistentVolumeClaim:
+            claimName: agent-state
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: iacp-agents
+  namespace: iacp
+spec:
+  selector:
+    app: iacp-agents
+  ports:
+    - name: code
+      port: 8001
+      targetPort: 8001
+    - name: test
+      port: 8002
+      targetPort: 8002
+    - name: review
+      port: 8003
+      targetPort: 8003
+    - name: doc
+      port: 8004
+      targetPort: 8004
+    - name: plan
+      port: 8005
+      targetPort: 8005
+---
+# Agent 注册令牌 / 状态持久化卷：Pod 重建后不必再用共享令牌重新注册
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agent-state
+  namespace: iacp
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
