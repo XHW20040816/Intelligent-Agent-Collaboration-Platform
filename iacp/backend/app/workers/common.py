@@ -11,6 +11,7 @@ from pathlib import Path
 from loguru import logger
 
 from app.config import settings
+from app.core import consumer_health
 from app.core.instance import install_log_context, instance_id
 
 # 心跳间隔与探针过期阈值（scripts/worker_healthcheck.py 读取同一组环境变量）
@@ -23,11 +24,22 @@ def heartbeat_path() -> Path:
 
 
 def touch_heartbeat() -> None:
-    """刷新心跳文件。由事件循环内的协程调用，写失败不阻塞主循环。"""
+    """刷新心跳文件。由事件循环内的协程调用，写失败不阻塞主循环。
+
+    文件内容两行：第一行时间（探针主要看 mtime），第二行是订阅状态
+    ``consumers=alive/total``。两种"假活"要分开看：
+    - 事件循环被阻塞 → mtime 不再前进；
+    - 循环正常但消费者从未入组 → mtime 正常、consumers=0/N。
+    只写时间戳的话，后者会被判为就绪（首次 CI 的 Kafka 场景即是）。
+    """
     path = heartbeat_path()
+    alive, total = consumer_health.snapshot()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+        path.write_text(
+            f"{time.time():.3f}\nconsumers={alive}/{total}\n",
+            encoding="utf-8",
+        )
     except OSError as exc:  # pragma: no cover - 只读根文件系统等异常环境
         logger.debug(f"[Worker] 心跳写入失败（{path}）: {exc}")
 

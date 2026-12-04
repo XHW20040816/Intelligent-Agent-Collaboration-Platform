@@ -14,6 +14,7 @@ import uuid
 from loguru import logger
 
 from app.config import settings
+from app.core import consumer_health
 from app.core.redis_client import get_redis
 
 
@@ -189,6 +190,8 @@ async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: a
 
     claim_cursor = "0-0"
     claim_failures = 0
+    consumer_health.mark(topic, True)
+    logger.info(f"[Bus] Redis Stream 已订阅（stream={stream}，group={group}，consumer={consumer}）")
     while not stop.is_set():
         # 先接管崩溃消费者遗留的 pending 消息（空闲超过阈值才接管）
         if claim_failures < 3:
@@ -248,6 +251,8 @@ async def _kafka_consume(topic: str, group: str, consumer_id: str, handler, stop
         **_kafka_security_kwargs(),
     )
     await consumer.start()
+    consumer_health.mark(topic, True)
+    logger.info(f"[Bus] Kafka 已入组（topic={topic}，group={group}，consumer={consumer_id}）")
     try:
         while not stop.is_set():
             batch = await consumer.getmany(timeout_ms=int(settings.pro_worker_poll_seconds * 1000))
@@ -267,12 +272,46 @@ async def _kafka_consume(topic: str, group: str, consumer_id: str, handler, stop
         await consumer.stop()
 
 
+CONNECT_BACKOFF_INITIAL_SECONDS = 1.0
+CONNECT_BACKOFF_MAX_SECONDS = 30.0
+
+
 async def consume(topic: str, group: str, consumer_id: str, handler, stop: asyncio.Event) -> None:
-    """消费指定主题直到 stop 置位。handler 接收事件信封 dict（可 async）。"""
-    if bus_mode() == "kafka":
-        await _kafka_consume(topic, group, consumer_id, handler, stop)
-    else:
-        await _redis_consume(topic, group, consumer_id, handler, stop)
+    """消费指定主题直到 stop 置位。handler 接收事件信封 dict（可 async）。
+
+    连接失败按指数退避重试，不静默退出：Worker 与 Kafka / Redis 的启动顺序
+    不保证（`apply -k` 时中间件与 Worker 同时拉起，中间件通常更慢）。原来的
+    实现里 ``consumer.start()`` 失败一次，消费协程就结束，而进程仍在、心跳
+    照写、readiness 通过 —— 副本"看起来就绪"，实际一条消息都不消费，
+    只有真灌消息才能发现。首次 CI 运行就是这样丢掉了消费组。
+    """
+    backoff = CONNECT_BACKOFF_INITIAL_SECONDS
+    mode = bus_mode()
+    while not stop.is_set():
+        try:
+            if mode == "kafka":
+                await _kafka_consume(topic, group, consumer_id, handler, stop)
+            else:
+                await _redis_consume(topic, group, consumer_id, handler, stop)
+            if stop.is_set():
+                return
+            # 没收到停止信号却返回了：底层循环提前结束，按断连处理
+            raise EventBusUnavailable(f"{mode} 消费循环意外退出（{topic}）")
+        except asyncio.CancelledError:
+            consumer_health.mark(topic, False)
+            raise
+        except Exception as exc:  # noqa: BLE001 - 任何连接类异常都要退避重连
+            consumer_health.mark(topic, False)
+            logger.warning(
+                f"[Bus] 消费者不可用（{mode}，{topic}），{backoff:.0f}s 后重连: {exc}"
+            )
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=backoff)
+            except asyncio.TimeoutError:
+                pass
+            backoff = min(backoff * 2, CONNECT_BACKOFF_MAX_SECONDS)
+        else:
+            backoff = CONNECT_BACKOFF_INITIAL_SECONDS
 
 
 def default_consumer_id(kind: str) -> str:

@@ -85,30 +85,43 @@ async def _handle_cancel(envelope: dict) -> None:
 
 async def _main(stop: asyncio.Event) -> None:
     consumer_id = default_consumer_id("pro-worker")
+    topics = (
+        settings.kafka_topic_execution_requested,
+        settings.kafka_topic_execution_cancel,
+    )
+    failures: list[BaseException] = []
+
+    def _on_done(task: asyncio.Task) -> None:
+        """订阅协程不该自己结束：结束后要留下痕迹，并让进程重启。
+
+        ``consume()`` 内部已经对连接类异常做了无限退避重连，能走到这里的基本
+        只有代码缺陷。原来的实现把 task 创建后就不再管，协程静默死掉时进程
+        仍然 Running、心跳照写 —— Job 看起来健康，队列却不再前进。
+        """
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        logger.error(f"[ProWorker] 订阅协程异常退出，将以非 0 码退出交由 k8s 重启: {exc}")
+        failures.append(exc)
+        stop.set()
+
     tasks = [
         asyncio.create_task(
-            consume(
-                settings.kafka_topic_execution_requested,
-                settings.kafka_consumer_group,
-                consumer_id,
-                _handle_requested,
-                stop,
-            )
-        ),
-        asyncio.create_task(
-            consume(
-                settings.kafka_topic_execution_cancel,
-                settings.kafka_consumer_group,
-                consumer_id,
-                _handle_cancel,
-                stop,
-            )
-        ),
+            consume(topic, settings.kafka_consumer_group, consumer_id, handler, stop)
+        )
+        for topic, handler in zip(topics, (_handle_requested, _handle_cancel), strict=True)
     ]
+    for task in tasks:
+        task.add_done_callback(_on_done)
+
     await stop.wait()
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    if failures:
+        raise RuntimeError(f"订阅协程异常退出：{failures[0]!r}")
 
 
 if __name__ == "__main__":
