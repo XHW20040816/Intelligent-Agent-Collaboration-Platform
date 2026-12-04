@@ -59,6 +59,8 @@ export const EN_TEXT: Record<string, string> = {
   排队中: 'queued',
   已取消: 'cancelled',
   正常: 'active',
+  异常: 'error',
+  审批待上线: 'Approve pending',
   已禁用: 'disabled',
   启用: 'Enable',
   禁用: 'Disable',
