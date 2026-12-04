@@ -31,7 +31,9 @@ x-prod-worker: &prod-worker
 
 x-prod-worker-env: &prod-worker-env
   EXECUTION_MODE: external
-  EVENT_BUS: redis
+  # 默认 Redis Streams（Tair）；在 --env-file 里设 EVENT_BUS=kafka 即切到
+  # 阿里云消息队列 Kafka 版（KAFKA_* 连接参数同样由 env 文件注入）。
+  EVENT_BUS: ${EVENT_BUS:-redis}
 
 services:
   backend:
@@ -42,10 +44,16 @@ services:
     env_file:
       - ${ENV_FILE:-.env.production}
     environment:
+      # 生产凭据 fail-fast：RDS for PostgreSQL / Tair 连接串必须由 --env-file 注入，
+      # 缺失时 compose 解析阶段直接报错，避免空凭据或占位符带进容器。
+      # 注意：生产不使用本地 postgres / neo4j / redis 容器（走 RDS + Tair），
+      # 因此本文件不存在 POSTGRES_PASSWORD / NEO4J_PASSWORD 的弱口令默认值。
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
       # 双执行面：Web 只路由，Flash/Pro 由独立 Worker 执行
       EXECUTION_MODE: external
-      # 阿里云生产不引入 Kafka，Pro 事件走 Tair 的 Redis Streams
-      EVENT_BUS: redis
+      # 默认走 Tair 的 Redis Streams；EVENT_BUS=kafka 时切到托管 Kafka
+      EVENT_BUS: ${EVENT_BUS:-redis}
       # NAS 挂载点：产物、向量库、日志都在这里
       PROJECTS_ROOT: /app/uploads/projects
       IACP_PROJECTS_ROOT: /app/uploads/projects
@@ -76,15 +84,34 @@ services:
     entrypoint: ["python", "launch_agents.py"]
     environment:
       PLATFORM_URL: http://backend:8000/api/v1
-      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      # 容器内必须监听 0.0.0.0，否则平台侧无法访问 8001-8005
+      AGENT_HOST: "0.0.0.0"
+      # 注册给平台的端点前缀，launch_agents.py 按端口拼成 {base}:{port}
+      AGENT_ENDPOINT_BASE: "http://agents"
+      # 首次注册用共享令牌；注册成功后 Agent 使用专属令牌并落盘到 agent_state，
+      # 后续重启不再依赖共享令牌。模型调用统一走后端 LLM 代理。
+      AGENT_TOKEN: ${AGENT_TOKEN:-}
+      AGENT_TASK_TOKEN: ${AGENT_TASK_TOKEN:-}
+      AGENT_STATE_DIR: /workspace/.agent_state
+      PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-false}
+      PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-false}
+      PRO_AUTOGEN_MAX_ROUNDS: ${PRO_AUTOGEN_MAX_ROUNDS:-3}
+      PRO_EXTENSION_TIMEOUT_SECONDS: ${PRO_EXTENSION_TIMEOUT_SECONDS:-120}
     volumes:
       - ../../launch_agents.py:/workspace/launch_agents.py:ro
       - ../../agents.json:/workspace/agents.json:ro
       - ../../agents:/workspace/agents:ro
-      - ../../backend/.env:/workspace/backend/.env:ro
+      - agent_state:/workspace/.agent_state
     depends_on:
       backend:
         condition: service_healthy
+    # 五个 Agent 进程逐个探活，任一不可用即视为容器不健康
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; [urllib.request.urlopen(f'http://127.0.0.1:{p}/health', timeout=2) for p in (8001,8002,8003,8004,8005)]"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
     restart: unless-stopped
     networks:
       - iacp
@@ -132,8 +159,10 @@ services:
       dockerfile: Dockerfile
     image: iacp-web
     ports:
-      - "80:80"
-      - "443:443"
+      # 容器内 nginx 以非 root（uid 101）运行，只能监听 8080/8443；
+      # 对外仍暴露 80/443，由宿主机端口映射完成特权端口绑定。
+      - "80:8080"
+      - "443:8443"
     volumes:
       - ../nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
       # TLS：证书放到 deploy/nginx/certs/ 后取消注释，并按 default.conf 末尾模板启用 443
@@ -144,6 +173,9 @@ services:
     restart: unless-stopped
     networks:
       - iacp
+
+volumes:
+  agent_state:
 
 networks:
   iacp:

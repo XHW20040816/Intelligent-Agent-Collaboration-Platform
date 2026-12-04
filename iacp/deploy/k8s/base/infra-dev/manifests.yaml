@@ -84,7 +84,8 @@ spec:
       containers:
         - name: redis
           image: redis:7-alpine
-          args: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+          # noeviction：该 Redis 同时承载任务队列/执行锁/取消信号，不能用 LRU 驱逐
+          args: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
           ports:
             - containerPort: 6379
           volumeMounts:
@@ -122,33 +123,44 @@ spec:
       labels:
         app: kafka
     spec:
+      # apache/kafka 镜像以 uid/gid 1000(appuser) 运行；fsGroup 让 PVC
+      # 可被该用户写入，否则 KRaft 格式化数据目录时会 Permission denied。
+      securityContext:
+        fsGroup: 1000
       containers:
         - name: kafka
-          image: bitnami/kafka:3.7
+          # 官方 apache/kafka 镜像（bitnami/kafka:3.7 已于 2025 年从 Docker Hub 下架）。
+          # 该镜像约定：KAFKA_* 环境变量按“大写转小写、下划线转点”映射为 broker 配置，
+          # KRaft 模式必须显式给 CLUSTER_ID。
+          image: apache/kafka:3.7.0
           env:
-            - name: KAFKA_CFG_NODE_ID
+            - name: CLUSTER_ID
+              value: MkU3OEVBNTcwNTJENDM2Qk
+            - name: KAFKA_NODE_ID
               value: "0"
-            - name: KAFKA_CFG_PROCESS_ROLES
+            - name: KAFKA_PROCESS_ROLES
               value: controller,broker
-            - name: KAFKA_CFG_CONTROLLER_QUORUM_VOTERS
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
               value: 0@kafka-0.kafka:9093
-            - name: KAFKA_CFG_LISTENERS
+            - name: KAFKA_LISTENERS
               value: PLAINTEXT://:9092,CONTROLLER://:9093
-            - name: KAFKA_CFG_ADVERTISED_LISTENERS
+            - name: KAFKA_ADVERTISED_LISTENERS
               value: PLAINTEXT://kafka-0.kafka:9092
-            - name: KAFKA_CFG_CONTROLLER_LISTENER_NAMES
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
               value: CONTROLLER
-            - name: KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: PLAINTEXT
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
               value: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-            - name: KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
               value: "true"
-            - name: ALLOW_PLAINTEXT_LISTENER
-              value: "yes"
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data
           ports:
             - containerPort: 9092
           volumeMounts:
             - name: data
-              mountPath: /bitnami/kafka
+              mountPath: /var/lib/kafka/data
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -188,20 +200,26 @@ spec:
       labels:
         app: neo4j
     spec:
+      # 必须关闭 Service 环境变量注入：本命名空间里名为 neo4j 的 Service 会让
+      # kubelet 注入 NEO4J_PORT_7687_TCP_PORT 等变量，而 neo4j 官方镜像把所有
+      # `NEO4J_` 前缀变量当作配置项（`_`→`.`），于是解析出未声明的
+      # `port.7687.tcp.port`，在 strict_validation 下直接启动失败：
+      #   Failed to read config: Unrecognized setting with name: PORT.7687.TCP.PORT
+      enableServiceLinks: false
       containers:
         - name: neo4j
           image: neo4j:5-community
           env:
-            # 与 iacp-secrets 的 NEO4J_PASSWORD 对齐，避免演示库密码与后端不一致
-            - name: NEO4J_USER
-              value: neo4j
-            - name: NEO4J_PASSWORD
+            # 凭据只经 NEO4J_AUTH 传入：官方镜像只认这一个变量。
+            # NEO4J_USER / NEO4J_PASSWORD 不是声明过的配置项，strict validation 会把它们
+            # 当成非法 setting 直接退出（Failed to read config: Unrecognized setting ...
+            # PASSWORD）——之前用 `$(NEO4J_USER)/$(NEO4J_PASSWORD)` 拼 NEO4J_AUTH 的写法
+            # 因此必然失败。后端要用的 NEO4J_PASSWORD 仍留在 Secret 里，只是不再注入本容器。
+            - name: NEO4J_AUTH
               valueFrom:
                 secretKeyRef:
                   name: iacp-secrets
-                  key: NEO4J_PASSWORD
-            - name: NEO4J_AUTH
-              value: "$(NEO4J_USER)/$(NEO4J_PASSWORD)"
+                  key: NEO4J_AUTH
             - name: NEO4J_server_memory_heap_initial__size
               value: 256m
             - name: NEO4J_server_memory_heap_max__size

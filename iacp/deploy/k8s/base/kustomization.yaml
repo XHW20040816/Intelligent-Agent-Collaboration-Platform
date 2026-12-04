@@ -1,0 +1,32 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: iacp
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - api.yaml
+  - workers.yaml
+  - websocket.yaml
+  - agents.yaml
+  - frontend.yaml
+  # 前端静态站点的 nginx 配置（SPA 兜底）；镜像默认配置没有 try_files，深链会 404
+  - web-nginx-conf.yaml
+  - hpa.yaml
+  - networkpolicy.yaml
+  # 迁移 Job：随发布一起 apply，避免 API 因库未迁移而 CrashLoop。
+  # 注意 Job 不可变，后续有新迁移时需先 `kubectl delete job iacp-migrate -n iacp`。
+  - migrate-job.yaml
+  # 演示集群需要本地中间件时由 overlays/local 追加 base/infra-dev 组件；
+  # 生产 overlay 不引用它，天然只用托管 PostgreSQL / Redis / Kafka / Neo4j。
+
+# 镜像重命名入口：部署流水线用
+#   kustomize edit set image iacp-backend=<registry>/iacp-backend:<git-sha>
+# 注入不可变 tag。线上跑 `:latest` 既无法回溯到具体提交，也会让
+# `kubectl rollout undo` 退回一个内容已经变过的镜像。
+images:
+  - name: iacp-backend
+    newTag: latest
+  - name: iacp-agents
+    newTag: latest
+  - name: iacp-web
+    newTag: latest

@@ -16,10 +16,21 @@ spec:
       labels:
         app: flash-worker
     spec:
+      # Worker 收到 SIGTERM 后停止认领新任务并跑完当前任务，90s 覆盖单任务收尾；
+      # 超时未完成的任务由执行心跳过期后的孤儿恢复逻辑重新投递。
+      terminationGracePeriodSeconds: 90
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: flash-worker
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - configMapRef:
                 name: iacp-config
@@ -41,11 +52,21 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: ENCRYPTION_KEY
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          # 就绪：心跳文件新鲜度反映事件循环是否还在被调度。
+          # `kill -0 1` 只能证明 PID 1 存活，循环被同步调用/锁等待卡死时照样通过。
           readinessProbe:
             exec:
-              command: ["sh", "-c", "kill -0 1"]
-            initialDelaySeconds: 10
+              command: ["python", "/app/scripts/worker_healthcheck.py"]
+            initialDelaySeconds: 20
             periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # 存活：进程是否还在。事件循环卡死由 readiness 摘除副本，不触发重启风暴。
           livenessProbe:
             exec:
               command: ["sh", "-c", "kill -0 1"]
@@ -82,10 +103,21 @@ spec:
       labels:
         app: pro-worker
     spec:
+      # Worker 收到 SIGTERM 后停止认领新任务并跑完当前任务，90s 覆盖单任务收尾；
+      # 超时未完成的任务由执行心跳过期后的孤儿恢复逻辑重新投递。
+      terminationGracePeriodSeconds: 90
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: pro-worker
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - configMapRef:
                 name: iacp-config
@@ -102,11 +134,21 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: NEO4J_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          # 就绪：心跳文件新鲜度反映事件循环是否还在被调度。
+          # `kill -0 1` 只能证明 PID 1 存活，循环被同步调用/锁等待卡死时照样通过。
           readinessProbe:
             exec:
-              command: ["sh", "-c", "kill -0 1"]
-            initialDelaySeconds: 10
+              command: ["python", "/app/scripts/worker_healthcheck.py"]
+            initialDelaySeconds: 20
             periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # 存活：进程是否还在。事件循环卡死由 readiness 摘除副本，不触发重启风暴。
           livenessProbe:
             exec:
               command: ["sh", "-c", "kill -0 1"]
@@ -144,10 +186,21 @@ spec:
       labels:
         app: outbox-relay
     spec:
+      # Worker 收到 SIGTERM 后停止认领新任务并跑完当前任务，90s 覆盖单任务收尾；
+      # 超时未完成的任务由执行心跳过期后的孤儿恢复逻辑重新投递。
+      terminationGracePeriodSeconds: 90
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: relay
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - configMapRef:
                 name: iacp-config
@@ -159,11 +212,21 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          # 就绪：心跳文件新鲜度反映事件循环是否还在被调度。
+          # `kill -0 1` 只能证明 PID 1 存活，循环被同步调用/锁等待卡死时照样通过。
           readinessProbe:
             exec:
-              command: ["sh", "-c", "kill -0 1"]
-            initialDelaySeconds: 10
+              command: ["python", "/app/scripts/worker_healthcheck.py"]
+            initialDelaySeconds: 20
             periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # 存活：进程是否还在。事件循环卡死由 readiness 摘除副本，不触发重启风暴。
           livenessProbe:
             exec:
               command: ["sh", "-c", "kill -0 1"]
@@ -193,10 +256,21 @@ spec:
       labels:
         app: notification-worker
     spec:
+      # Worker 收到 SIGTERM 后停止认领新任务并跑完当前任务，90s 覆盖单任务收尾；
+      # 超时未完成的任务由执行心跳过期后的孤儿恢复逻辑重新投递。
+      terminationGracePeriodSeconds: 90
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: notification
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - configMapRef:
                 name: iacp-config
@@ -208,11 +282,21 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          # 就绪：心跳文件新鲜度反映事件循环是否还在被调度。
+          # `kill -0 1` 只能证明 PID 1 存活，循环被同步调用/锁等待卡死时照样通过。
           readinessProbe:
             exec:
-              command: ["sh", "-c", "kill -0 1"]
-            initialDelaySeconds: 10
+              command: ["python", "/app/scripts/worker_healthcheck.py"]
+            initialDelaySeconds: 20
             periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # 存活：进程是否还在。事件循环卡死由 readiness 摘除副本，不触发重启风暴。
           livenessProbe:
             exec:
               command: ["sh", "-c", "kill -0 1"]
@@ -242,10 +326,21 @@ spec:
       labels:
         app: knowledge-worker
     spec:
+      # Worker 收到 SIGTERM 后停止认领新任务并跑完当前任务，90s 覆盖单任务收尾；
+      # 超时未完成的任务由执行心跳过期后的孤儿恢复逻辑重新投递。
+      terminationGracePeriodSeconds: 90
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: knowledge
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - configMapRef:
                 name: iacp-config
@@ -257,11 +352,21 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          # 就绪：心跳文件新鲜度反映事件循环是否还在被调度。
+          # `kill -0 1` 只能证明 PID 1 存活，循环被同步调用/锁等待卡死时照样通过。
           readinessProbe:
             exec:
-              command: ["sh", "-c", "kill -0 1"]
-            initialDelaySeconds: 10
+              command: ["python", "/app/scripts/worker_healthcheck.py"]
+            initialDelaySeconds: 20
             periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # 存活：进程是否还在。事件循环卡死由 readiness 摘除副本，不触发重启风暴。
           livenessProbe:
             exec:
               command: ["sh", "-c", "kill -0 1"]
@@ -291,10 +396,21 @@ spec:
       labels:
         app: neo4j-sync-worker
     spec:
+      # Worker 收到 SIGTERM 后停止认领新任务并跑完当前任务，90s 覆盖单任务收尾；
+      # 超时未完成的任务由执行心跳过期后的孤儿恢复逻辑重新投递。
+      terminationGracePeriodSeconds: 90
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: neo4j-sync
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           envFrom:
             - configMapRef:
                 name: iacp-config
@@ -311,11 +427,21 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: NEO4J_PASSWORD
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          # 就绪：心跳文件新鲜度反映事件循环是否还在被调度。
+          # `kill -0 1` 只能证明 PID 1 存活，循环被同步调用/锁等待卡死时照样通过。
           readinessProbe:
             exec:
-              command: ["sh", "-c", "kill -0 1"]
-            initialDelaySeconds: 10
+              command: ["python", "/app/scripts/worker_healthcheck.py"]
+            initialDelaySeconds: 20
             periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          # 存活：进程是否还在。事件循环卡死由 readiness 摘除副本，不触发重启风暴。
           livenessProbe:
             exec:
               command: ["sh", "-c", "kill -0 1"]

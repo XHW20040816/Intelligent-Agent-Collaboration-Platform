@@ -17,16 +17,35 @@ spec:
       labels:
         app: iacp-websocket
     spec:
+      # WebSocket 长连接：终止前留出时间让客户端重连到其他副本
+      terminationGracePeriodSeconds: 60
+      # 与 backend/Dockerfile 的非 root 用户（uid/gid 10001）对齐
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: websocket
           image: iacp-backend:latest
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 8000
           envFrom:
             - configMapRef:
                 name: iacp-config
           env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -42,23 +61,28 @@ spec:
               value: "1"
           readinessProbe:
             httpGet:
-              path: /health
+              path: /health/ready
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /health
+              path: /health/live
               port: 8000
             initialDelaySeconds: 30
             periodSeconds: 20
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 10"]
           resources:
             requests:
               cpu: 250m
               memory: 512Mi
             limits:
               cpu: "2"
-              memory: 2Gi
+              # 与 iacp-api 同镜像同 worker 数，内存口径必须一致（2Gi 会 OOMKill）
+              memory: 4Gi
 ---
 apiVersion: v1
 kind: Service

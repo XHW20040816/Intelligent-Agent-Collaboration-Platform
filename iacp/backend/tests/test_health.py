@@ -1,7 +1,8 @@
 import pytest
 
+from app.api.deps import check_system_health
 from app.api.v1.router import health as versioned_health
-from app.main import app, health, lifespan
+from app.main import app, health, health_live, health_ready, lifespan
 
 
 class FakeConnection:
@@ -46,15 +47,15 @@ async def test_health_reports_database_and_redis(monkeypatch):
         "database": "connected",
         "redis": "connected",
     }
-    result = await health()
+    # 详细状态由内部函数提供，公共 /health 只暴露整体状态
+    result = await check_system_health()
     for key, value in expected.items():
         assert result[key] == value
     # 并发占用是运行时快照，只断言结构存在
     assert {"tasks", "subtasks", "evidence"} <= set(result["concurrency"])
 
-    versioned = await versioned_health()
-    for key, value in expected.items():
-        assert versioned[key] == value
+    assert await health() == {"status": "ok"}
+    assert await versioned_health() == {"status": "ok"}
 
 
 @pytest.mark.asyncio
@@ -65,11 +66,13 @@ async def test_versioned_health_reports_degraded_when_database_down(monkeypatch)
     monkeypatch.setattr("app.api.deps.engine", FailingEngine())
     monkeypatch.setattr("app.api.deps.redis_health_check", healthy_redis)
 
-    result = await versioned_health()
+    detailed = await check_system_health()
+    assert detailed["status"] == "degraded"
+    assert detailed["database"] == "disconnected"
+    assert detailed["redis"] == "connected"
 
-    assert result["status"] == "degraded"
-    assert result["database"] == "disconnected"
-    assert result["redis"] == "connected"
+    # 公开探活结果不包含内部组件细节
+    assert await versioned_health() == {"status": "degraded"}
 
 
 @pytest.mark.asyncio
@@ -82,3 +85,57 @@ async def test_lifespan_fails_fast_when_schema_missing(monkeypatch):
     with pytest.raises(RuntimeError, match="alembic upgrade head"):
         async with lifespan(app):
             pass
+
+
+# ─── 探针语义：liveness 不查依赖，readiness 查依赖 ────────────────────
+
+
+@pytest.mark.asyncio
+async def test_liveness_ignores_broken_dependencies(monkeypatch):
+    """数据库挂掉时 liveness 仍必须 200：否则 kubelet 会重启所有 API 副本。
+
+    重启修不好下游，反而在重启窗口里让可用副本归零。
+    """
+    monkeypatch.setattr("app.api.deps.engine", FailingEngine())
+
+    payload = await health_live()
+
+    assert payload["status"] == "alive"
+    assert payload["instance"]
+    # 不泄露数据库/Redis 等内部组件状态
+    assert set(payload) == {"status", "instance", "workload"}
+
+
+@pytest.mark.asyncio
+async def test_readiness_returns_503_when_dependencies_are_down(monkeypatch):
+    """依赖不可用要摘流量（503），但不能让容器重启。"""
+    from fastapi import Response
+
+    async def healthy_redis():
+        return True, "connected"
+
+    monkeypatch.setattr("app.api.deps.engine", FailingEngine())
+    monkeypatch.setattr("app.api.deps.redis_health_check", healthy_redis)
+
+    response = Response()
+    payload = await health_ready(response)
+
+    assert response.status_code == 503
+    assert payload["status"] == "not_ready"
+
+
+@pytest.mark.asyncio
+async def test_readiness_returns_200_when_dependencies_are_healthy(monkeypatch):
+    from fastapi import Response
+
+    async def healthy_redis():
+        return True, "connected"
+
+    monkeypatch.setattr("app.api.deps.engine", FakeEngine())
+    monkeypatch.setattr("app.api.deps.redis_health_check", healthy_redis)
+
+    response = Response()
+    payload = await health_ready(response)
+
+    assert response.status_code == 200
+    assert payload["status"] == "ready"

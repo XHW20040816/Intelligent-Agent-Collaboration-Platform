@@ -1,0 +1,82 @@
+# 数据面网络隔离：只允许平台自身的业务 Pod 访问数据库/缓存/消息/图库与 Agent。
+#
+# 设计取舍：
+# - 只收紧数据面（PostgreSQL/Redis/Kafka/Neo4j/Agent）的入站，不收紧 API/Web 的
+#   入站——它们需要被集群外的 Ingress Controller / 负载均衡访问，而不同环境的
+#   控制器命名空间不同，硬编码会误伤。
+# - 不配置 egress 默认拒绝，避免 DNS/镜像仓库等依赖被误阻断；如需更严格的
+#   出站管控，请按实际集群的 DNS 与出口地址另行添加。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iacp-data-plane-ingress
+  namespace: iacp
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [postgres, redis, kafka, neo4j]
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - iacp-api
+                  - flash-worker
+                  - pro-worker
+                  - outbox-relay
+                  - notification-worker
+                  - knowledge-worker
+                  - neo4j-sync-worker
+                  - iacp-websocket
+                  - iacp-migrate
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 6379
+        - protocol: TCP
+          port: 9092
+        - protocol: TCP
+          port: 9093
+        - protocol: TCP
+          port: 7687
+        - protocol: TCP
+          port: 7474
+---
+# Agent 服务只接受编排器（API / Flash / Pro Worker）的任务调用，
+# 其他 Pod 不能直接向 Agent 投递任务或读取其状态。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iacp-agents-ingress
+  namespace: iacp
+spec:
+  podSelector:
+    matchLabels:
+      app: iacp-agents
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [iacp-api, flash-worker, pro-worker]
+      ports:
+        - protocol: TCP
+          port: 8001
+        - protocol: TCP
+          port: 8002
+        - protocol: TCP
+          port: 8003
+        - protocol: TCP
+          port: 8004
+        - protocol: TCP
+          port: 8005

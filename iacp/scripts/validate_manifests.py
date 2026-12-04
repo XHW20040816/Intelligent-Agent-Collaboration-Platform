@@ -45,7 +45,9 @@ def main(argv: list[str]) -> int:
         print(f"目录不存在: {target}")
         return 2
 
-    files = sorted(target.glob("*.yaml"))
+    # 递归覆盖 base 与 overlays：overlay 里的 kustomization 同样参与校验，
+    # 否则多环境改造后新增的 overlay 不会被 CI 发现拼写/缩进问题。
+    files = sorted(target.rglob("*.yaml"))
     if not files:
         print(f"未找到 YAML 清单: {target}")
         return 2

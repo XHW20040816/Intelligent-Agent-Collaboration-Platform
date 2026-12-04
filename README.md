@@ -204,7 +204,7 @@ AGENT_TASK_TOKEN=<随机字符串>
 BOOTSTRAP_ADMIN_TOKEN=
 ```
 
-> 生产与复现环境建议使用锁定依赖安装：`pip install -r requirements.lock.txt`。
+> 生产与复现环境使用带 sha256 的锁定依赖安装：`pip install --require-hashes -r requirements.lock`（锁由 `.github/workflows/dependency-lock.yml` 在 Linux 上生成/校验，不要在 Windows 上重新生成）。
 > 数据库结构只由 Alembic 管理，首次部署或换库后必须执行 `alembic upgrade head`（当前 head：`f2a3b4c5d6e0`）；应用启动时会检查关键表、列及迁移版本，不会自动建表。
 
 生成 Fernet 密钥：
@@ -215,7 +215,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 后端意图解析在同时配置 `LLM_MODEL` 与 `LLM_API_KEY` 时固定使用该专用模型；否则从数据库中选择有模型配置的可用 Agent（在线/忙碌优先，再按注册时间）。`LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_API_FORMAT` 用于补全该专用模型配置。环境变量只负责后端意图解析，不会替代 Agent 执行模型配置。
 
-Agent 执行侧必须通过进程环境变量选择模型提供商（也可由 `launch_agents.py` 从 `backend/.env` 读取后注入子进程）：
+Flash 档的 Agent 执行侧通过进程环境变量选择模型提供商（也可由 `launch_agents.py` 从 `backend/.env` 读取后注入子进程）；Pro 档则由编排器使用前端注册的 Agent 配置，无需这里的密钥：
 
 ```env
 LLM_PROVIDER=openai           # 提供商前缀
@@ -275,17 +275,40 @@ python agents/doc_agent/main.py      # 8004
 python agents/plan_agent/main.py     # 8005（可选，启用规划节点）
 ```
 
-各 Agent 的执行模型配置（`LLM_PROVIDER`、`*_API_KEY`、`*_MODEL` 等）必须通过进程环境变量或 `launch_agents.py` 注入；Agent 启动器不会自动读取 Agent 本地 `.env`，后端也不会向 Agent 下发明文密钥。未配置 `AGENT_TOKEN` 时匿名自注册会被拒绝，可由管理员登录后在「智能体管理」页面注册。
+**模型凭据两种来源，按执行档位区分：**
 
-推荐用 `launch_agents.py` 统一启动：在 `agents.json` 为每个 Agent 填 `"provider": "deepseek"`，并在 `backend/.env` 配置 `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL`（可加 `DEEPSEEK_BASE_URL`），启动脚本会自动把 `LLM_PROVIDER` 等变量注入子进程，避免 Agent 因缺少模型配置而先失败重试：
+- **Flash 档**：Agent 通过进程环境变量读取 `LLM_PROVIDER`、`*_API_KEY`、`*_MODEL`（可由 `launch_agents.py` 从 `backend/.env` 注入）。
+- **Pro 档**：编排器直接从「智能体管理」页注册的 Agent 配置（`model` / `api_key` / `base_url`，密钥 Fernet 加密入库）解析并解密，随 IoA 信封只下发给 Pro 档可信 Agent 端点；`messages` 审计日志中该字段会被替换为 `<已省略>`，不会落库明文。因此 Pro 的 AutoGen 规划审查与 Doc Agent 的 CrewAI 流水线不需要在 `backend/.env` 配置任何 LLM 密钥。
+
+未配置 `AGENT_TOKEN` 时匿名自注册会被拒绝，可由管理员登录后在「智能体管理」页面注册。
+
+推荐用 `launch_agents.py` 统一启动；**Pro 真实执行需使用安装了 Pro 依赖的 Python**（即安装过 `requirements-pro.txt` 的后端虚拟环境）：
 
 ```powershell
 cd iacp
 $env:PLATFORM_URL="http://localhost:8010/api/v1"
-python launch_agents.py
+.\backend\venv\Scripts\python.exe launch_agents.py
 ```
 
-`agents.json` 的 `provider` 为空时，`launch_agents.py` 会回退使用当前 shell 的 `LLM_PROVIDER`；所有 Agent 都未配置 provider 且 shell 也未设置时，启动器会直接拒绝启动。若 `backend/.env` 缺少对应 `*_API_KEY` / `*_MODEL`，会打印警告，需在进程环境变量中补齐。`launch_agents.py` 仅从 `backend/.env` 读取注册/任务令牌与 provider 模型配置，不会读取 Agent 本地 `.env`；`PLATFORM_URL` 默认是 `http://localhost:8000/api/v1`，非 8000 后端必须显式设置。
+`agents.json` 的 `provider` 为空时，`launch_agents.py` 会回退使用当前 shell 的 `LLM_PROVIDER`；所有 Agent 都未配置 provider 且 shell 也未设置时，启动器会直接拒绝启动。`launch_agents.py` 仅从 `backend/.env` 读取注册/任务令牌与 provider 模型配置，不会读取 Agent 本地 `.env`；`PLATFORM_URL` 默认是 `http://localhost:8000/api/v1`，非 8000 后端必须显式设置。
+
+### 6.1 启用 Pro 真实 AutoGen / CrewAI
+
+```bash
+cd iacp/backend
+.\venv\Scripts\python.exe -m pip install -r requirements-pro.txt -c requirements-base-constraints.txt
+```
+
+在 `backend/.env` 打开开关（依赖缺失或未注册模型时会自动降级为内置实现，不影响主链路）：
+
+```env
+PRO_AUTOGEN_ENABLED=true
+PRO_CREWAI_ENABLED=true
+PRO_PLAN_REVIEW_ENABLED=true   # Pro 任务规划阶段触发 AutoGen 群聊审查
+```
+
+然后在主前端「智能体管理」页给任一 Agent 填写 `model` / `api_key` / `base_url`。Pro 任务启动后：
+规划阶段走 AutoGen `RoundRobinGroupChat`；Doc Agent 收到 `runtime_profile=pro` 且开关打开时走 CrewAI 四阶段文档流水线。返回体中的 `backend` / `pipeline` 字段会如实标注 `autogen-agentchat` / `crewai`，失败时标注降级原因。
 
 若 `plan_agent` 在线，创建任务时会先执行规划节点（`plan_0`），其规划结果作为后续子任务的依赖上下文注入 DAG；未启动 `plan_agent` 时沿用内置任务编排。
 
@@ -427,13 +450,14 @@ cd iacp/frontend && npm run e2e
 
 ### 持续集成（GitHub Actions）
 
-`.github/workflows/ci.yml` 定义四个作业，推送或 PR 到 `main` 时触发：
+`.github/workflows/ci.yml` 定义五个作业，推送或 PR 到 `main` 时触发：
 
 | 作业 | 内容 |
 | --- | --- |
 | `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests`（pytest-cov 覆盖率门禁 ≥ 55%） |
 | `frontend` | Node 22，`npm ci` → `npm run lint` → `npm run test:coverage`（vitest 覆盖率阈值 18/18/27/18）→ `npm run build` |
 | `deploy-config` | `docker compose config -q` + `python iacp/scripts/validate_manifests.py` 静态校验 Compose/K8s 清单 |
+| `k8s-cluster` | 仅 main 推送/手动：kind 起**真实集群**，构建并导入三个镜像，`kubectl apply -k overlays/local` 后跑 `k8s_verify.py` 断言并归档证据 JSON |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
 
 本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）。
@@ -449,8 +473,9 @@ cd iacp/frontend && npm run e2e
 
 ## 七、部署与公网演示
 
-三条路线并存，按场景选：本机开发用 Docker Compose；公网演示用 cpolar 内网穿透；正式部署用阿里云五件套。
-细则分别在 `iacp/deploy/cpolar/README.md` 与 `iacp/deploy/aliyun/README.md`，此处只列口径。
+四条路线并存，按场景选：本机开发用 Docker Compose；公网演示用 cpolar 内网穿透；正式部署用阿里云五件套；
+需要弹性伸缩与滚动发布时用 Kubernetes（kustomize base + overlays）。细则分别在
+`iacp/deploy/cpolar/README.md`、`iacp/deploy/aliyun/README.md` 与 `iacp/deploy/k8s/base/README.md`，此处只列口径。
 
 ### 1. Docker Compose（本地依赖或全栈）
 
@@ -505,7 +530,33 @@ terraform init && terraform plan                # 先看清规格与费用
 - `scripts/preflight.py`：上线前自检（变量完整性、端口连通、OSS/NAS 可写、compose 可解析），`--offline` 仅查变量与文件。
 - **状态如实说明**：本仓库提供 IaC 与生产编排，但**未在真实账号下执行过 `terraform apply`**（无 AK/SK，避免计费），因此「资源已创建」尚无证据；拿到凭据后按 README 第三节执行即可。
 
-### 4. 存储后端
+### 4. Kubernetes（生产编排 + 真实集群验证）
+
+清单按 kustomize 标准拆成 `base/` 与 `overlays/`：`base` 保持生产口径，`overlays/prod` 追加镜像仓库与拉取凭据，
+`overlays/local` 适配 kind（单副本、`ReadWriteOnce`、关 HPA 依赖、关 Secure Cookie）。本地真跑一遍：
+
+```bash
+kind create cluster --name iacp
+# 与生产镜像同口径：不带 INSTALL_PRO_EXTRAS=1 会缺 aiokafka 等事件总线依赖，
+# knowledge-worker / notification-worker 起来即崩
+docker build --build-arg INSTALL_PRO_EXTRAS=1 -t iacp-backend:local -f iacp/backend/Dockerfile iacp/backend
+docker build -t iacp-web:local -f iacp/frontend/Dockerfile iacp/frontend
+# 三个镜像都要 load 进节点，否则本地 overlay 的 imagePullPolicy 会回源失败
+kind load docker-image iacp-backend:local iacp-agents:local iacp-web:local --name iacp
+kubectl apply -k iacp/deploy/k8s/overlays/local
+python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/kind.json
+```
+
+- `k8s_verify.py` 对**运行态**做只读断言（副本就绪、迁移 Job 成功、PVC Bound、Service/NetworkPolicy/HPA 存在、
+  探针口径、优雅停机时限、Pod 名与 `/health/live` 的 instance 一致），失败退出码 1，证据可归档。
+- 发布链路由 `.github/workflows/images.yml`（构建推 GHCR，tag `sha-<12>`）与 `deploy-k8s.yml`
+  （注入 tag → apply → 等迁移 Job → `rollout status` → 失败回滚）组成，只在配置好 `KUBECONFIG` 的仓库启用。
+- 本轮验证中发现并修复的真实缺陷：`infra-dev` 的 neo4j 因 kubelet 注入 `NEO4J_PORT_7687_TCP_PORT`
+  被镜像当作配置项解析而启动失败，已在 Pod 上加 `enableServiceLinks: false`；`bitnami/kafka:3.7` 标签已不存在，
+  改用官方 `apache/kafka`。这类问题静态 YAML 校验永远发现不了，只能靠真集群暴露。
+- 记录与实际输出见 `docs/文档汇编/16_集群部署验证记录.md`。
+
+### 5. 存储后端
 
 ```env
 STORAGE_BACKEND=local          # local 写本地/挂载盘；oss 走阿里云 OSS
