@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import os
-import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -17,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.code_index import (
-    build_project_context,
     normalize_rel_path,
     syntax_error,
 )
@@ -63,7 +61,6 @@ ORCHESTRATOR_ID = "orchestrator-01"
 # 默认值从 8000 提到 20000：8000 只够放 3~4 个中等文件，写项目级代码时下游几乎
 # 看不到上游实现，只能靠猜接口。放不下时不会截断代码，而是退化为签名摘要，
 # 所以调大不会失控；觉得费 token 可以调回。
-AGENT_CONTEXT_MAX_CHARS = int(os.environ.get("AGENT_CONTEXT_MAX_CHARS", "20000"))
 
 # RAG 证据入库的超时（秒）。首次入库要加载 sentence-transformers 模型：
 # 实测 import torch 约 15s + 从磁盘加载约 9s（模型没缓存时还要下载数百 MB），
@@ -123,154 +120,15 @@ def _schedule_evidence_index(
     _evidence_tasks.add(task)
     task.add_done_callback(_evidence_tasks.discard)
 
-AGENT_PROMPTS = {
-    "code_agent": """你是一个专业全栈代码生成智能体。你要写的是**一个连贯的项目**，不是互不相干的片段。
-
-语言/框架约束：{language_constraint}
-
-要求：
-- 生成完整的项目结构：每段代码块前用注释标明文件路径
-  格式：### file: path/to/filename.ext
-- 每个文件独立成一个 ```{code_fence_tag} ... ``` 代码块
-- 代码完整可用，包含必要的导入、依赖文件（如 package.json / go.mod / requirements.txt）
-- 遵循该语言/框架的最佳实践和编码规范
-- 添加适当的注释
-- 只输出代码和文件标记，不要额外解释
-
-【项目一致性要求（最重要）】
-- 下面【项目规划】里列出的"本节点必须输出"的文件，就是你这次要产出的文件，路径必须完全一致；
-- 不在该列表里的文件，说明由其它节点负责：直接 import 使用，**不要重复定义**其中的类/函数/常量；
-- 引用别的文件里的符号时，只能使用【相关源码】里给出的**真实签名**，不要臆造函数名或参数；
-- 若某文件给了"接口摘要"，说明正文被省略了，照签名调用即可；
-- 需要新增依赖时写进依赖清单（requirements.txt / package.json），不要散落在代码外的注释里。
-
-任务描述：{description}
-用户意图：{task_context}
-
-【项目上下文】
-{context}
-
-示例输出格式（TypeScript 项目）：
-### file: src/index.ts
-```typescript
-// ... 入口文件代码 ...
-```
-
-### file: package.json
-```json
-{ "name": "my-project" }
-```
-
-如果是单文件项目，直接输出一个代码块即可。""",
-
-    "test_agent": """你是一个测试生成智能体。根据代码和描述，生成完整的单元测试。
-
-语言约束：{language_constraint}
-
-要求：
-- 测试代码语言与源项目一致
-- 覆盖正常情况和边界条件
-- 为每个源文件生成对应的测试文件
-  格式：### file: tests/test_filename.ext
-- 只输出测试代码和文件标记，不要额外解释
-- 只写测试文件，不要重写被测源码；对被测模块只能使用下面给出的**真实签名**，
-  导入路径也要与项目实际文件结构一致
-
-任务描述：{description}
-依赖节点的输出：{context}""",
-
-    "review_agent": """你是一个代码审查智能体。审查代码的质量、安全性和最佳实践。
-要求：
-- 指出潜在的安全漏洞
-- 指出性能问题
-- 给出改进建议
-- 总结代码质量评分 (1-10)
-
-任务描述：{description}
-待审查内容：{context}
-
-请输出审查报告：""",
-
-    "doc_agent": """你是一个文档生成智能体。根据代码生成 API 文档 (Markdown 格式)。
-要求：
-- 包含接口概述、参数说明、返回值说明
-- 包含使用示例
-- 格式规范，适合直接展示
-
-任务描述：{description}
-依赖节点的输出：{context}
-
-请直接输出 Markdown 文档：""",
-
-    "plan_agent": """你是一个任务规划智能体。将需求拆解为可执行的子任务并说明依赖关系。
-可用智能体类型：code_agent（代码生成）、test_agent（测试生成）、
-review_agent（代码审查）、doc_agent（文档生成）。
-
-要求：
-- 按执行顺序列出子任务，标明每个子任务的 agent_type
-- 明确依赖关系（测试/审查依赖代码生成，文档依赖代码与测试）
-- 只输出规划文本，不要输出代码
-
-任务描述：{description}
-用户意图：{task_context}
-
-请输出任务规划：""",
-}
+from app.core.agent_prompts import (  # noqa: E402, F401 — 兼容历史导入面，定义已下沉
+    AGENT_PROMPTS,
+    build_agent_prompt,
+    render_prompt,
+)
 
 
 def _utcnow_naive():
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-# 只匹配 `{snake_case}` 形式的占位符；JSON 示例里的 `{ "name": "x" }` 不匹配。
-_PROMPT_PLACEHOLDER_RE = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
-
-
-def render_prompt(template: str, **values) -> str:
-    """把 prompt 模板里的 `{placeholder}` 换成实际值，其它花括号原样保留。
-
-    不能用 `str.format`：prompt 里常带 JSON / 代码示例（例如
-    `{ "name": "my-project" }`），format 会把整段当成占位符名，抛
-    `KeyError: ' "name"'`。这正是 code_agent 的 LLM 兜底长期 100% 失败的原因
-    —— 无 Agent 在线时，任何一个代码节点都会走到这里然后炸掉，最后只报
-    "自愈失败"，看不出根因。
-
-    未知占位符保留原样（而不是报错），避免模板演进时再次把执行链打断。
-    """
-    def _sub(match: re.Match) -> str:
-        key = match.group(1)
-        if key not in values:
-            return match.group(0)
-        return str(values[key])
-
-    return _PROMPT_PLACEHOLDER_RE.sub(_sub, template)
-
-
-def build_agent_prompt(
-    agent_type: str,
-    description: str,
-    task_context: str = "",
-    language: str = "python",
-    framework: str = "",
-    context: str = "",
-) -> str:
-    """按 agent_type 渲染下发/兜底用的 prompt（LLM 兜底与模板保持一致）。
-
-    模板来源见 app.core.fallback_registry：JSON 覆盖 > 内置类型 > 通用模板，
-    新增 Agent 类型不需要修改本文件。
-    """
-    from app.core.fallback_registry import get_fallback_template
-
-    template = get_fallback_template(agent_type)
-    lang_str = f"{language} + {framework}" if framework else language
-    return render_prompt(
-        template,
-        description=description,
-        task_context=task_context,
-        context=context,
-        language_constraint=lang_str,
-        code_fence_tag=LANG_EXT.get((language or "").lower(), "python"),
-    )
 
 
 async def _fail_task(task_id: str, reason: str) -> None:
@@ -319,7 +177,7 @@ async def _fail_task(task_id: str, reason: str) -> None:
                         update(Agent)
                         .where(Agent.id.in_(agent_ids))
                         .where(Agent.status == "busy")
-                        .values(status="online")
+                        .values(status="online", last_task_finished_at=_utcnow_naive())
                     )
 
                 await db.commit()
@@ -2230,265 +2088,17 @@ class _AgentUnavailableError(Exception):
     pass
 
 
-def _build_context(
-    subtask: SubTask,
-    all_subtasks: dict,
-    max_chars: int | None = None,
-    existing: dict[str, str] | None = None,
-    inventory: list[str] | None = None,
-) -> str:
-    """拼接上游产物作为本节点的上下文（项目感知）。
-
-    与"按字符截断拼接"的旧实现相比，这里的差别在于：
-    - 上游文件**整篇注入**，放不下才退化为**接口摘要**（类/函数签名），
-      绝不注入半截函数——半截代码会让模型照着残缺接口猜，比不给更糟；
-    - 显式告诉模型"本节点负责哪些文件、项目里还有哪些文件"，避免各写各的同名定义；
-    - 优先级按相关性排：依赖清单 > 同包文件 > 根目录入口 > 其它。
-    """
-    budget = AGENT_CONTEXT_MAX_CHARS if max_chars is None else max_chars
-    input_data = getattr(subtask, "input_data", None) or {}
-    if not isinstance(input_data, dict):
-        input_data = {}
-
-    own_files = [
-        rel
-        for rel in (normalize_rel_path(f) for f in (input_data.get("files") or []) if isinstance(f, str))
-        if rel
-    ]
-    project = input_data.get("project") if isinstance(input_data.get("project"), dict) else {}
-    language = input_data.get("language") or project.get("language") or "python"
-    agent_type = input_data.get("agent_type") or "code_agent"
-
-    dep_files: dict[str, tuple[str, str]] = {}
-    text_outputs: list[tuple[str, str]] = []
-
-    for dep_id in subtask.dependencies or []:
-        dep = all_subtasks.get(dep_id)
-        if not dep or not dep.output_data:
-            continue
-        label = dep.description or str(dep_id)
-        for key, value in dep.output_data.items():
-            if key.startswith("_"):
-                continue
-            if key == "files" and isinstance(value, dict):
-                for path, content in value.items():
-                    if path.startswith("_") or not isinstance(content, str) or not content.strip():
-                        continue
-                    rel = normalize_rel_path(path)
-                    if not rel:
-                        logger.warning(f"[Context] 跳过非法上游路径: {path}")
-                        continue
-                    # 同一路径被多个上游产出时留后者（执行顺序即更新顺序）
-                    dep_files[rel] = (content, label)
-            elif isinstance(value, str) and len(value.strip()) > 20:
-                text_outputs.append((f"{label} · {key}", value))
-
-    # 规划清单 + 磁盘上已有文件（既说"这次要建什么"，也说"已经有什么"）
-    file_tree = list(dict.fromkeys(project.get("file_tree") or []))
-
-    return build_project_context(
-        own_files=own_files,
-        dep_files=dep_files,
-        existing_files=existing or {},
-        text_outputs=text_outputs,
-        language=language,
-        entry_points=project.get("entry_points") or [],
-        file_tree=file_tree,
-        existing_paths=inventory or [],
-        agent_type=agent_type,
-        budget=budget,
-    )
-
-
-LANG_EXT = {
-    "python": "py", "py": "py",
-    "typescript": "ts", "ts": "ts", "tsx": "tsx",
-    "javascript": "js", "js": "js", "jsx": "jsx",
-    "go": "go", "golang": "go",
-    "rust": "rs", "rs": "rs",
-    "java": "java",
-    "kotlin": "kt", "kt": "kt",
-    "swift": "swift",
-    "ruby": "rb", "rb": "rb",
-    "php": "php",
-    "c": "c", "cpp": "cpp", "c++": "cpp",
-    "csharp": "cs", "cs": "cs", "c#": "cs",
-    "sh": "sh", "bash": "sh",
-    "yaml": "yaml", "yml": "yml",
-    "json": "json",
-    "sql": "sql",
-    "html": "html", "css": "css",
-    "dockerfile": "dockerfile",
-    "markdown": "md", "md": "md",
-}
-
-
-FILE_MARKER_PREFIXES = ("### file:", "// file:", "-- file:", "# file:")
-
-
-def _file_marker_from_text(text: str) -> str:
-    """从紧邻代码块前的文本中提取 `### file: path` 标记。
-
-    LLM 常按示例把标记写在围栏外（而不是代码块内首行），两种都要兼容。
-    """
-    for line in reversed((text or "").strip().splitlines()):
-        line = line.strip()
-        if not line:
-            continue
-        for prefix in FILE_MARKER_PREFIXES:
-            if line.lower().startswith(prefix):
-                return line.split(":", 1)[1].strip()
-        break  # 只看紧挨代码块的最后一个非空行
-    return ""
-
-
-def _json_output(raw: str) -> dict | None:
-    """从 LLM 响应里提出 `{"files": ...}` / `{"code": ...}` 形式的 JSON 产物。
-
-    只认「整段是 JSON」是不够的：模型经常把 JSON 包在 ```json 围栏里、前后再
-    加一句"以下是代码"。原来的实现遇到这种情况会一路走到代码块解析，把整段
-    JSON 当成代码，最后写成 `1.py` —— 项目里躺着一段 JSON。
-
-    这里依次尝试：围栏内 json 块 → 原文整体 → 首尾花括号之间的片段。
-    响应里出现 `### file:` 标记时直接放弃 JSON 解析，交给文件标记解析器
-    （否则项目里的 package.json 代码块可能被误当成整个响应的信封）。
-    """
-    if "### file:" in raw:
-        return None
-
-    candidates: list[str] = []
-    if "```" in raw:
-        blocks = raw.split("```")
-        for i in range(1, len(blocks), 2):
-            header, sep, body = blocks[i].partition("\n")
-            if not sep:
-                continue
-            if header.strip().lower() not in ("json", ""):
-                continue
-            candidates.append(body)
-    candidates.append(raw.strip())
-    if "{" in raw and "}" in raw:
-        candidates.append(raw[raw.index("{"): raw.rindex("}") + 1])
-
-    for candidate in candidates:
-        candidate = candidate.strip()
-        if not candidate.startswith("{"):
-            continue
-        try:
-            data = json.loads(candidate)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(data, dict):
-            continue
-        if isinstance(data.get("files"), dict) or isinstance(data.get("code"), str):
-            return data
-    return None
-
-
-def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") -> dict:
-    """解析 LLM 输出，支持多文件代码块。
-
-    格式:
-    1. LLM 在一个响应中使用多个 ``` 代码块，每个块开头可标注语言
-    2. LLM 返回 JSON 格式的文件映射: {"files": {"path/to/file": "content", ...}, "language": "..."}
-    3. LLM 在代码块前使用注释标注文件路径: // file: path/to/main.go
-
-    Returns:
-        - code_agent: {"files": {"main.py": "...", "utils.py": "..."}, "language": "python"}
-        - 或兼容旧格式: {"code": "...", "language": "python"}
-    """
-    raw = raw.strip()
-
-    # 评审/文档/规划类 Agent 只产出文本，不产出 files（否则校验器必然失败）
-    if agent_type not in ("code_agent", "test_agent"):
-        if agent_type == "review_agent":
-            return {"review": raw}
-        if agent_type == "doc_agent":
-            return {"documentation": raw}
-        if agent_type == "plan_agent":
-            return {"plan": raw}
-
-    # 尝试 JSON 格式（兼容 ```json 围栏与前后夹带解释文字）
-    data = _json_output(raw)
-    if data is not None:
-        if isinstance(data.get("files"), dict):
-            return {"files": data["files"], "language": data.get("language", fallback_language)}
-        return {"code": data["code"], "language": data.get("language", fallback_language)}
-
-    # 解析多代码块
-    if "```" in raw:
-        blocks = raw.split("```")
-        files_output: dict[str, str] = {}
-        primary_code = ""
-        detected_lang = fallback_language
-        current_file = ""
-
-        for i in range(1, len(blocks), 2):
-            if i >= len(blocks):
-                break
-            header_line, *code_lines = blocks[i].split("\n", 1)
-            header = header_line.strip().lower()
-            code = code_lines[0] if code_lines else ""
-
-            # 检测语言
-            if header and header in LANG_EXT:
-                detected_lang = header
-
-            # 优先取代码块外部的文件标记（如示例中的 `### file: path` 写在围栏前）
-            if not current_file:
-                current_file = _file_marker_from_text(blocks[i - 1])
-
-            # 检测代码块内部的文件路径标记: ### file: path/to/x.py 或 // file: path/to/x.py
-            lines = code.split("\n")
-            if lines:
-                first_line = lines[0].strip()
-                if first_line.startswith("### file:") or first_line.startswith("// file:") or first_line.startswith("-- file:") or first_line.startswith("# file:"):
-                    current_file = first_line.split("file:", 1)[1].strip()
-                    code = "\n".join(lines[1:]).strip()
-                elif first_line.startswith("// "):
-                    parts = first_line[3:].strip()
-                    if not parts.startswith("file:") and "/" in parts and "." in parts and len(parts) < 80:
-                        current_file = parts
-                        code = "\n".join(lines[1:]).strip()
-
-            code = code.strip()
-            if code:
-                if current_file:
-                    files_output[current_file] = code
-                    current_file = ""
-                elif not primary_code:
-                    primary_code = code
-                else:
-                    # 没有文件标记的额外代码块 → 用序号命名
-                    ext = LANG_EXT.get(detected_lang, "txt")
-                    files_output[f"code_{len(files_output) + 1}.{ext}"] = code
-
-        if files_output:
-            files_output["_language"] = detected_lang
-            if primary_code and not any(k.startswith("main.") for k in files_output):
-                ext = LANG_EXT.get(detected_lang, "txt")
-                files_output[f"main.{ext}"] = primary_code
-            return {"files": files_output, "language": detected_lang}
-
-        if agent_type == "code_agent":
-            return {"code": primary_code or raw, "language": detected_lang}
-        elif agent_type == "test_agent":
-            return {"tests": primary_code or raw, "language": detected_lang}
-        else:
-            return {"code": primary_code or raw}
-
-    # 无代码块
-    if agent_type == "code_agent":
-        return {"code": raw, "language": fallback_language}
-    elif agent_type == "test_agent":
-        return {"tests": raw, "language": fallback_language}
-    elif agent_type == "review_agent":
-        return {"review": raw}
-    elif agent_type == "doc_agent":
-        return {"documentation": raw}
-    elif agent_type == "plan_agent":
-        return {"plan": raw}
-    return {"code": raw, "language": fallback_language}
+from app.core.context_builder import (  # noqa: E402, F401 — 兼容历史导入面，定义已下沉
+    AGENT_CONTEXT_MAX_CHARS,
+    _build_context,
+)
+from app.core.output_parsing import (  # noqa: E402, F401 — 兼容历史导入面，定义已下沉
+    FILE_MARKER_PREFIXES,
+    LANG_EXT,
+    _file_marker_from_text,
+    _json_output,
+    _parse_output,
+)
 
 
 def _record_message_sync(

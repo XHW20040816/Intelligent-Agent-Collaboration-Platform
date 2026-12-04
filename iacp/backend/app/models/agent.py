@@ -17,6 +17,9 @@ class Agent(Base, TimestampMixin):
     status = Column(String, default="online")
     endpoint = Column(String, nullable=False)
     last_heartbeat = Column(DateTime)
+    # 最近一次子任务结束（成功/失败）的时间。自动缩容用它判断"真空闲"：
+    # 心跳只能说明进程活着，正常 Agent 会持续续心跳，不能作为空闲判据。
+    last_task_finished_at = Column(DateTime, nullable=True)
     last_error = Column(String, nullable=True)
     # 每个 Agent 的专属令牌（加密存储），空字符串表示沿用共享 AGENT_TOKEN
     auth_token_enc = Column(String, nullable=False, default="")

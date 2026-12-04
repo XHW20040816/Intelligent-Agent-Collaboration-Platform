@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -24,14 +25,19 @@ async def db():
         await engine.dispose()
 
 
-def _mk_agent(status: str, minutes_ago: int = 0) -> Agent:
+def _mk_agent(status: str, minutes_ago: int = 0, idle_minutes_ago: int | None = None) -> Agent:
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     return Agent(
         name=f"scale-{uuid.uuid4().hex[:8]}",
         type="code_agent",
         endpoint="http://localhost:9",
         status=status,
-        last_heartbeat=datetime.now(timezone.utc).replace(tzinfo=None)
-        - timedelta(minutes=minutes_ago),
+        # 心跳一直是新鲜的：正常 Agent 会持续续心跳，不能作为空闲判据
+        last_heartbeat=now - timedelta(minutes=minutes_ago),
+        last_task_finished_at=(
+            None if idle_minutes_ago is None else now - timedelta(minutes=idle_minutes_ago)
+        ),
+        created_at=now - timedelta(days=1),
     )
 
 
@@ -60,7 +66,8 @@ async def test_scale_up_recovers_paused(db, monkeypatch):
 async def test_scale_down_pauses_idle(db, monkeypatch):
     monkeypatch.setattr(settings, "autoscaler_scale_down_threshold", 0)
     monkeypatch.setattr(settings, "autoscaler_idle_minutes", 30)
-    idle = _mk_agent("online", minutes_ago=30 * 24 * 60)  # 30 天前，稳居"最空闲"首位
+    # 心跳刚刚续过、但任务结束已超过阈值：这才是合法的"空闲"
+    idle = _mk_agent("online", minutes_ago=0, idle_minutes_ago=30 * 24 * 60)
     db.add(idle)
     await db.commit()
 
@@ -78,6 +85,47 @@ async def test_scale_down_pauses_idle(db, monkeypatch):
     ).scalars().first()
     assert check.status == "paused"
     await db.delete(check)
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_scale_down_skips_recently_active_agent(db, monkeypatch):
+    """回归：心跳新鲜且刚干完活的 Agent 不能被当成空闲暂停。"""
+    monkeypatch.setattr(settings, "autoscaler_scale_down_threshold", 0)
+    monkeypatch.setattr(settings, "autoscaler_idle_minutes", 30)
+    active = _mk_agent("online", minutes_ago=0, idle_minutes_ago=5)
+    db.add(active)
+    await db.commit()
+
+    async def _empty(session):
+        return 0
+
+    monkeypatch.setattr(autoscaler, "queue_depth", _empty)
+    await autoscaler.evaluate(db)
+    await db.refresh(active)
+    assert active.status == "online"
+    await db.delete(active)
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_scale_down_never_run_agent_uses_created_at(db, monkeypatch):
+    """从未跑过任务的实例以创建时间起算：刚上线不暂停，久置才暂停。"""
+    monkeypatch.setattr(settings, "autoscaler_scale_down_threshold", 0)
+    monkeypatch.setattr(settings, "autoscaler_idle_minutes", 30)
+    fresh = _mk_agent("online", minutes_ago=0)
+    fresh.created_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    db.add(fresh)
+    await db.commit()
+
+    async def _empty(session):
+        return 0
+
+    monkeypatch.setattr(autoscaler, "queue_depth", _empty)
+    await autoscaler.evaluate(db)
+    await db.refresh(fresh)
+    assert fresh.status == "online"
+    await db.delete(fresh)
     await db.commit()
 
 
@@ -104,12 +152,17 @@ async def test_queue_depth_counts_pending(db):
         pytest.skip("无既有任务可复用")
     subtask = SubTask(
         task_id=existing.id,
-        name=f"depth-{uuid.uuid4().hex[:6]}",
-        agent_type="code_agent",
+        node_id=f"depth-{uuid.uuid4().hex[:6]}",
         description="autoscaler depth probe",
         status="pending",
+        dependencies=[],
+        input_data={"agent_type": "code_agent"},
     )
     db.add(subtask)
     await db.commit()
+    subs_id = subtask.id
     depth = await autoscaler.queue_depth(db)
     assert depth >= 1
+    # 探针子任务必须清理，否则会永久抬高后续用例的 queue_depth（进而误触缩容分支）
+    await db.execute(delete(SubTask).where(SubTask.id == subs_id))
+    await db.commit()

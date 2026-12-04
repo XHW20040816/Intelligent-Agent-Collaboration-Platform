@@ -174,6 +174,22 @@ async def release_lock(lock_name: str, lock_token: str) -> bool:
         return False
 
 
+async def force_release_lock(lock_name: str) -> bool:
+    """强制删除锁（不校验持有者）。
+
+    仅用于"执行者已确认死亡"的场景：执行锁 TTL 是 task_timeout+300（最长可达
+    一小时），进程崩溃后残留的锁会阻止看门狗重新投递任务。心跳已确认不存在时
+    锁必然是陈旧锁，可以安全强制清理。
+    """
+    try:
+        r = await get_redis()
+        await r.delete(f"lock:{lock_name}")
+        return True
+    except Exception as e:
+        logger.warning(f"[Redis] 强制释放锁失败 {lock_name}: {e}")
+        return False
+
+
 # ─── 跨进程限流 ───────────────────────────────────────────────────────
 
 def _rate_bucket(window_seconds: int) -> tuple[int, int]:

@@ -1,4 +1,3 @@
-import asyncio
 import uuid
 from datetime import datetime, timezone
 
@@ -8,15 +7,12 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import can_access_owned, get_db, require_user
-from app.config import settings
-from app.core.concurrency import ConcurrencyWaitTimeout, task_gate
-from app.core.execution_engine import _fail_task, execute_task
+from app.core.execution_runner import dispatch_background
 from app.core.redis_client import (
     acquire_lock,
     clear_cancellation,
     release_lock,
     signal_cancel,
-    touch_task_heartbeat,
 )
 from app.core.submit_limits import check_submit_quota
 from app.models.agent import Agent
@@ -27,45 +23,6 @@ from app.models.task import SubTask
 from app.models.task import Task as TaskModel
 
 router = APIRouter(prefix="/executions", tags=["executions"])
-
-# 强引用持有后台执行任务。asyncio 的事件循环只保留任务的弱引用，处理器返回后
-# 局部变量销毁，长时间执行（Agent/LLM 调用几分钟）的任务对象可能在某个 GC
-# 周期被回收，协程被静默中断——任务停在 running 直到看门狗兜底。
-_background_tasks: set[asyncio.Task] = set()
-
-
-async def _run_execution_with_timeout(task_id: str, preclaimed: bool = False) -> None:
-    """带并发入场券与超时看门狗的后台执行入口。
-
-    并发闸门放在这一层而不是 execute_task 内部，是为了让"排队"和"执行"分开：
-
-    - 排队时间不计入 task_timeout，否则排队久了会被执行超时直接判失败；
-    - 排队期间持续续任务心跳（on_wait），否则看门狗看到"running 但没心跳"
-      会把还在排队的任务当成孤儿回收成 failed。
-
-    没有闸门时，每层子任务无上限 gather，多个任务并发就会把 DB 连接池
-    排到 pool_timeout，任务以"数据库连接超时"这种无关错误失败。
-    """
-    gate = task_gate()
-    try:
-        await gate.acquire(
-            timeout=settings.concurrency_wait_timeout,
-            on_wait=lambda: touch_task_heartbeat(task_id),
-        )
-    except ConcurrencyWaitTimeout as exc:
-        logger.error(f"[Execution] 任务 {task_id} 排队超时: {exc}")
-        await _fail_task(task_id, f"系统繁忙：{exc}")
-        return
-
-    try:
-        await asyncio.wait_for(
-            execute_task(task_id, preclaimed=preclaimed), timeout=settings.task_timeout
-        )
-    except asyncio.TimeoutError:
-        logger.error(f"[Execution] 任务 {task_id} 执行超时（>{settings.task_timeout}s），标记 failed")
-        await _fail_task(task_id, f"execution timeout after {settings.task_timeout}s")
-    finally:
-        gate.release()
 
 
 @router.post("/{task_id}/start")
@@ -106,20 +63,7 @@ async def start_execution(task_id: str, request: Request, db: AsyncSession = Dep
             detail=f"Task status is {task.status}, cannot start",
         )
 
-    bg_task = asyncio.create_task(_run_execution_with_timeout(task_id, preclaimed=True))
-    _background_tasks.add(bg_task)
-
-    def _on_done(t: asyncio.Task):
-        # 结束后释放强引用，避免集合无限增长
-        _background_tasks.discard(t)
-        try:
-            t.result()
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            logger.error(f"[Execution] 后台任务异常 (task_id={task_id}): {e}", exc_info=True)
-
-    bg_task.add_done_callback(_on_done)
+    dispatch_background(task_id, preclaimed=True)
     return {"task_id": task_id, "status": "started"}
 
 
@@ -245,19 +189,7 @@ async def resume_execution(task_id: str, request: Request, db: AsyncSession = De
     # 取消信号必须清掉：否则续跑的节点一启动就检测到 cancel，立刻又变回 cancelled
     await clear_cancellation(task_id)
 
-    bg_task = asyncio.create_task(_run_execution_with_timeout(task_id))
-    _background_tasks.add(bg_task)
-
-    def _on_done(t: asyncio.Task):
-        _background_tasks.discard(t)
-        try:
-            t.result()
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            logger.error(f"[Execution] 续跑后台任务异常 (task_id={task_id}): {e}", exc_info=True)
-
-    bg_task.add_done_callback(_on_done)
+    dispatch_background(task_id)
     logger.info(
         f"[Execution] 任务 {task_id[:8]} {'编译修复' if repair_broken else '续跑'}："
         f"重跑 {len(resumed)} 个节点（{', '.join(resumed) or '-'}），"
@@ -320,7 +252,11 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
             update(Agent)
             .where(Agent.id.in_(agent_ids))
             .where(Agent.status == "busy")
-            .values(status="online", last_error=None)
+            .values(
+                status="online",
+                last_error=None,
+                last_task_finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            )
         )
 
     await db.commit()

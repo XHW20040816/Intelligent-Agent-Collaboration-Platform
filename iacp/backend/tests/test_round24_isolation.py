@@ -268,13 +268,13 @@ async def test_resume_repairs_only_broken_nodes(tmp_path, monkeypatch):
 
     started: list[str] = []
 
-    async def fake_run(task_id, preclaimed=False):
+    def fake_run(task_id, preclaimed=False):
         started.append(task_id)
 
     async def fake_clear(task_id):
         return None
 
-    monkeypatch.setattr(ex, "_run_execution_with_timeout", fake_run)
+    monkeypatch.setattr(ex, "dispatch_background", fake_run)
     monkeypatch.setattr(ex, "clear_cancellation", fake_clear)
 
     async with Session() as s:

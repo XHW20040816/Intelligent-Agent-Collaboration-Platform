@@ -34,6 +34,8 @@
 - **沙箱验证与修复**：对生成项目执行编译、静态 import 检查及可选启动验证；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
 - **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信。
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
+- **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
+- **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
 - **三层知识库**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系。三层协同为意图解析与执行提供上下文增强。
 - **多模型支持**：智能体侧支持 OpenAI 兼容 与 Anthropic Messages 两种 API 格式，可按提供商配置不同模型。
 
@@ -52,7 +54,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 66 个测试文件、510 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
+| 测试 | pytest + pytest-asyncio（后端 67 个测试文件、515 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -97,7 +99,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（66 个 test_*.py，510 条用例：509 通过 + 1 环境条件跳过）
+│   │   ├── tests/                   # 单元测试（67 个 test_*.py，515 条用例：514 通过 + 1 环境条件跳过）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -113,9 +115,8 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── review_agent/main.py     # 代码审查 (8003)
 │   │   ├── doc_agent/main.py        # 文档生成 (8004)
 │   │   └── plan_agent/main.py       # 任务规划 (8005)
-│   ├── frontend/                    # React + Vite 主前端（ARGO 主题；含登录/注册、用户管理、i18n、离线草稿、任务通知、大文件分片上传（断点续传）、移动端适配；Vitest 见 src/**/__tests__）
+│   ├── frontend/                    # React + Vite 主前端（ARGO 主题；含登录/注册、用户管理、i18n、离线草稿、任务通知、大文件分片上传（断点续传）、移动端适配、项目 IDE（/ide，Monaco 编辑与保存）；Vitest 见 src/**/__tests__）
 │   │   └── public/art/source/       # 页面配图原图；构建后通过 /art/source/ 访问
-│   ├── ide-frontend/                # 项目 IDE 前端（Monaco 编辑器）
 │   ├── agents.json                  # 智能体注册清单
 │   ├── launch_agents.py             # 按 agents.json 一键启动全部智能体
 │   ├── deploy/
@@ -167,8 +168,8 @@ ENCRYPTION_KEY=<Fernet 密钥，44 字符>
 # 留空或保持默认值时，首次启动会自动生成 backend/.jwt_secret 随机密钥
 JWT_SECRET_KEY=<随机密钥>
 
-# CORS（主前端与独立 IDE 前端地址）
-CORS_ORIGINS=http://localhost:5173,http://localhost:5174
+# CORS（主前端地址，项目 IDE 已并入主前端）
+CORS_ORIGINS=http://localhost:5173
 
 # 后端意图解析专用模型
 # 同时配置 LLM_MODEL + LLM_API_KEY 时优先使用；否则回退到数据库中可用 Agent 的模型配置
@@ -244,15 +245,7 @@ npm ci
 npm run dev
 ```
 
-独立项目 IDE（`iacp/ide-frontend`，当前 `vite.config.ts` 配置为 **5174**；实际端口以该配置为准）：
-
-```bash
-cd iacp/ide-frontend
-npm ci
-npm run dev
-```
-
-两套前端需分别启动。主前端访问 `http://localhost:5173`，其 `/api/v1` 开发代理默认指向 `http://localhost:8010`，可用 `VITE_BACKEND_ORIGIN` 覆盖。独立 IDE 访问 `http://localhost:5174`，`/api` 代理同样默认指向 `http://localhost:8010`，亦可用 `VITE_BACKEND_ORIGIN` 覆盖。
+主前端访问 `http://localhost:5173`，其 `/api/v1` 开发代理默认指向 `http://localhost:8010`，可用 `VITE_BACKEND_ORIGIN` 覆盖。项目 IDE 已并入主前端（侧栏「项目 IDE」或 `/ide`），支持文件浏览、编辑与保存，不再需要单独启动第二套前端。
 
 ### 6. 启动智能体（按需逐个启动）
 
@@ -320,7 +313,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-测试规模：**66 个测试文件、510 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）。
+测试规模：**67 个测试文件、515 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -428,7 +421,7 @@ cd iacp/frontend && npm run e2e
 | 作业 | 内容 |
 | --- | --- |
 | `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests`（pytest-cov 覆盖率门禁 ≥ 55%） |
-| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm test`（vitest 覆盖率阈值 18/18/27/18）→ `npm run build` |
+| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm run test:coverage`（vitest 覆盖率阈值 18/18/27/18）→ `npm run build` |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
 
 本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）。
@@ -514,8 +507,8 @@ OSS_PREFIX=iacp/
 - 后端默认数据库为 PostgreSQL，开发环境亦可使用内置 SQLite（`iacp/backend/iacp.db`）。
 - RAG 模型默认通过 `HF_ENDPOINT=https://hf-mirror.com` 镜像加速下载，海外部署可覆盖该环境变量。
 - 知识库三层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表。
-- 主前端默认运行于 `http://localhost:5173`，独立 IDE 默认运行于 `http://localhost:5174`（均以各自 Vite 配置为准），后端 CORS 已包含这两个开发地址。
+- 主前端默认运行于 `http://localhost:5173`（含项目 IDE 路由 `/ide`），后端 CORS 默认允许该开发地址（`CORS_ORIGINS` 可覆盖）。
 - 项目上传文件保存在 `iacp/backend/uploads/`，与 `logs/`、`chroma_db/` 一样属于运行产物；项目产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析（`IACP_PROJECTS_ROOT` > `PROJECTS_ROOT` > 默认 `uploads/projects`），生产环境指向 NAS 挂载。
 - 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、`writable`，不含路径）；二者不一致时状态为 `degraded`。
-- 项目 IDE（`iacp/ide-frontend`）与主前端使用相同的 `iacp_access_token` 登录态约定，但不同端口属于不同源，需在各前端端口分别登录；未登录访问会跳转 `/login`。
+- 项目 IDE 已并入主前端（`/ide`），与其余页面共用同一登录态与 `iacp_access_token`，不再维护第二套 API/登录/编辑器代码。
 - 已提交到 Git 的历史构建产物（`venv/`、`node_modules/`、`dist/`、`*.db`、`.env`）已移出版本控制，配置文件模板见 `iacp/backend/.env.example`。

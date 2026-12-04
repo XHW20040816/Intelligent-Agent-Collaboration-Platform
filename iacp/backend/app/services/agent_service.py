@@ -199,6 +199,8 @@ async def set_agent_online(db: AsyncSession, agent_id: str) -> bool:
         return False
     agent.status = "online"
     agent.last_error = None
+    # 任务结束才回到 online：这里刷新空闲计时起点，供自动缩容判断真空闲
+    agent.last_task_finished_at = _utcnow_naive()
     await db.commit()
     return True
 

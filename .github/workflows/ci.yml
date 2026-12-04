@@ -78,9 +78,9 @@ jobs:
       - name: ESLint
         working-directory: iacp/frontend
         run: npm run lint
-      - name: 组件测试
+      - name: 组件测试（含覆盖率门禁）
         working-directory: iacp/frontend
-        run: npm test
+        run: npm run test:coverage
       - name: 生产构建
         working-directory: iacp/frontend
         run: npm run build

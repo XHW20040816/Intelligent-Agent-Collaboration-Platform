@@ -147,11 +147,15 @@ async def _warn_open_registration() -> None:
 
 
 async def recover_orphan_tasks(min_idle_seconds: int = 60) -> int:
-    """把"执行者已死"的 running 任务收敛为 failed。
+    """回收"执行者已死"的 running 任务：优先重新投递，超过上限才判失败。
 
     判据是执行引擎周期性续期的 Redis 心跳，而不是执行锁是否被持有：
     - 进程崩溃后锁会残留到 TTL（task_timeout+300s），只看锁会让任务卡一小时；
     - 多 worker 滚动重启时，正在执行的 worker 仍有心跳，不会被误杀。
+
+    DB 行即持久化队列：重投 = running → pending（原子条件更新、累计次数）+
+    未完成子任务重置，再交给后台执行入口；已完成节点保留，等价于自动续跑。
+    超过 orphan_requeue_max_attempts 才收敛为 failed，避免必崩任务无限重投。
 
     心跳只在 Redis 可用时有效；拿不到结果（None）时跳过，避免误伤。
     """
@@ -171,22 +175,84 @@ async def recover_orphan_tasks(min_idle_seconds: int = 60) -> int:
         if task.updated_at and task.updated_at > cutoff:
             continue  # 刚进入 running，给执行引擎一个心跳周期
 
-        from app.core.execution_engine import _fail_task, _finalize_project
+        if await _requeue_or_fail_orphan(task.id):
+            recovered += 1
+    return recovered
 
-        await _fail_task(task.id, "执行进程异常退出（任务已无执行心跳）")
+
+async def _requeue_or_fail_orphan(task_id: str) -> bool:
+    """把无心跳的 running 任务重新入队；达到重投上限时收敛为 failed。"""
+    from sqlalchemy import update
+
+    from app.core.execution_engine import _fail_task, _finalize_project
+    from app.core.execution_runner import dispatch_background
+    from app.core.redis_client import force_release_lock
+    from app.models.task import SubTask
+
+    async with async_session() as session:
+        task = (
+            await session.execute(select(Task).where(Task.id == task_id))
+        ).scalar_one_or_none()
+        if task is None or task.status != "running":
+            return False
+
+        attempts = int(task.dispatch_attempts or 0)
+        can_requeue = (
+            settings.orphan_requeue_enabled
+            and attempts < settings.orphan_requeue_max_attempts
+        )
+
+        if can_requeue:
+            # 原子 running → pending 并累加重投次数：多 worker 看门狗只有一个成功
+            claimed = await session.execute(
+                update(Task)
+                .where(Task.id == task_id, Task.status == "running")
+                .values(status="pending", dispatch_attempts=attempts + 1)
+            )
+            if claimed.rowcount != 1:
+                await session.rollback()
+                return False
+            # 未完成子任务回到 pending；已完成/已取消保留（等价于续跑）
+            await session.execute(
+                update(SubTask)
+                .where(
+                    SubTask.task_id == task_id,
+                    SubTask.status.notin_(("completed", "cancelled")),
+                )
+                .values(
+                    status="pending",
+                    error_message=None,
+                    started_at=None,
+                    completed_at=None,
+                )
+            )
+            await session.commit()
+            next_attempt = attempts + 1
+        else:
+            await session.rollback()
+
+    if not can_requeue:
+        await _fail_task(task_id, "执行进程异常退出（任务已无执行心跳，且超过自动重投上限）")
         # 进程崩溃没有走正常的任务收尾：这里补一次项目收敛，否则已完成节点的
         # 产物会一直停在 building（"生成中"），用户永远等不到结果。
         try:
             async with async_session() as settle:
                 fresh = (
-                    await settle.execute(select(Task).where(Task.id == task.id))
+                    await settle.execute(select(Task).where(Task.id == task_id))
                 ).scalar_one_or_none()
                 if fresh is not None:
                     await _finalize_project(settle, fresh, "failed")
         except Exception as e:
-            logger.warning(f"[Watchdog] 任务 {task.id[:8]} 产物收敛失败: {e}")
-        recovered += 1
-    return recovered
+            logger.warning(f"[Watchdog] 任务 {task_id[:8]} 产物收敛失败: {e}")
+        return True
+
+    # 执行者确认死亡后遗留的执行锁 TTL 可能长达一小时，必须先强制清理才能重投
+    await force_release_lock(f"task:exec:{task_id}")
+    dispatch_background(task_id, preclaimed=False)
+    logger.warning(
+        f"[Watchdog] 任务 {task_id[:8]} 执行进程已消失，自动重新投递（第 {next_attempt} 次）"
+    )
+    return True
 
 
 async def _worker_registry_loop() -> None:

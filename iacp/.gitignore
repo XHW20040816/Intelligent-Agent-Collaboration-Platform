@@ -6,8 +6,6 @@ backend/venv/
 *.pyc
 frontend/node_modules/
 frontend/dist/
-ide-frontend/node_modules/
-ide-frontend/dist/
 
 # 环境与凭据
 .env

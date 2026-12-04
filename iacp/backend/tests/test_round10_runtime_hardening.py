@@ -153,18 +153,18 @@ def test_orphan_recovery_uses_heartbeat_and_never_guesses(monkeypatch):
     async def fake_alive(task_id):
         return heartbeats[task_id]
 
-    failed = []
+    requeued = []
 
-    async def fake_fail(task_id, reason):
-        failed.append((task_id, reason))
+    async def fake_requeue(task_id):
+        requeued.append(task_id)
+        return True
 
     monkeypatch.setattr(main, "task_heartbeat_alive", fake_alive)
-    monkeypatch.setattr("app.core.execution_engine._fail_task", fake_fail)
+    monkeypatch.setattr(main, "_requeue_or_fail_orphan", fake_requeue)
 
     recovered = asyncio.run(main.recover_orphan_tasks(min_idle_seconds=60))
     assert recovered == 1
-    assert [t for t, _ in failed] == ["t-dead"]
-    assert "心跳" in failed[0][1]
+    assert requeued == ["t-dead"]
 
 
 def test_orphan_recovery_skips_freshly_started_task(monkeypatch):
@@ -178,11 +178,11 @@ def test_orphan_recovery_skips_freshly_started_task(monkeypatch):
     async def fake_alive(task_id):
         return False
 
-    async def fake_fail(task_id, reason):
+    async def should_not_requeue(task_id):
         raise AssertionError("刚启动的任务不应被回收")
 
     monkeypatch.setattr(main, "task_heartbeat_alive", fake_alive)
-    monkeypatch.setattr("app.core.execution_engine._fail_task", fake_fail)
+    monkeypatch.setattr(main, "_requeue_or_fail_orphan", should_not_requeue)
 
     assert asyncio.run(main.recover_orphan_tasks(min_idle_seconds=60)) == 0
 

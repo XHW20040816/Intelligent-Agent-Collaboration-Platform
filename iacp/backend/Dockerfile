@@ -16,8 +16,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 # 依赖单独拷贝，利用层缓存：代码改动不触发重装
-COPY requirements.txt requirements.lock.txt* ./
-RUN pip install --no-cache-dir -r requirements.txt
+# requirements.lock 作为约束（-c）使用：只锁直接依赖的精确版本，镜像依赖不会漂移
+COPY requirements.txt requirements.lock ./
+RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock
 
 COPY app ./app
 COPY alembic.ini ./
