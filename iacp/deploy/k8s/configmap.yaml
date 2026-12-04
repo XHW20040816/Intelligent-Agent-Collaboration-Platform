@@ -16,6 +16,8 @@ data:
   KAFKA_TOPIC_KNOWLEDGE_REQUESTED: iacp.knowledge.organize_requested
   KAFKA_TOPIC_ONTOLOGY_CHANGED: iacp.ontology.changed
   PRO_LANGGRAPH_ENABLED: "true"
+  # 7.2 Pro 模型统一：profile=pro 的模型调用经 LangChain，依赖缺失时回落原版封装
+  PRO_LANGCHAIN_ENABLED: "true"
   PRO_AUTOGEN_ENABLED: "false"
   PRO_CREWAI_ENABLED: "false"
   PRO_PLAN_REVIEW_ENABLED: "false"

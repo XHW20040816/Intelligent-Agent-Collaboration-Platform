@@ -43,6 +43,7 @@ kubectl apply -k deploy/k8s
 | `EVENT_BUS` | `kafka` | Pro 事件持久化总线 |
 | `KAFKA_BOOTSTRAP_SERVERS` | `kafka:9092` | 托管集群替换为实际地址 |
 | `PRO_LANGGRAPH_ENABLED` | `true` | 未安装依赖时自动回退 |
+| `PRO_LANGCHAIN_ENABLED` | `true` | Pro 模型调用经 LangChain（7.2）：需镜像含 `langchain-core`，否则回落原版封装 |
 | `PRO_AUTOGEN_ENABLED` | `false` | 真实 AutoGen 后端：需镜像含 `autogen-agentchat` 且模型配置可用，否则回退内置 |
 | `PRO_CREWAI_ENABLED` | `false` | Doc Agent CrewAI 流水线：需镜像含 `crewai` 且 Agent 侧 `PRO_CREWAI_ENABLED=true` |
 | `PRO_PLAN_REVIEW_ENABLED` | `false` | Pro 图规划/审查节点（7.8），开启有模型调用开销 |
