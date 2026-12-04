@@ -108,6 +108,8 @@ export default function Intents() {
   const [history, setHistory] = useState<Intent[]>([]);
   const [creatingTask, setCreatingTask] = useState(false);
   const [taskId, setTaskId] = useState<string | null>(null);
+  // 档位在创建任务时固定：Flash=低延迟轻量，Pro=LangGraph 持久化编排
+  const [runtimeProfile, setRuntimeProfile] = useState<'flash' | 'pro'>('flash');
   const [executionResult, setExecutionResult] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -197,7 +199,7 @@ export default function Intents() {
     try {
       let createdTaskId = taskId;
       if (!createdTaskId) {
-        const task = await taskApi.create(currentIntent.id);
+        const task = await taskApi.create(currentIntent.id, runtimeProfile);
         createdTaskId = task.id;
         if (!createdTaskId) throw new Error('后端未返回任务 ID');
         setTaskId(createdTaskId);
@@ -450,6 +452,16 @@ export default function Intents() {
             >
               {taskId ? '重新启动执行' : '创建任务并执行'}
             </Button>
+            <Select
+              value={runtimeProfile}
+              onChange={setRuntimeProfile}
+              disabled={creatingTask || !!taskId}
+              style={{ width: 190 }}
+              options={[
+                { value: 'flash', label: 'Flash · 低延迟' },
+                { value: 'pro', label: 'Pro · 持久化编排' },
+              ]}
+            />
             {taskId && (
               <Alert type="info" message={`任务已创建: ${taskId.slice(0, 12)}...`} showIcon />
             )}

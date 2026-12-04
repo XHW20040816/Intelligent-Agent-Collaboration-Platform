@@ -36,6 +36,9 @@
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
 - **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
+- **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `iacp/backend/docs/dual_runtime.md`。
+- **持久化事件与幂等**：Pro 的执行命令、状态变更先写 `outbox_events` 并与业务状态同事务提交，由 Relay 发布到 Kafka（本地可回退 Redis Streams）；节点按 `execution_id + node_id + invocation_seq` 幂等，重放不会重复调用 Agent。
+- **独立 Worker 拓扑**：生产模式下 API 只做路由，Flash Worker 消费 Redis 队列、Pro Worker 消费执行命令、Notification Worker 统一扇出 WebSocket 事件；Kubernetes 清单见 `iacp/deploy/k8s/`。
 - **三层知识库**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系。三层协同为意图解析与执行提供上下文增强。
 - **多模型支持**：智能体侧支持 OpenAI 兼容 与 Anthropic Messages 两种 API 格式，可按提供商配置不同模型。
 
@@ -54,7 +57,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 67 个测试文件、515 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
+| 测试 | pytest + pytest-asyncio（后端 68 个测试文件、537 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、28 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -91,7 +94,10 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   │   │   ├── skill_loader.py llm_client.py validator.py
 │   │   │   │   ├── jwt_utils.py jwt_keys.py totp.py permissions.py
 │   │   │   │   ├── concurrency.py          # 并发闸门（排队/超时/快照）
+│   │   │   │   ├── execution_router.py     # 双执行面路由（档位/版本/分发）
 │   │   │   │   └── paths.py                # PROJECTS_ROOT 产物根路径
+│   │   │   ├── pro/                 # Pro 执行面（LangGraph/Outbox/幂等/Checkpoint/扩展）
+│   │   │   ├── workers/             # 独立 Worker（Flash/Pro/Relay/通知/知识/图同步）
 │   │   │   ├── models/              # SQLAlchemy 模型
 │   │   │   ├── schemas/             # Pydantic 模型
 │   │   │   ├── services/            # 业务服务层（含 storage.py：local/OSS 双后端）
@@ -99,14 +105,15 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（67 个 test_*.py，515 条用例：514 通过 + 1 环境条件跳过）
+│   │   ├── tests/                   # 单元测试（68 个 test_*.py，537 条用例：536 通过 + 1 环境条件跳过）
+│   │   ├── docs/                    # 质量基线、变异测试与双执行面设计文档
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
 │   │   ├── logs/                    # loguru 运行日志，10 MB 轮转、保留 7 天（运行产物）
 │   │   ├── venv/                    # backend 专用虚拟环境（运行产物）
 │   │   ├── iacp.db                  # 开发用 SQLite 数据库（运行产物）
-│   │   └── requirements.txt   requirements.lock.txt   alembic.ini   .env.example
+│   │   └── requirements.txt   requirements-pro.txt   requirements.lock.txt   alembic.ini   .env.example
 │   ├── agents/
 │   │   ├── shared/agent_server.py   # 统一智能体 HTTP 服务端 + Prompt 库
 │   │   ├── shared/bootstrap.py      # 智能体注册/心跳/启动统一引导
@@ -123,8 +130,9 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── nginx/default.conf       # 生产前端静态资源 + /api 反代 + /ws 升级
 │   │   ├── cpolar/                  # 公网演示：2 条隧道模板 + 启停/探活脚本（见其 README）
 │   │   ├── aliyun/                  # 阿里云：terraform(ECS/RDS/Tair/OSS/NAS) + 生产 compose + 预检
+│   │   ├── k8s/                     # Kubernetes：API/Worker/HPA/Ingress + 演示中间件 + 部署说明
 │   │   └── systemd/iacp-agents.service   # Agent 进程守护
-│   └── docker-compose.yml           # PostgreSQL + Redis + 后端 + Nginx 前端编排
+│   └── docker-compose.yml           # PostgreSQL/Redis/Kafka/Neo4j + API + 独立 Worker + Nginx 前端
 ├── .venv/                           # 项目级 Python 虚拟环境
 ```
 
@@ -292,8 +300,9 @@ python launch_agents.py
 | `roles` / `audit-logs` | 角色与权限矩阵管理、结构化审计日志查询 |
 | `agents` | 智能体注册、发现、心跳、状态查询 |
 | `intents` | 自然语言意图解析 |
-| `tasks` | 任务（DAG）创建、查询、取消 |
-| `executions` | 执行编排与结果获取 |
+| `tasks` | 任务（DAG）创建（可选 `runtime_profile=flash/pro`）、查询、取消 |
+| `executions` | 执行编排与结果获取（Flash 走队列，Pro 走 Outbox → Worker） |
+| `pro` | Pro 扩展：`POST /pro/plans/draft` 规划审查、`POST /pro/documents/generate` 多阶段文档；`GET /knowledge/graph/concepts/{id}` 图谱多跳查询 |
 | `uploads` | 大文件分片上传（init / chunk / status / complete / abort，sha256 与病毒校验，zip 自动解压建项目，断点续传） |
 | `skills` | 技能加载与管理 |
 | `projects` | 项目维度管理（含文件树、文本预览、二进制文件下载） |
@@ -313,7 +322,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-测试规模：**67 个测试文件、515 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）。
+测试规模：**68 个测试文件、537 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`backend/docs/perf_baseline.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`backend/docs/mutation_testing.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `backend/docs/dual_runtime.md`。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -452,14 +461,21 @@ docker compose ps
 
 此时后端 `.env` 应显式配置为 `postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/iacp` 与 `redis://127.0.0.1:6379/0`。Redis 不可用时 `/health` 返回 `degraded`，断路器等链路会进入降级分支，演示前应确认 `redis=connected`。
 
-构建并启动 Compose 全栈（PostgreSQL、Redis、后端、Nginx 主前端）：
+构建并启动 Compose 全栈（PostgreSQL、Redis、Kafka、Neo4j、后端、独立 Worker、Nginx 主前端）：
 
 ```bash
 cd iacp
 docker compose up -d --build
 ```
 
-默认入口为 `http://localhost`（可用 `WEB_PORT` 修改）。后端容器监听 8000，entrypoint 会先执行 Alembic 迁移再启动多 worker；宿主未映射 8010，API 由 Nginx 的 `/api` 反代。默认编排**不包含 5 个 Agent**，需要执行任务时须另行部署 Agent，并确保其 `PLATFORM_URL` 指向 Compose 入口、注册的 `AGENT_ENDPOINT` 能被 backend 容器访问；默认的 `http://localhost:8001`～`8005` 只适用于同主机进程，容器不能用它调用宿主机 Agent。公网或多人部署前必须设置持久化的 `JWT_SECRET_KEY`、`ENCRYPTION_KEY`、`BOOTSTRAP_ADMIN_TOKEN` 与 Agent 令牌。
+Compose 默认设置 `EXECUTION_MODE=external`：`backend` 只做路由，`flash-worker` / `pro-worker`
+独立执行任务，`outbox-relay` 负责把 Outbox 事件发到 Kafka，`notification-worker` 把 Pro 事件
+转成与 Flash 一致的 WebSocket 消息；Neo4j 仅作只读知识图投影，未启用时不影响主链路。
+默认入口为 `http://localhost`（可用 `WEB_PORT` 修改）。后端容器监听 8000，entrypoint 会先执行
+Alembic 迁移再启动多 worker（Worker 容器不重复迁移）；宿主未映射 8010，API 由 Nginx 的 `/api`
+反代。默认编排**不包含 5 个 Agent**，需要执行任务时须另行部署 Agent，并确保其 `PLATFORM_URL`
+指向 Compose 入口、注册的 `AGENT_ENDPOINT` 能被 backend 容器访问；默认的
+`http://localhost:8001`～`8005` 只适用于同主机进程，容器不能用它调用宿主机 Agent。公网或多人部署前必须设置持久化的 `JWT_SECRET_KEY`、`ENCRYPTION_KEY`、`BOOTSTRAP_ADMIN_TOKEN` 与 Agent 令牌。
 
 ### 2. 公网演示（cpolar，2 条隧道）
 

@@ -17,8 +17,14 @@ WORKDIR /app
 
 # 依赖单独拷贝，利用层缓存：代码改动不触发重装
 # requirements.lock 作为约束（-c）使用：只锁直接依赖的精确版本，镜像依赖不会漂移
-COPY requirements.txt requirements.lock ./
+COPY requirements.txt requirements.lock requirements-pro.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock
+
+# Pro 执行面可选依赖：默认不装（CI/最小镜像），Compose 与生产镜像显式开启
+ARG INSTALL_PRO_EXTRAS=0
+RUN if [ "$INSTALL_PRO_EXTRAS" = "1" ]; then \
+        pip install --no-cache-dir -r requirements-pro.txt; \
+    fi
 
 COPY app ./app
 COPY alembic.ini ./

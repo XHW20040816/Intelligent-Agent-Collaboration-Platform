@@ -95,6 +95,10 @@ export interface Task {
   subtasks: SubTask[];
   status: string;
   created_at: string;
+  runtime_profile?: 'flash' | 'pro';
+  engine_version?: string;
+  execution_id?: string;
+  state_version?: number;
 }
 
 export interface Config {

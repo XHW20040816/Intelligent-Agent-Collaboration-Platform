@@ -1,7 +1,14 @@
+import uuid
+
 from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import relationship
 
 from app.models.base import Base, TimestampMixin
+
+
+def new_execution_id() -> str:
+    """一次逻辑执行的稳定标识：进程重启与重投都复用它。"""
+    return f"exec-{uuid.uuid4().hex}"
 
 
 class Task(Base, TimestampMixin):
@@ -10,6 +17,24 @@ class Task(Base, TimestampMixin):
     owner_id = Column(String, nullable=True, index=True)  # 创建者用户 ID
     dag_definition = Column(JSON)
     status = Column(String, default="pending")
+    # 双执行面：创建时固定，生命周期内不可修改（flash=A 原版 DAG，pro=LangGraph）
+    runtime_profile = Column(
+        String(16), nullable=False, default="flash", server_default="flash", index=True
+    )
+    # 一次执行内固定的实现版本，用于复现与兼容判断
+    engine_version = Column(
+        String(32), nullable=False, default="flash-dag-v1", server_default="flash-dag-v1"
+    )
+    # 逻辑执行 ID：Flash 执行关联 / Pro Checkpoint 关联，重投不变
+    execution_id = Column(
+        String(64),
+        nullable=False,
+        default=new_execution_id,
+        index=True,
+        unique=True,
+    )
+    # 单调递增的业务状态版本：前端据此丢弃旧消息，Pro 据此对账
+    state_version = Column(Integer, nullable=False, default=0, server_default="0")
     # 执行进程崩溃后被看门狗重新投递的次数；超过上限则收敛为 failed，避免崩溃循环
     dispatch_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     subtasks = relationship("SubTask", back_populates="task", lazy="selectin")

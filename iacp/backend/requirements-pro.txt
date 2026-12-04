@@ -1,0 +1,15 @@
+# Pro 执行面可选依赖（Compose / 生产镜像按需安装；CI 不安装，保持流水线轻量）
+#
+# 安装方式：
+#   pip install -r requirements-pro.txt
+# 或构建镜像时：
+#   docker build --build-arg INSTALL_PRO_EXTRAS=1 ...
+#
+# AutoGen / CrewAI 体积大、传递依赖多，默认不进入基础镜像；
+# 需要真实多智能体规划/文档流水线时再单独安装，并在环境变量中显式开启：
+#   PRO_AUTOGEN_ENABLED=true
+#   PRO_CREWAI_ENABLED=true
+aiokafka>=0.10,<1.0
+neo4j>=5.20,<6.0
+langgraph>=0.2,<1.0
+langchain-core>=0.3,<1.0

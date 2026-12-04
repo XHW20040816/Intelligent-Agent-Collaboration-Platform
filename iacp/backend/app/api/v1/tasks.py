@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,15 +18,57 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 
 
 @router.post("", status_code=201)
-async def create_task(data: TaskCreate, request: Request, db: AsyncSession = Depends(get_db)):
+async def create_task(
+    data: TaskCreate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+):
     user = require_user(request)
     result = await db.execute(select(Intent).where(Intent.id == data.intent_id))
     intent = result.scalar_one_or_none()
     if not intent or not can_access_owned(intent.owner_id, user):
         raise HTTPException(status_code=404, detail="意图不存在")
 
+    # 创建任务幂等：客户端重试（网络抖动/双击）携带同一 Idempotency-Key 时
+    # 返回同一任务，避免重复 DAG、重复计费与重复执行。
+    from app.pro import idempotency
+
+    idem_key = None
+    if idempotency_key:
+        idem_key = f"api:task:{user['id']}:{idempotency_key[:120]}"
+        existing = await idempotency.get_record(db, idem_key)
+        if existing is not None:
+            if existing.status == "completed":
+                task_id = (existing.result_ref or {}).get("task_id")
+                if task_id:
+                    task = await get_task(db, task_id)
+                    return _to_task_response(task)
+            raise HTTPException(status_code=409, detail="相同 Idempotency-Key 的请求正在处理")
+        _, first = await idempotency.begin(
+            db,
+            idem_key,
+            req_hash=idempotency.request_hash(data.model_dump()),
+            owner_id=user["id"],
+        )
+        if not first:
+            raise HTTPException(status_code=409, detail="相同 Idempotency-Key 的请求正在处理")
+
     # 任务归属跟随意图，避免管理员代建任务后原用户看不到
-    task = await create_task_from_intent(db, data.intent_id, owner_id=intent.owner_id)
+    try:
+        task = await create_task_from_intent(
+            db,
+            data.intent_id,
+            owner_id=intent.owner_id,
+            runtime_profile=data.runtime_profile or "flash",
+        )
+    except ValueError as exc:
+        if idem_key:
+            await idempotency.fail(db, idem_key, str(exc))
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if idem_key:
+        await idempotency.complete(db, idem_key, {"task_id": task.id})
     return _to_task_response(task)
 
 
@@ -79,5 +121,9 @@ def _to_task_response(task) -> dict:
             for st in task.subtasks
         ],
         "status": task.status,
+        "runtime_profile": getattr(task, "runtime_profile", "flash") or "flash",
+        "engine_version": getattr(task, "engine_version", "flash-dag-v1"),
+        "execution_id": getattr(task, "execution_id", None),
+        "state_version": int(getattr(task, "state_version", 0) or 0),
         "created_at": iso_utc(task.created_at),
     }

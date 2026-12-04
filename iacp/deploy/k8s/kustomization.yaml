@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: iacp
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - api.yaml
+  - workers.yaml
+  - frontend.yaml
+  - hpa.yaml
+  # 演示集群需要本地依赖时取消注释；生产请替换为托管服务
+  # - infra-dev.yaml
+  # 迁移 Job 每次发布前手动 apply（或由 CI 的 kubectl apply -f migrate-job.yaml 执行）
+  # - migrate-job.yaml

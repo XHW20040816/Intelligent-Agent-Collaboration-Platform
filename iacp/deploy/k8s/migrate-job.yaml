@@ -1,0 +1,24 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: iacp-migrate
+  namespace: iacp
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: migrate
+          image: iacp-backend:latest
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "cd /app && python -m alembic upgrade head"]
+          envFrom:
+            - configMapRef:
+                name: iacp-config
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: DATABASE_URL

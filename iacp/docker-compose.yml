@@ -15,7 +15,41 @@
 #   - 公网部署时保持注释，任何绕过 nginx 的直连都被切断
 #
 # TLS：证书放 deploy/nginx/certs/，按 deploy/nginx/default.conf 末尾模板启用。
+
+# 双执行面公共环境：API 与各 Worker 使用同一套数据库/总线配置
+x-pro-env: &pro-env
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-iacp}
+  REDIS_URL: redis://redis:6379/0
+  EXECUTION_MODE: external
+  EVENT_BUS: kafka
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_CONSUMER_GROUP: iacp-pro
+  NEO4J_ENABLED: "true"
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USER: ${NEO4J_USER:-neo4j}
+  NEO4J_PASSWORD: ${NEO4J_PASSWORD:-neo4jpass}
+  PRO_LANGGRAPH_ENABLED: "true"
+
+x-worker-base: &worker-base
+  image: iacp-backend
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+    neo4j:
+      condition: service_healthy
+  volumes:
+    - uploads:/app/uploads
+    - chroma:/app/chroma_db
+    - backend_logs:/app/logs
+  restart: unless-stopped
+
 services:
+  # ── 双执行面公共环境 ────────────────────────────────────────────────
+  # Flash/Pro Worker 共用后端镜像与数据卷；Web 进程不再承载长任务。
   postgres:
     image: postgres:16-alpine
     environment:
@@ -49,15 +83,70 @@ services:
       timeout: 3s
       retries: 10
 
+  # Kafka（KRaft 单节点）：Pro 执行命令与状态事件的持久化总线。
+  # 本地演示可用 EVENT_BUS=redis 降级；此处保持实施方案的 Kafka 主链路。
+  kafka:
+    image: bitnami/kafka:3.7
+    environment:
+      KAFKA_CFG_NODE_ID: "0"
+      KAFKA_CFG_PROCESS_ROLES: "controller,broker"
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: "0@kafka:9093"
+      KAFKA_CFG_LISTENERS: "PLAINTEXT://:9092,CONTROLLER://:9093"
+      KAFKA_CFG_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT"
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    volumes:
+      - kafkadata:/bitnami/kafka
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  # Neo4j：Pro 知识图谱只读投影（可由 ontology.changed 事件全量重建）
+  neo4j:
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-neo4jpass}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    volumes:
+      - neo4jdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u ${NEO4J_USER:-neo4j} -p ${NEO4J_PASSWORD:-neo4jpass} 'RETURN 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        INSTALL_PRO_EXTRAS: "1"
     image: iacp-backend
     environment:
       # 容器内用服务名连库（覆盖 .env 里的 localhost）
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-iacp}
       REDIS_URL: redis://redis:6379/0
+      # 双执行面：Web 只做路由，Flash/Pro 由独立 Worker 执行
+      EXECUTION_MODE: external
+      EVENT_BUS: kafka
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      NEO4J_ENABLED: "true"
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-neo4jpass}
+      PRO_LANGGRAPH_ENABLED: "true"
+      PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-false}
+      PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-false}
       # worker 数 × (8+12) 要 < PG max_connections（默认 100）
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
@@ -79,6 +168,10 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      neo4j:
         condition: service_healthy
     volumes:
       - uploads:/app/uploads        # 生成的项目代码
@@ -108,6 +201,48 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
+
+  # ── 双执行面 Worker（与 API 同镜像，仅入口不同） ─────────────────────
+  flash-worker:
+    <<: *worker-base
+    environment:
+      <<: *pro-env
+      WORKER_KIND: flash_worker
+      FLASH_WORKER_POLL_SECONDS: ${FLASH_WORKER_POLL_SECONDS:-2}
+    deploy:
+      replicas: ${FLASH_WORKER_REPLICAS:-2}
+
+  pro-worker:
+    <<: *worker-base
+    environment:
+      <<: *pro-env
+      WORKER_KIND: pro_worker
+    deploy:
+      replicas: ${PRO_WORKER_REPLICAS:-2}
+
+  outbox-relay:
+    <<: *worker-base
+    environment:
+      <<: *pro-env
+      WORKER_KIND: relay_worker
+
+  notification-worker:
+    <<: *worker-base
+    environment:
+      <<: *pro-env
+      WORKER_KIND: notification_worker
+
+  knowledge-worker:
+    <<: *worker-base
+    environment:
+      <<: *pro-env
+      WORKER_KIND: knowledge_worker
+
+  neo4j-sync-worker:
+    <<: *worker-base
+    environment:
+      <<: *pro-env
+      WORKER_KIND: neo4j_worker
 
   # 数据保障：定时备份 PostgreSQL 与 ChromaDB（默认每日 03:00）
   # 产物落在 backups 卷；恢复演练：pg_backup.py restore / chroma_backup.py restore
@@ -148,6 +283,8 @@ services:
 volumes:
   pgdata:
   redisdata:
+  kafkadata:
+  neo4jdata:
   uploads:
   chroma:
   backend_logs:

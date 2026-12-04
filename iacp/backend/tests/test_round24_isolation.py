@@ -274,7 +274,7 @@ async def test_resume_repairs_only_broken_nodes(tmp_path, monkeypatch):
     async def fake_clear(task_id):
         return None
 
-    monkeypatch.setattr(ex, "dispatch_background", fake_run)
+    monkeypatch.setattr("app.core.execution_router.dispatch_background", fake_run)
     monkeypatch.setattr(ex, "clear_cancellation", fake_clear)
 
     async with Session() as s:

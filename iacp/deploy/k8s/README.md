@@ -1,0 +1,64 @@
+# Kubernetes 部署（双执行面）
+
+本目录提供生产部署骨架：API 只做路由，Flash/Pro Worker 独立伸缩，Kafka 承接 Pro
+执行命令与状态事件，Neo4j 承接只读知识图投影。
+
+## 1. 前置条件
+
+- Kubernetes 1.27+，已安装 ingress-nginx（可选）与 metrics-server（HPA 需要）；
+- 共享存储类支持 `ReadWriteMany`（API/Worker 共享 `/app/uploads` 项目产物）；
+- 生产建议使用托管 PostgreSQL / Redis / Kafka / Neo4j；`infra-dev.yaml` 仅用于演示集群。
+
+## 2. 构建镜像
+
+```bash
+# 后端（含 Pro 可选依赖：aiokafka / neo4j / langgraph）
+docker build -t iacp-backend:latest -f backend/Dockerfile \
+  --build-arg INSTALL_PRO_EXTRAS=1 backend
+docker build -t iacp-web:latest frontend
+```
+
+## 3. 部署顺序
+
+```bash
+kubectl apply -f deploy/k8s/namespace.yaml
+kubectl create secret generic iacp-secrets -n iacp --from-env-file=.env.k8s  # 参考 secret.example.yaml
+kubectl apply -f deploy/k8s/configmap.yaml
+# 需要演示用中间件时：
+kubectl apply -f deploy/k8s/infra-dev.yaml
+# 每次发布先迁移：
+kubectl apply -f deploy/k8s/migrate-job.yaml
+kubectl wait --for=condition=complete job/iacp-migrate -n iacp --timeout=300s
+# 应用与 Worker：
+kubectl apply -k deploy/k8s
+```
+
+## 4. 关键配置
+
+| 变量 | 值 | 说明 |
+|---|---|---|
+| `EXECUTION_MODE` | `external` | Web 不执行长任务 |
+| `EVENT_BUS` | `kafka` | Pro 事件持久化总线 |
+| `KAFKA_BOOTSTRAP_SERVERS` | `kafka:9092` | 托管集群替换为实际地址 |
+| `PRO_LANGGRAPH_ENABLED` | `true` | 未安装依赖时自动回退 |
+| `NEO4J_ENABLED` | `true` | 关闭后同步 Worker 空转 |
+| `ORPHAN_REQUEUE_MAX_ATTEMPTS` | `3` | 崩溃重投上限 |
+
+Worker 通过 `WORKER_KIND` 选择主循环，取值：
+`flash_worker` / `pro_worker` / `relay_worker` / `notification_worker` /
+`knowledge_worker` / `neo4j_worker`。
+
+## 5. 伸缩与容量
+
+- Flash Worker 按 Redis 队列深度 + CPU 扩容（示例 HPA 用 CPU，队列指标需 Prometheus Adapter）；
+- Pro Worker 并行度受 Kafka 分区数限制，扩容前先扩分区；
+- API 与 Worker 的数据库连接数需按 `WEB_CONCURRENCY × (8+12)` 与 PG `max_connections` 对齐；
+- `outbox-relay` 建议单副本或按 `SKIP LOCKED` 分片，避免同事件重复发布（消费端按
+  `event_id` 幂等，重复可容忍但不建议）。
+
+## 6. 观测与告警
+
+- 事件：`outbox_events.status='pending'` 的年龄（Relay 滞后）、`retry_count` 增速；
+- 执行：`dispatch_attempts > 0` 的任务数、Pro Checkpoint 落后 `state_version` 的执行；
+- 队列：Redis `LLEN iacp:flash:queue`、Kafka consumer lag；
+- 扩展：Neo4j 同步失败日志、`pro_autogen/pro_crewai` 回退计数。

@@ -7,7 +7,12 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import can_access_owned, get_db, require_user
-from app.core.execution_runner import dispatch_background
+from app.core.execution_router import (
+    dispatch_after_commit,
+    enqueue_pro_command,
+    is_external_mode,
+    normalize_profile,
+)
 from app.core.redis_client import (
     acquire_lock,
     clear_cancellation,
@@ -44,6 +49,8 @@ async def start_execution(task_id: str, request: Request, db: AsyncSession = Dep
     # 提交额度：闸门只管"同时跑几个"，排队任务照样烧 LLM，必须在入口限流。
     await check_submit_quota(user["id"], "task")
 
+    profile = normalize_profile(getattr(task, "runtime_profile", None))
+
     # 原子认领：pending → running 由这里的条件 UPDATE 唯一决定。
     # 之前只做上面的状态判断就 spawn 后台任务，双击时两个请求都能通过校验并返回
     # 200；真正防重的是执行引擎的 Redis 锁，于是第二次请求"看起来启动成功、
@@ -53,6 +60,9 @@ async def start_execution(task_id: str, request: Request, db: AsyncSession = Dep
         .where(TaskModel.id == task_id, TaskModel.status == "pending")
         .values(status="running")
     )
+    if claimed.rowcount == 1 and is_external_mode() and profile == "pro":
+        # Pro 命令与业务状态同一事务提交：API 重启不会丢失已提交执行请求
+        enqueue_pro_command(db, task, "execution.requested")
     await db.commit()
     if claimed.rowcount != 1:
         await db.refresh(task)
@@ -63,8 +73,13 @@ async def start_execution(task_id: str, request: Request, db: AsyncSession = Dep
             detail=f"Task status is {task.status}, cannot start",
         )
 
-    dispatch_background(task_id, preclaimed=True)
-    return {"task_id": task_id, "status": "started"}
+    await dispatch_after_commit(task, preclaimed=True)
+    return {
+        "task_id": task_id,
+        "status": "started",
+        "runtime_profile": profile,
+        "execution_id": getattr(task, "execution_id", None),
+    }
 
 
 @router.post("/{task_id}/resume")
@@ -184,20 +199,29 @@ async def resume_execution(task_id: str, request: Request, db: AsyncSession = De
 
     if not resumed:
         raise HTTPException(status_code=409, detail="没有需要重跑的节点，请刷新后重试")
+
+    profile = normalize_profile(getattr(task, "runtime_profile", None))
+    task.engine_version = (
+        "pro-langgraph-v1" if profile == "pro" else "flash-dag-v1"
+    )
+    task.state_version = int(getattr(task, "state_version", 0) or 0) + 1
+    if is_external_mode() and profile == "pro":
+        enqueue_pro_command(db, task, "execution.requested", extra={"action": "resume"})
     await db.commit()
 
     # 取消信号必须清掉：否则续跑的节点一启动就检测到 cancel，立刻又变回 cancelled
     await clear_cancellation(task_id)
 
-    dispatch_background(task_id)
+    await dispatch_after_commit(task, preclaimed=False)
     logger.info(
-        f"[Execution] 任务 {task_id[:8]} {'编译修复' if repair_broken else '续跑'}："
-        f"重跑 {len(resumed)} 个节点（{', '.join(resumed) or '-'}），"
+        f"[Execution] 任务 {task_id[:8]} {'编译修复' if repair_broken else '续跑'}"
+        f"（{profile}）：重跑 {len(resumed)} 个节点（{', '.join(resumed) or '-'}），"
         f"保留 {len(kept)} 个已完成节点"
     )
     return {
         "task_id": task_id,
         "status": "resumed",
+        "runtime_profile": profile,
         "mode": "repair_broken" if repair_broken else "resume",
         "resumed_nodes": resumed,
         "kept_nodes": kept,
@@ -245,6 +269,10 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
 
     # 5. task 状态直接标记为 cancelled
     task.status = "cancelled"
+    profile = normalize_profile(getattr(task, "runtime_profile", None))
+    if is_external_mode() and profile == "pro":
+        # Pro 的取消必须持久化：Worker 重启后仍能读到取消命令
+        enqueue_pro_command(db, task, "execution.cancel_requested", extra={"action": "cancel"})
 
     # 6. 恢复被占用 Agent 为 online（条件更新，只动仍 busy 的，避免误伤其它状态）
     if agent_ids:
@@ -283,4 +311,4 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
         logger.warning(f"记录 CANCEL 消息失败（不影响取消操作）: {e}")
         await db.rollback()
 
-    return {"task_id": task_id, "status": "cancelled"}
+    return {"task_id": task_id, "status": "cancelled", "runtime_profile": profile}
