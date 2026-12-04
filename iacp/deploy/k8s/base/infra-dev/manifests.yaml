@@ -154,6 +154,18 @@ spec:
               value: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
             - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
               value: "true"
+            # 单 broker 必须显式把内部主题副本因子降到 1。默认是 3，
+            # 单节点建不出 __consumer_offsets，消费组永远拿不到 coordinator，
+            # 表现就是 Worker 日志刷 GroupCoordinatorNotAvailableError、
+            # 消息只进不出——Pod 却是 Running/Ready，静态校验与就绪探针都看不出来。
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+            - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
+              value: "0"
             - name: KAFKA_LOG_DIRS
               value: /var/lib/kafka/data
           ports:
