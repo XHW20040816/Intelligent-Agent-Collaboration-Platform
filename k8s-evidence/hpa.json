@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-04T21:12:22.121202+00:00",
+  "checked_at": "2026-12-04T22:47:38.175200+00:00",
   "namespace": "iacp",
   "scenario": "hpa",
   "passed": 3,
@@ -13,7 +13,7 @@
     {
       "name": "hpa_scale_out",
       "ok": true,
-      "detail": "起始副本 1，峰值副本 3，观测到的最高 CPU 利用率 398%（目标 70%），当前指标=[{'resource': {'current': {'averageUtilization': 398, 'averageValue': '996m'}, 'name': 'cpu'}, 'type': 'Resource'}]，条件={'AbleToScale': 'True', 'ScalingActive': 'True', 'ScalingLimited': 'True'}"
+      "detail": "起始副本 1，峰值副本 2，观测到的最高 CPU 利用率 399%（目标 70%），当前指标=[{'resource': {'current': {'averageUtilization': 399, 'averageValue': '999m'}, 'name': 'cpu'}, 'type': 'Resource'}]，条件={'AbleToScale': 'True', 'ScalingActive': 'True', 'ScalingLimited': 'True'}"
     },
     {
       "name": "hpa_scaling_active",
