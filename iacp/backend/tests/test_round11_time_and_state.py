@@ -197,6 +197,7 @@ async def test_double_start_second_call_returns_409(monkeypatch):
 
     from app.api.v1 import executions
     from app.config import settings
+    from app.core import execution_router
     from app.models.task import Task
 
     engine = create_async_engine(settings.database_url, poolclass=NullPool)
@@ -208,7 +209,7 @@ async def test_double_start_second_call_returns_409(monkeypatch):
     def fake_run(task_id_: str, preclaimed: bool = False):
         started.append((task_id_, preclaimed))
 
-    monkeypatch.setattr(executions, "dispatch_background", fake_run)
+    monkeypatch.setattr(execution_router, "dispatch_background", fake_run)
     try:
         async with factory() as db:
             db.add(Task(id=task_id, owner_id=owner, dag_definition={}, status="pending"))
@@ -218,7 +219,10 @@ async def test_double_start_second_call_returns_409(monkeypatch):
 
         async with factory() as db:
             first = await executions.start_execution(task_id, request, db)
-            assert first == {"task_id": task_id, "status": "started"}
+            assert first["task_id"] == task_id
+            assert first["status"] == "started"
+            assert first["runtime_profile"] == "flash"
+            assert first["execution_id"]
             await asyncio.sleep(0)
             # 后台任务拿到的是"已认领"标记，否则引擎会把 running 判为不可启动
             assert started == [(task_id, True)]

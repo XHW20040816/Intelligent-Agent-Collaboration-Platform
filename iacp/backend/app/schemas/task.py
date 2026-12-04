@@ -56,6 +56,8 @@ class SubTaskResponse(BaseModel):
 
 class TaskCreate(BaseModel):
     intent_id: str
+    # 缺省 flash：旧客户端不传档位时保持原版行为
+    runtime_profile: Optional[str] = None
 
 
 class TaskResponse(BaseModel):
@@ -65,3 +67,7 @@ class TaskResponse(BaseModel):
     subtasks: list[SubTaskResponse]
     status: str
     created_at: str
+    runtime_profile: str = "flash"
+    engine_version: str = "flash-dag-v1"
+    execution_id: Optional[str] = None
+    state_version: int = 0

@@ -13,6 +13,23 @@ from app.schemas.knowledge import ConceptCreate, OrganizeRequest
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
 
+@router.get("/graph/concepts/{concept_id}")
+async def trace_concept_graph(
+    concept_id: str,
+    request: Request,
+    depth: int = Query(3, ge=1, le=5),
+):
+    """Pro 知识图多跳查询：概念 → 文章 → 证据 → 子任务 → 项目。
+
+    Neo4j 未启用时返回 enabled=false 的空结果，主链路不受影响。
+    """
+    require_user(request)
+    from app.pro.extensions import trace_concept
+
+    return await trace_concept(concept_id, depth=depth)
+
+
+
 def _audit_kwargs(user: dict) -> dict:
     """record() 的 actor 三元组；避免每个端点重复展开。"""
     return {

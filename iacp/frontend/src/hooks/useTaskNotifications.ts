@@ -20,6 +20,8 @@ const MESSAGES: Record<string, { title: string; body: string }> = {
 export function useTaskNotifications(enabled: boolean) {
   const { notification } = AntApp.useApp();
   const seen = useRef<Set<string>>(new Set());
+  const seenEvents = useRef<Set<string>>(new Set());
+  const stateVersions = useRef<Map<string, number>>(new Map());
   const unread = useRef(0);
 
   useEffect(() => {
@@ -82,6 +84,9 @@ export function useTaskNotifications(enabled: boolean) {
             _channel?: string;
             task_id?: string;
             status?: string;
+            event_id?: string;
+            state_version?: number;
+            runtime_profile?: 'flash' | 'pro';
           };
           if (payload.type === 'ping') {
             try {
@@ -91,10 +96,25 @@ export function useTaskNotifications(enabled: boolean) {
             }
             return;
           }
+          if (payload.type === 'snapshot') return;
           const channel = String(payload._channel || '');
           const isTask = channel.includes('task:status') || channel.includes('task_status');
-          if (isTask && payload.task_id && payload.status && FINAL_STATUS.has(payload.status)) {
-            notify(payload.status, payload.task_id);
+          if (isTask && payload.task_id && payload.status) {
+            // 事件 ID 去重（至少一次投递）；状态版本低于已见版本则丢弃（乱序）
+            if (payload.event_id) {
+              if (seenEvents.current.has(payload.event_id)) return;
+              seenEvents.current.add(payload.event_id);
+              if (seenEvents.current.size > 500) {
+                seenEvents.current = new Set(Array.from(seenEvents.current).slice(-250));
+              }
+            }
+            const version = Number(payload.state_version ?? 0);
+            const lastVersion = stateVersions.current.get(payload.task_id) ?? -1;
+            if (version < lastVersion) return;
+            stateVersions.current.set(payload.task_id, version);
+            if (FINAL_STATUS.has(payload.status)) {
+              notify(payload.status, payload.task_id);
+            }
           }
         } catch {
           // 非 JSON 帧（保活）忽略

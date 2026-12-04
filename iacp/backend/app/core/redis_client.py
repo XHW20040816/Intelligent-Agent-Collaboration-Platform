@@ -23,6 +23,7 @@ import os
 import time
 import uuid
 from collections import deque
+from datetime import datetime, timezone
 from typing import AsyncIterator
 
 import redis.asyncio as aioredis
@@ -344,8 +345,20 @@ async def publish_task_status(
     status: str,
     extra: dict | None = None,
 ) -> int:
-    """发布任务状态变更事件。"""
-    event = {"task_id": task_id, "status": status}
+    """发布任务状态变更事件。
+
+    统一消息契约：Flash 原版事件也携带 event_id / runtime_profile /
+    state_version / occurred_at，前端按 event_id 去重、按 state_version 丢弃
+    旧状态（Flash 侧 state_version 缺省为 0，Pro 由 Worker 写入）。
+    """
+    event = {
+        "event_id": uuid.uuid4().hex,
+        "task_id": task_id,
+        "status": status,
+        "runtime_profile": "flash",
+        "state_version": 0,
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
     if extra:
         event.update(extra)
     return await publish_event(CHANNEL_TASK_STATUS, event)
@@ -357,8 +370,16 @@ async def publish_subtask_status(
     status: str,
     extra: dict | None = None,
 ) -> int:
-    """发布子任务状态变更事件。"""
-    event = {"task_id": task_id, "subtask_id": subtask_id, "status": status}
+    """发布子任务状态变更事件（字段契约与任务状态一致）。"""
+    event = {
+        "event_id": uuid.uuid4().hex,
+        "task_id": task_id,
+        "subtask_id": subtask_id,
+        "status": status,
+        "runtime_profile": "flash",
+        "state_version": 0,
+        "occurred_at": datetime.now(timezone.utc).isoformat(),
+    }
     if extra:
         event.update(extra)
     return await publish_event(CHANNEL_SUBTASK_STATUS, event)
@@ -546,3 +567,36 @@ async def clear_task_heartbeat(task_id: str) -> None:
         await r.delete(f"{TASK_HB_NAMESPACE}:{task_id}")
     except Exception:
         pass
+
+
+# ─── Flash 执行队列（DB 行是事实源，Redis 只做低延迟通知） ─────────────
+
+async def push_flash_task(task_id: str) -> bool:
+    """把已认领的 Flash 任务放入待执行队列；Redis 不可用时返回 False。"""
+    try:
+        r = await get_redis()
+        await r.lpush(settings.flash_queue_key, task_id)
+        return True
+    except Exception as e:
+        logger.warning(f"[FlashQueue] 入队失败（Worker 将回退 DB 轮询）: {e}")
+        return False
+
+
+async def pop_flash_task(timeout: float = 2.0) -> str | None:
+    """阻塞式取一个 Flash 任务；超时返回 None。"""
+    try:
+        r = await get_redis()
+        item = await r.brpop(settings.flash_queue_key, timeout=timeout)
+        if not item:
+            return None
+        return item[1]
+    except Exception:
+        return None
+
+
+async def flash_queue_depth() -> int:
+    try:
+        r = await get_redis()
+        return int(await r.llen(settings.flash_queue_key))
+    except Exception:
+        return 0

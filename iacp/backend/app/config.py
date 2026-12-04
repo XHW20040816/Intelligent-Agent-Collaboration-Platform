@@ -103,6 +103,44 @@ class Settings(BaseSettings):
     # 超过重试上限才收敛为 failed，避免"必崩任务"无限重投。
     orphan_requeue_enabled: bool = True
     orphan_requeue_max_attempts: int = 3
+
+    # ── 双执行面（Flash / Pro） ────────────────────────────────────
+    # embedded = Web 进程内执行（开发与既有测试的默认行为）；
+    # external = Web 进程只做路由，Flash/Pro 由独立 Worker 执行（生产/Compose）。
+    execution_mode: str = "embedded"
+    # 未传档位时的缺省值：保持旧客户端行为
+    default_runtime_profile: str = "flash"
+    # Flash Worker 从 Redis 队列取任务；队列不可用时回退 DB 轮询
+    flash_queue_key: str = "iacp:flash:queue"
+    flash_worker_poll_seconds: float = 2.0
+    # Pro Worker 消费 execution.requested 的轮询兜底间隔
+    pro_worker_poll_seconds: float = 2.0
+    # Outbox Relay：扫描 pending 事件的周期、批量与重试上限
+    outbox_relay_interval_seconds: float = 1.0
+    outbox_relay_batch: int = 50
+    outbox_max_retries: int = 10
+    # 事件总线：auto = 配置了 Kafka 且依赖可用则用 Kafka，否则 Redis Streams
+    event_bus: str = "auto"
+    kafka_bootstrap_servers: str = ""
+    kafka_consumer_group: str = "iacp-pro"
+    kafka_auto_offset_reset: str = "earliest"
+    # 主题名固定，避免各环境漂移
+    kafka_topic_execution_requested: str = "iacp.execution.requested"
+    kafka_topic_execution_cancel: str = "iacp.execution.cancel_requested"
+    kafka_topic_task_status: str = "iacp.task.status_changed"
+    kafka_topic_knowledge_requested: str = "iacp.knowledge.organize_requested"
+    kafka_topic_ontology_changed: str = "iacp.ontology.changed"
+    # Pro 扩展开关：未安装依赖或未配置时保持关闭，主链路不受影响
+    pro_langgraph_enabled: bool = True
+    pro_autogen_enabled: bool = False
+    pro_crewai_enabled: bool = False
+    pro_autogen_max_rounds: int = 3
+    neo4j_enabled: bool = False
+    neo4j_uri: str = "bolt://localhost:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: str = ""
+    # Worker 标识：写入日志与锁，便于定位执行实例
+    worker_id: str = ""
     # Agent 注册/心跳共享令牌（为空则拒绝匿名自注册）
     agent_token: str = ""
     # 编排器调用 Agent /task 的任务令牌（为空则回退 agent_token）

@@ -310,7 +310,10 @@ export const intentApi = {
 // ─── Tasks ──────────────────────────────────────────────────────────
 
 export const taskApi = {
-  create: (intentId: string) => api.post('/tasks', { intent_id: intentId }).then((r) => r.data),
+  create: (intentId: string, runtimeProfile: 'flash' | 'pro' = 'flash') =>
+    api
+      .post('/tasks', { intent_id: intentId, runtime_profile: runtimeProfile })
+      .then((r) => r.data),
   start: (id: string) => api.post(`/executions/${id}/start`).then((r) => r.data),
   list: (page = 1, pageSize = 50) =>
     api.get('/tasks', { params: { page, page_size: pageSize } }).then((r) => r.data),

@@ -269,13 +269,19 @@ def test_websocket_sends_ping_and_closes_idle_connection(monkeypatch):
         if False:  # 空异步生成器
             yield {}
 
+    async def empty_snapshot(user):
+        return []
+
     monkeypatch.setattr(ws, "_ws_user", fake_user)
     monkeypatch.setattr(ws, "subscribe_channel", empty_channel)
+    monkeypatch.setattr(ws, "_ws_snapshot", empty_snapshot)
     monkeypatch.setattr(ws, "_WS_PING_INTERVAL", 0.05)
     monkeypatch.setattr(ws, "_WS_IDLE_TIMEOUT", 0.2)
 
     client = TestClient(app)
     with client.websocket_connect("/api/v1/ws") as sock:
+        # 连接建立先下发任务快照（双档对齐），随后才是保活 ping
+        assert sock.receive_json() == {"type": "snapshot", "tasks": []}
         assert sock.receive_json() == {"type": "ping"}
         # 客户端一直不回 pong → 超过空闲超时后服务端必须关闭连接
         closed = False

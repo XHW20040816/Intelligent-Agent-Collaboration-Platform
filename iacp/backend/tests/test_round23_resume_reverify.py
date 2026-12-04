@@ -226,7 +226,7 @@ async def test_resume_resets_only_unfinished_nodes(tmp_path, monkeypatch):
     async def fake_clear(task_id):
         cleared.append(task_id)
 
-    monkeypatch.setattr(ex, "dispatch_background", fake_run)
+    monkeypatch.setattr("app.core.execution_router.dispatch_background", fake_run)
     monkeypatch.setattr(ex, "clear_cancellation", fake_clear)
 
     async with Session() as s:

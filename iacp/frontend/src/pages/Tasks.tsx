@@ -290,6 +290,19 @@ export default function Tasks() {
       width: 100,
     },
     {
+      title: '档位',
+      dataIndex: 'runtime_profile',
+      key: 'runtime_profile',
+      width: 100,
+      render: (p?: string) => (
+        <Tooltip
+          title={p === 'pro' ? 'Pro：LangGraph 持久化编排、可恢复' : 'Flash：原版 DAG，低延迟轻量'}
+        >
+          <Tag color={p === 'pro' ? 'purple' : 'green'}>{p === 'pro' ? 'Pro' : 'Flash'}</Tag>
+        </Tooltip>
+      ),
+    },
+    {
       title: '子任务',
       key: 'subtasks',
       render: (_, r) => (

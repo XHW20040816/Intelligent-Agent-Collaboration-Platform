@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
-from app.core import execution_runner
 from app.core.redis_client import clear_task_heartbeat, task_heartbeat_alive
 from app.models.intent import Intent
 from app.models.task import SubTask, Task
@@ -107,7 +106,7 @@ async def test_orphan_task_is_requeued_not_failed(db, monkeypatch):
 
     dispatched: list[str] = []
     monkeypatch.setattr(
-        execution_runner, "dispatch_background",
+        "app.core.execution_router.dispatch_background",
         lambda task_id, preclaimed=False: dispatched.append(task_id),
     )
 
@@ -158,7 +157,7 @@ async def test_orphan_task_fails_after_attempt_cap(db, monkeypatch):
 
     dispatched: list[str] = []
     monkeypatch.setattr(
-        execution_runner, "dispatch_background",
+        "app.core.execution_router.dispatch_background",
         lambda task_id, preclaimed=False: dispatched.append(task_id),
     )
 

@@ -12,6 +12,7 @@ from app.models.knowledge import KnowledgeArticle
 from app.models.message import Message
 from app.models.ontology import OntologyConcept
 from app.models.permission import PathRule, PermissionPoint, ProjectAcl
+from app.models.pro import IdempotencyRecord, OutboxEvent, ProCheckpoint
 from app.models.project import Project
 from app.models.race_conflict import RaceConflict
 from app.models.recovery_code import RecoveryCode
@@ -42,4 +43,7 @@ __all__ = [
     "PathRule",
     "ProjectAcl",
     "RaceConflict",
+    "OutboxEvent",
+    "IdempotencyRecord",
+    "ProCheckpoint",
 ]

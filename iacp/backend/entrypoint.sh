@@ -2,6 +2,15 @@
 # IACP 后端容器入口：先跑数据库迁移（单次），再启动多 worker uvicorn。
 set -e
 
+# Worker 模式：不执行迁移（只由 API 容器做一次），直接进入 Worker 主循环。
+# 取值：flash_worker / pro_worker / relay_worker / notification_worker /
+#       knowledge_worker / neo4j_worker
+if [ -n "${WORKER_KIND}" ]; then
+    echo "[entrypoint] Worker 启动: ${WORKER_KIND}"
+    cd /app
+    exec python -m "app.workers.${WORKER_KIND}"
+fi
+
 echo "[entrypoint] alembic upgrade head ..."
 # console script 的 sys.path 不含工作目录，`python -m` 会补上，否则导不到 app 包
 cd /app

@@ -17,7 +17,11 @@ async def create_task_from_intent(
     db: AsyncSession,
     intent_id: str,
     owner_id: str | None = None,
+    runtime_profile: str = "flash",
 ) -> TaskModel:
+    from app.core.execution_router import engine_version_for, normalize_profile
+
+    profile = normalize_profile(runtime_profile)
     result = await db.execute(select(Intent).where(Intent.id == intent_id))
     intent = result.scalar_one_or_none()
     if not intent:
@@ -64,6 +68,9 @@ async def create_task_from_intent(
         owner_id=owner_id if owner_id is not None else intent.owner_id,
         dag_definition=dag_dict,
         status="pending",
+        runtime_profile=profile,
+        engine_version=engine_version_for(profile),
+        state_version=0,
     )
     db.add(task)
     # 只 flush 拿 task.id，不提交：Task 与 SubTask 必须在同一事务里落库。

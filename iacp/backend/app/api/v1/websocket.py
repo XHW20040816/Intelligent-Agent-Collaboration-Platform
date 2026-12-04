@@ -119,6 +119,37 @@ async def _may_receive(event: dict, user: dict, cache: dict[str, tuple[bool, flo
     return allowed
 
 
+async def _ws_snapshot(user: dict) -> list[dict]:
+    """连接建立时下发一次任务快照，客户端据此对齐断线期间的状态。"""
+    try:
+        async with async_session() as session:
+            stmt = select(
+                Task.id,
+                Task.status,
+                Task.runtime_profile,
+                Task.engine_version,
+                Task.execution_id,
+                Task.state_version,
+            ).order_by(Task.updated_at.desc()).limit(100)
+            if user.get("role") != "admin":
+                stmt = stmt.where(Task.owner_id == user.get("id"))
+            rows = (await session.execute(stmt)).all()
+        return [
+            {
+                "task_id": row.id,
+                "status": row.status,
+                "runtime_profile": row.runtime_profile or "flash",
+                "engine_version": row.engine_version or "flash-dag-v1",
+                "execution_id": row.execution_id,
+                "state_version": int(row.state_version or 0),
+            }
+            for row in rows
+        ]
+    except Exception as exc:  # noqa: BLE001 - 快照失败不阻断实时通道
+        logger.warning(f"[WebSocket] 任务快照生成失败: {exc}")
+        return []
+
+
 @router.websocket("/ws")
 async def websocket_status(
     websocket: WebSocket,
@@ -146,6 +177,9 @@ async def websocket_status(
         # 两个频道转发协程与保活协程会并发发送，加锁避免帧交错
         async with send_lock:
             await websocket.send_json(payload)
+
+    # 连接即发快照：断线重连后不依赖下一次状态变更才能对齐（含档位与版本号）
+    await safe_send({"type": "snapshot", "tasks": await _ws_snapshot(user)})
 
     async def forward_channel(channel: str):
         """从 Redis 频道读取并转发到 WebSocket。"""

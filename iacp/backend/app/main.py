@@ -185,7 +185,10 @@ async def _requeue_or_fail_orphan(task_id: str) -> bool:
     from sqlalchemy import update
 
     from app.core.execution_engine import _fail_task, _finalize_project
-    from app.core.execution_runner import dispatch_background
+    from app.core.execution_router import (
+        enqueue_pro_command,
+        is_external_mode,
+    )
     from app.core.redis_client import force_release_lock
     from app.models.task import SubTask
 
@@ -195,6 +198,7 @@ async def _requeue_or_fail_orphan(task_id: str) -> bool:
         ).scalar_one_or_none()
         if task is None or task.status != "running":
             return False
+        profile = getattr(task, "runtime_profile", "flash") or "flash"
 
         attempts = int(task.dispatch_attempts or 0)
         can_requeue = (
@@ -226,6 +230,9 @@ async def _requeue_or_fail_orphan(task_id: str) -> bool:
                     completed_at=None,
                 )
             )
+            if is_external_mode() and profile == "pro":
+                # Pro 重投命令与状态变更同事务，Relay 稍后发布
+                enqueue_pro_command(session, task, "execution.requested", extra={"action": "requeue"})
             await session.commit()
             next_attempt = attempts + 1
         else:
@@ -248,9 +255,24 @@ async def _requeue_or_fail_orphan(task_id: str) -> bool:
 
     # 执行者确认死亡后遗留的执行锁 TTL 可能长达一小时，必须先强制清理才能重投
     await force_release_lock(f"task:exec:{task_id}")
-    dispatch_background(task_id, preclaimed=False)
+    if is_external_mode():
+        if profile == "flash":
+            from app.core.redis_client import push_flash_task
+
+            await push_flash_task(task_id)
+        # Pro 的 Outbox 命令已在上面同事务写入
+    else:
+        from app.core.execution_router import dispatch_after_commit as _dispatch
+
+        async with async_session() as fresh_session:
+            fresh = (
+                await fresh_session.execute(select(Task).where(Task.id == task_id))
+            ).scalar_one_or_none()
+        if fresh is not None:
+            await _dispatch(fresh, preclaimed=False)
     logger.warning(
-        f"[Watchdog] 任务 {task_id[:8]} 执行进程已消失，自动重新投递（第 {next_attempt} 次）"
+        f"[Watchdog] 任务 {task_id[:8]}（{profile}）执行进程已消失，"
+        f"自动重新投递（第 {next_attempt} 次）"
     )
     return True
 
