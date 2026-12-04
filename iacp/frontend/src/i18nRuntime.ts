@@ -39,6 +39,8 @@ const PATTERNS: Array<[RegExp, string]> = [
   // Examples 页子任务依赖提示（Tooltip title 为动态拼接，无法做静态词条）
   [/^依赖: (.+)$/, 'Depends on: $1'],
   [/^心跳失联 (\d+)s$/, 'Heartbeat lost for $1s'],
+  // IDE 项目选择器的选项标签：项目名是业务数据，只翻译计数后缀
+  [/^(.{1,60})[ ]{2}\((\d+) 文件\)$/, '$1  ($2 files)'],
 ];
 
 function lookup(text: string): string | undefined {
@@ -55,8 +57,8 @@ function lookup(text: string): string | undefined {
 
 let lang: 'zh' | 'en' = 'zh';
 let observer: MutationObserver | null = null;
-let frameRequested = false;
-// 本帧内发生变更的根元素集合：rAF 里只重扫这些根，避免全量扫描 document.body
+let flushScheduled = false;
+// 本轮待扫描的变更根元素集合：flush 时只重扫这些根，避免全量扫描 document.body
 const pendingRoots = new Set<Node>();
 const touchedText: Text[] = [];
 const originals = new WeakMap<Text, string>();
@@ -125,18 +127,20 @@ function walk(root: Node) {
 function scheduleTranslate(records: MutationRecord[]) {
   if (lang !== 'en') return;
   // childList 的 target 即增删发生的父节点，characterData/attributes 的 target 即文本/元素本身，
-  // 收进 Set 去重后本帧只扫这些根
+  // 收进 Set 去重后本轮只扫这些根
   for (const record of records) {
     if (record.target) pendingRoots.add(record.target);
   }
-  if (frameRequested) return;
-  frameRequested = true;
-  // 同一帧内的多次 DOM 变更合并为一次扫描；只扫变更根，高频更新（DAG 画布）时不再全量扫 body
-  requestAnimationFrame(() => {
-    frameRequested = false;
+  if (flushScheduled) return;
+  flushScheduled = true;
+  // 微任务合并同一批次内的多次变更并同步完成翻译：
+  // 翻译在任何后续 JS 读取（如 e2e 断言）之前完成，不依赖渲染帧是否被调度——
+  // headless CI 里 rAF 可能不被触发，曾导致英文模式下残留中文文案
+  queueMicrotask(() => {
+    flushScheduled = false;
+    if (lang !== 'en') return;
     const roots = Array.from(pendingRoots);
     pendingRoots.clear();
-    if (lang !== 'en') return;
     if (roots.length === 0) walk(document.body);
     else for (const root of roots) walk(root);
   });
@@ -173,7 +177,7 @@ export function setDomLanguage(next: 'zh' | 'en') {
     observer?.disconnect();
     observer = null;
     pendingRoots.clear();
-    frameRequested = false;
+    flushScheduled = false;
     restore();
   }
 }

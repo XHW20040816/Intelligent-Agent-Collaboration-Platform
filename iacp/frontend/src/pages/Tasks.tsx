@@ -308,7 +308,13 @@ export default function Tasks() {
       render: (_, r) => (
         <Space size={4} wrap>
           {r.subtasks?.map((st) => (
-            <Tag key={st.id} color={STATUS_COLORS[st.status] || 'default'} style={{ fontSize: 11 }}>
+            // 子任务描述是业务数据（用户需求文本），不参与界面翻译
+            <Tag
+              key={st.id}
+              color={STATUS_COLORS[st.status] || 'default'}
+              style={{ fontSize: 11 }}
+              data-i18n-ignore
+            >
               {st.description?.slice(0, 16)}...
             </Tag>
           ))}
