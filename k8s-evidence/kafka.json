@@ -1,8 +1,8 @@
 {
-  "checked_at": "2026-12-04T21:33:59.831675+00:00",
+  "checked_at": "2026-12-04T22:44:36.187989+00:00",
   "namespace": "iacp",
   "scenario": "kafka",
-  "passed": 8,
+  "passed": 9,
   "failed": 0,
   "checks": [
     {
@@ -13,7 +13,12 @@
     {
       "name": "kafka_group_joined",
       "ok": true,
-      "detail": "种子消息已消费，LAG=0，成员=['pro-worker-1-3d8dd3-97d1dad8-9485-4d73-a037-6cb628a4685c']"
+      "detail": "消费组成员=['pro-worker-1-dbbe57-c406b41a-b1e2-4aa9-8ec5-785fcddd83ff']"
+    },
+    {
+      "name": "kafka_seed_consumed",
+      "ok": true,
+      "detail": "种子消息后 LAG=0"
     },
     {
       "name": "kafka_produced",
@@ -38,7 +43,7 @@
     {
       "name": "kafka_rebalanced",
       "ok": true,
-      "detail": "成员 ['pro-worker-1-d72c33-63c3baac-95e2-4901-8909-6ea775689e9c'] → ['pro-worker-1-f352a5-dc8a132d-1f4a-4456-9ffd-ebc32018e2f9']"
+      "detail": "成员 ['pro-worker-1-ab7834-3a6ef95f-5f6d-47e9-a447-c5abda05d3a7'] → ['pro-worker-1-8275e8-6afc73b3-f57a-4365-a9ef-71c22cba8d88']"
     },
     {
       "name": "kafka_consumes_after_rebalance",

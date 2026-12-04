@@ -448,6 +448,22 @@ def _wait_lag(
     return last, peak
 
 
+def _wait_members(group: str, topic: str, timeout: int, interval: int = 5) -> list[str]:
+    """等消费组出现成员；组不存在或没有活跃成员时返回空列表。
+
+    组存在但没成员时 `--describe` 只打印一句 "has no active members"，
+    行数为零 —— 所以不能拿它当"已入组"的证据。
+    """
+    deadline = time.time() + timeout
+    members: list[str] = []
+    while time.time() < deadline:
+        _, members, _ = _describe_group(group, topic)
+        if any(m.startswith("pro-worker") for m in members):
+            break
+        time.sleep(interval)
+    return members
+
+
 def _patch_hpa(namespace: str, name: str, min_replicas: int, max_replicas: int) -> None:
     kubectl(
         "patch",
@@ -476,23 +492,25 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
         check("kafka_topic_ready", created.returncode == 0, created.stdout.strip()[:200])
     )
 
-    # 先让 pro-worker 在这个主题上真的提交过位点：否则新消费者按 latest 起步
-    # 会直接跳过我们后面造的积压，"归零"就成了假象。
-    _produce(topic, 1, "seed")
-    lag_seed = -1
-    members: list[str] = []
-    deadline = time.time() + min(timeout, 150)
-    while time.time() < deadline:
-        lag_seed, members, _ = _describe_group(group, topic)
-        if lag_seed == 0 and any(m.startswith("pro-worker") for m in members):
-            break
-        time.sleep(5)
+    # 先等消费者真正入组，再灌种子。`apply -k` 时中间件与 Worker 同时拉起，
+    # Worker 可能还在退避重连；组不存在时无法区分"没入组"和"已消费完"，
+    # 断言就会退化成测 LAG 是否等于 -1。
+    members = _wait_members(group, topic, min(timeout, 240))
     checks.append(
         check(
             "kafka_group_joined",
-            lag_seed == 0 and any(m.startswith("pro-worker") for m in members),
-            f"种子消息已消费，LAG={lag_seed}，成员={members or '无'}",
+            any(m.startswith("pro-worker") for m in members),
+            f"消费组成员={members or '无'}",
         )
+    )
+    if not members:
+        return checks
+
+    # 种子消息确保这个主题上已经有位点，后面造的积压才有参照
+    _produce(topic, 1, "seed")
+    lag_seed, _ = _wait_lag(group, topic, lambda v: v == 0, min(timeout, 120))
+    checks.append(
+        check("kafka_seed_consumed", lag_seed == 0, f"种子消息后 LAG={lag_seed}")
     )
     if lag_seed != 0:
         return checks
