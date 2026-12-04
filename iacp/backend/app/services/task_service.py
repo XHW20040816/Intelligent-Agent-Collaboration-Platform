@@ -19,7 +19,7 @@ async def create_task_from_intent(
     owner_id: str | None = None,
     runtime_profile: str = "flash",
 ) -> TaskModel:
-    from app.core.execution_router import engine_version_for, normalize_profile
+    from app.core.execution_router import engine_version_for, new_trace_id, normalize_profile
 
     profile = normalize_profile(runtime_profile)
     result = await db.execute(select(Intent).where(Intent.id == intent_id))
@@ -71,6 +71,7 @@ async def create_task_from_intent(
         runtime_profile=profile,
         engine_version=engine_version_for(profile),
         state_version=0,
+        trace_id=new_trace_id(),
     )
     db.add(task)
     # 只 flush 拿 task.id，不提交：Task 与 SubTask 必须在同一事务里落库。

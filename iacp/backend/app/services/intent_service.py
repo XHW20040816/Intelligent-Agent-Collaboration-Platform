@@ -18,6 +18,7 @@ async def create_intent(
     project_id: str = None,
     new_project_name: str = None,
     request_key: str | None = None,
+    runtime_profile: str | None = None,
 ) -> Intent:
     # 未选已有项目但提供了新项目名称 → 自动创建项目
     if not project_id and new_project_name:
@@ -45,7 +46,10 @@ async def create_intent(
     await db.refresh(intent)
 
     try:
-        parsed = await parse_intent(user_input, db, owner_id=owner_id)
+        parsed = await parse_intent(
+            user_input, db, owner_id=owner_id,
+            runtime_profile=runtime_profile or "flash",
+        )
     except asyncio.CancelledError:
         # 客户端断开导致协程被取消：当前会话已不可用，用独立会话落库，避免意图永久停留在 parsing
         logger.warning(f"意图解析被取消，标记为 failed: {intent.id}")

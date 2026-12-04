@@ -20,7 +20,10 @@
 2. `tasks.execution_id` 一次逻辑执行内稳定，重投/重启/续跑都复用；
 3. 两档共用执行锁 `task:exec:{task_id}`，同一任务只会有一个编排器；
 4. 所有状态事件都携带 `event_id`、`runtime_profile`、`state_version`、`occurred_at`；
-5. `state_version` 单调递增，前端据此丢弃乱序旧消息。
+5. `state_version` 单调递增，前端据此丢弃乱序旧消息；
+6. `tasks.trace_id` 创建时生成一次，贯穿事件信封、Worker 日志与 Agent 调用契约
+   （IoA REQUEST 的 content 携带 `execution_id` / `node_id` / `invocation_seq` /
+   `idempotency_key` / `trace_id`，方案 5.1 / 8.4）。
 
 ## 2. 运行模式
 
@@ -44,19 +47,25 @@ backend/app/
 │   │                           #   load_task → prepare_context → build_or_load_plan → invoke_agent
 │   │                           #   → validate_output → persist_artifacts → commit_state_and_outbox
 │   │                           #   → next_ready_node；含规划审查节点与 6.3 修复回路
+│   ├── llm_adapter.py          # 7.2 Pro 模型统一：LangChain ChatOpenAI 优先，
+│   │                           #   依赖缺失/调用失败回落原版封装（backend 字段如实标注）
 │   ├── checkpoint.py           # pro_checkpoints 读写
 │   ├── idempotency.py          # execution_id + node_id + invocation_seq
-│   ├── outbox.py               # 同事务发件箱 + Relay
+│   ├── outbox.py               # 同事务发件箱 + Relay（信封顶层含 task_id/execution_id/
+│   │                           #   runtime_profile/state_version/trace_id）
 │   ├── bus.py                  # Kafka 优先，Redis Streams 回退
-│   ├── extensions.py           # Neo4j / AutoGen / CrewAI（隔离开关 + 诚实标签）
+│   ├── extensions.py           # Neo4j / AutoGen / CrewAI（隔离开关 + 诚实标签）；
+│   │                           #   Neo4j 含概念关联路径、项目概念来源与全量重建
 │   └── experiments.py          # 7.8 / 7.9 对照实验设施（任务集 + 指标 + 原始记录）
 ├── workers/
 │   ├── flash_worker.py         # Redis 队列 + DB 兜底
 │   ├── pro_worker.py           # 消费 execution.requested / cancel_requested
 │   ├── relay_worker.py         # Outbox → 总线
 │   ├── notification_worker.py  # Pro 事件 → Redis → WebSocket
-│   ├── knowledge_worker.py     # RAG 证据异步入库
-│   └── neo4j_worker.py         # ontology.changed → 图投影
+│   ├── knowledge_worker.py     # RAG 证据异步入库；Pro 事件触发 LangChain 链路知识整理
+│   └── neo4j_worker.py         # ontology.changed → 图投影；同步时间写 Redis 供指标读取
+├── api/v1/ops.py               # 12.1 运行指标（管理员）：分档成功率、Outbox 发布延迟、
+│                               #   幂等规模、跨档隔离违规数、Neo4j 同步延迟
 └── models/pro.py               # outbox_events / idempotency_records / pro_checkpoints
 
 agents/shared/agent_server.py   # Doc Agent 内置 CrewAI 四阶段流水线（仅 Pro 档 doc 任务 + 显式开启）
@@ -75,7 +84,7 @@ scripts/run_experiments.py      # 对照实验运行器（真实模型模式）
 | `iacp.knowledge.organize_requested` | Pro 图节点完成（含 owner_id/节点/产物） | Knowledge Worker |
 | `iacp.ontology.changed` | Pro 图节点完成（agent 概念 + owner_id） | Neo4j Sync Worker |
 
-信封：
+信封（契约字段同时出现在顶层与 payload，旧消费者按 payload 读取不受影响）：
 
 ```json
 {
@@ -85,13 +94,19 @@ scripts/run_experiments.py      # 对照实验运行器（真实模型模式）
   "aggregate_type": "task",
   "aggregate_id": "task-id",
   "partition_key": "task-id",
+  "task_id": "task-id",
+  "execution_id": "exec-...",
+  "runtime_profile": "pro",
+  "state_version": 0,
+  "trace_id": "trace_...",
   "occurred_at": "2026-12-04T00:00:00+00:00",
   "payload": {
     "task_id": "task-id",
     "execution_id": "exec-...",
     "runtime_profile": "pro",
     "engine_version": "pro-langgraph-v1",
-    "state_version": 0
+    "state_version": 0,
+    "trace_id": "trace_..."
   }
 }
 ```
@@ -127,12 +142,27 @@ scripts/run_experiments.py      # 对照实验运行器（真实模型模式）
 | 扩展 | 开关 | 未满足条件时 |
 |---|---|---|
 | LangGraph | `PRO_LANGGRAPH_ENABLED=true`（默认开） | 使用确定性循环，语义一致 |
+| LangChain | `PRO_LANGCHAIN_ENABLED=true`（默认开） + `langchain-openai` | `chat_completion_with_config(profile="pro")` 回落原版 OpenAI/Anthropic 封装 |
 | Kafka | `EVENT_BUS=kafka` + `aiokafka` | 回退 Redis Streams（本地演示） |
 | Neo4j | `NEO4J_ENABLED=true` + `neo4j` 驱动 | 同步 skipped，查询返回空结果 |
 | AutoGen | `PRO_AUTOGEN_ENABLED=true` + `autogen-agentchat` | 使用内置规划/审查有限轮 |
 | CrewAI | `PRO_CREWAI_ENABLED=true` + `crewai` | 使用内置四阶段文档流水线 |
 | 规划审查节点 | `PRO_PLAN_REVIEW_ENABLED=true` | build_or_load_plan 只加载既有拆解 |
 | 修复回路 | `PRO_REPAIR_MAX_ROUNDS`（默认 2） | 达上限后保持失败终态 |
+
+Pro 知识链路（LLMWiki / Ontology / Pro 图内模型调用 / Pro 演示接口）统一走
+`app/pro/llm_adapter.py`：`api_format=openai_chat` 且 LangChain 可用时经
+`ChatOpenAI`，否则回落原版封装；`backend` 字段如实记录
+`langchain-chatopenai` / `builtin-openai-sdk` / `builtin-anthropic-sdk`。
+Flash 侧调用保持原版路径，行为不变。
+
+Neo4j 扩展查询（方案 7.7 查询 2/3 与 11.5 全量重建）经知识 API 暴露：
+
+- `GET /api/v1/knowledge/graph/related?concept_a=&concept_b=` 两概念关联路径；
+- `GET /api/v1/knowledge/graph/projects/{project_id}` 项目涉及概念及知识来源；
+- `POST /api/v1/knowledge/graph/rebuild`（管理员）从 PostgreSQL Ontology 主数据
+  全量重建 Concept/KnowledgeArticle/Evidence 节点与知识边；SubTask/Project 边由
+  `ontology.changed` 事件回放补齐。
 
 扩展失败只记录日志，不改变 Task/SubTask/Checkpoint；图服务可由事件全量重建。
 
@@ -224,3 +254,8 @@ docker compose logs -f outbox-relay pro-worker notification-worker
   用 `docker compose up --scale flash-worker=N`；K8s 的 `replicas` 正常生效。
 - **K8s 上传卷**：`iacp-uploads` 声明 `ReadWriteMany`，集群必须提供 RWX StorageClass
   （NFS/CephFS/云文件存储）；只有 RWO 时需要改用对象存储或单副本部署。
+- **Agent 服务部署形态**：本地 Compose 与阿里云生产复用 `iacp-backend` 镜像 +
+  只读挂载 Agent 代码（`entrypoint` 覆盖为 `python launch_agents.py`，不做迁移、
+  不起 API）；Kubernetes 使用 `iacp-agents` 镜像（`agents/Dockerfile`，依赖版本与
+  `requirements.lock` 对齐）。WebSocket 在 K8s 由独立 `iacp-websocket` 工作负载
+  承载（同 backend 镜像，`SKIP_MIGRATIONS=1`），Ingress 把 `/api/v1/ws` 路由到它。

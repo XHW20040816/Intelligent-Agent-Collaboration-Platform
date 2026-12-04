@@ -14,6 +14,8 @@ aiokafka==0.11.0
 neo4j==5.26.0
 langgraph==0.2.60
 langchain-core==0.3.28
+# 7.2 Pro 模型统一：模型调用经 LangChain（langchain_openai.ChatOpenAI）
+langchain-openai==0.2.14
 # AutoGen AgentChat（7.8：Pro LangGraph 规划/审查节点的真实动态讨论）
 autogen-agentchat==0.4.7
 autogen-ext==0.4.7

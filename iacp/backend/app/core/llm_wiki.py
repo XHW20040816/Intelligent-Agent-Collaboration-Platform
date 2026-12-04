@@ -47,7 +47,8 @@ _ORGANIZE_TTL = 600  # LLM 调用较慢，锁保活窗口放宽到 10 分钟
 
 
 async def organize_articles(
-    db: AsyncSession, top_n: int = 10, owner_id: str | None = None
+    db: AsyncSession, top_n: int = 10, owner_id: str | None = None,
+    runtime_profile: str = "flash",
 ) -> list[KnowledgeArticle]:
     """拉取最近证据 → 过滤已整理的 → LLM 综合成条目 → 落库。
 
@@ -65,13 +66,14 @@ async def organize_articles(
         return []
 
     try:
-        return await _organize_locked(db, top_n, owner_id)
+        return await _organize_locked(db, top_n, owner_id, runtime_profile)
     finally:
         await release_lock(lock_name, lock_token)
 
 
 async def _organize_locked(
-    db: AsyncSession, top_n: int, owner_id: str | None = None
+    db: AsyncSession, top_n: int, owner_id: str | None = None,
+    runtime_profile: str = "flash",
 ) -> list[KnowledgeArticle]:
     """已在分布式锁保护下的实际整理逻辑。"""
     evidence = await asyncio.to_thread(rag.get_recent_evidence, top_n, owner_id)
@@ -101,7 +103,9 @@ async def _organize_locked(
         {"role": "system", "content": ORGANIZE_PROMPT},
         {"role": "user", "content": docs},
     ]
-    raw = await chat_completion_with_config(model_config, messages, temperature=0.3)
+    raw = await chat_completion_with_config(
+        model_config, messages, temperature=0.3, profile=runtime_profile
+    )
     data = _parse_json(raw)
 
     articles: list[KnowledgeArticle] = []

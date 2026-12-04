@@ -34,15 +34,23 @@ async def ingest_evidence(
     )
 
 
-async def organize_pending(db: AsyncSession, top_n: int = 10, owner_id: str | None = None) -> list:
+async def organize_pending(
+    db: AsyncSession, top_n: int = 10, owner_id: str | None = None,
+    runtime_profile: str = "flash",
+) -> list:
     """触发 LLMWiki 整理，并对每条新条目做 Ontology 对齐回填 concept_ids。
 
     owner_id 不为 None 时只整理该用户自己的证据，生成的知识条目也归属该用户。
+    runtime_profile="pro" 时模型调用经 LangChain 适配层（方案 7.2）。
     """
-    articles = await llm_wiki.organize_articles(db, top_n=top_n, owner_id=owner_id)
+    articles = await llm_wiki.organize_articles(
+        db, top_n=top_n, owner_id=owner_id, runtime_profile=runtime_profile
+    )
     for article in articles:
         text = article.content or article.summary or article.title
-        concept_ids = await ontology.extract_and_align(db, text)
+        concept_ids = await ontology.extract_and_align(
+            db, text, runtime_profile=runtime_profile
+        )
         if concept_ids:
             article.concept_ids = concept_ids
     if articles:

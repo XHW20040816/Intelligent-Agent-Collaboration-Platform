@@ -132,7 +132,10 @@ def _normalize_subtasks(subtasks) -> list[dict]:
     return normalized
 
 
-async def parse_intent(user_input: str, db: AsyncSession, owner_id: str | None = None) -> dict:
+async def parse_intent(
+    user_input: str, db: AsyncSession, owner_id: str | None = None,
+    runtime_profile: str = "flash",
+) -> dict:
     # 触发词（@技能名）是给调度层的指令，不属于任务内容：剔除后再送进 LLM，
     # 否则模型会把 "@ui-ux-pro-max" 当成任务描述抄进子任务里。
     task_text = strip_skill_triggers(user_input) or user_input
@@ -178,7 +181,9 @@ async def parse_intent(user_input: str, db: AsyncSession, owner_id: str | None =
         except Exception as exc:  # pragma: no cover - 仅影响连接复用，不该中断解析
             logger.debug(f"[IntentParser] 结束只读事务失败（不影响解析）: {exc}")
 
-    raw = await chat_completion_with_config(model_config, messages, temperature=0.3)
+    raw = await chat_completion_with_config(
+        model_config, messages, temperature=0.3, profile=runtime_profile
+    )
     result = _extract_json(raw)
     result["subtasks"] = _normalize_subtasks(result.get("subtasks", []))
     # 文件级规划：project_spec 缺字段时从子任务反推，保证下游拿到稳定结构

@@ -34,6 +34,50 @@ async def trace_concept_graph(
     )
 
 
+@router.get("/graph/related")
+async def related_concepts_graph(
+    request: Request,
+    concept_a: str = Query(...),
+    concept_b: str = Query(...),
+    depth: int = Query(4, ge=1, le=5),
+):
+    """两个业务概念之间经知识与证据形成的关联路径（方案 7.7 查询 2）。"""
+    user = require_user(request)
+    from app.pro.extensions import related_concepts
+
+    return await related_concepts(
+        concept_a,
+        concept_b,
+        depth=depth,
+        owner_id=user.get("id"),
+        allow_all=user.get("role") == "admin",
+    )
+
+
+@router.get("/graph/projects/{project_id}")
+async def project_concepts_graph(project_id: str, request: Request):
+    """项目产物涉及的概念及其知识来源（方案 7.7 查询 3）。"""
+    user = require_user(request)
+    from app.pro.extensions import project_concepts
+
+    return await project_concepts(
+        project_id,
+        owner_id=user.get("id"),
+        allow_all=user.get("role") == "admin",
+    )
+
+
+@router.post("/graph/rebuild")
+async def rebuild_graph_projection(request: Request):
+    """从 PostgreSQL 全量重建 Neo4j 图投影（方案 11.5），仅管理员。"""
+    user = require_user(request)
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅管理员可重建图投影")
+    from app.pro.extensions import rebuild_graph_projection
+
+    return await rebuild_graph_projection()
+
+
 
 def _audit_kwargs(user: dict) -> dict:
     """record() 的 actor 三元组；避免每个端点重复展开。"""

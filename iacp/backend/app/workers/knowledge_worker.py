@@ -13,6 +13,7 @@ from app.workers.common import run_worker
 
 async def _handle(envelope: dict) -> None:
     payload = envelope.get("payload") or {}
+    profile = (payload.get("runtime_profile") or "flash").lower()
     try:
         await asyncio.wait_for(
             ingest_evidence(
@@ -27,8 +28,24 @@ async def _handle(envelope: dict) -> None:
         )
     except asyncio.TimeoutError:
         logger.warning("[Knowledge] 证据入库超时，已跳过")
+        return
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[Knowledge] 证据入库失败: {exc}")
+        return
+
+    # Pro 事件：证据入库后触发 LLMWiki/Ontology 整理，模型调用经 LangChain
+    # 适配层（方案 7.2 / 7.3）。整理失败只记日志，不阻断 Worker 消费。
+    if profile == "pro" and payload.get("owner_id"):
+        try:
+            from app.core.knowledge_base import organize_pending
+            from app.db import async_session
+
+            async with async_session() as db:
+                await organize_pending(
+                    db, owner_id=payload["owner_id"], runtime_profile="pro"
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"[Knowledge] Pro 知识整理失败（已隔离）: {exc}")
 
 
 async def _main(stop: asyncio.Event) -> None:

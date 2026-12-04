@@ -32,7 +32,7 @@ def mock_llm(monkeypatch):
             api_format=ApiFormat.OPENAI_CHAT,
         )
 
-    async def complete(config, messages, temperature=0.3):
+    async def complete(config, messages, temperature=0.3, profile="flash"):
         intent_type = next(
             expected for text, expected in TEST_CASES if text in messages[-1]["content"]
         )

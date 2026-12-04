@@ -66,7 +66,7 @@ def mock_llm_without_confidence(monkeypatch):
             model="m", api_format=ApiFormat.OPENAI_CHAT,
         )
 
-    async def complete(config, messages, temperature=0.3):
+    async def complete(config, messages, temperature=0.3, profile="flash"):
         # 模拟 LLM 漏返 confidence 与 semantic_context
         return json.dumps({
             "intent_type": "code_generation",

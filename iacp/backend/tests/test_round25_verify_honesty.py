@@ -164,7 +164,7 @@ async def test_parse_intent_survives_knowledge_base_failure(monkeypatch):
     async def _config(db):
         return object()
 
-    async def _llm(config, messages, temperature=0.3):
+    async def _llm(config, messages, temperature=0.3, profile="flash"):
         return json.dumps(
             {
                 "intent_type": "code_generation",

@@ -247,6 +247,27 @@ services:
       <<: *pro-env
       WORKER_KIND: neo4j_worker
 
+  # ── 五类 Agent 服务（code/test/review/doc/plan，方案 7.6 演示链路） ──
+  # 与后端同镜像（依赖一致），Agent 代码只读挂载；launch_agents.py 按
+  # agents.json 逐个拉起五类 HTTP 服务并注册到平台。模型密钥从 backend/.env
+  # 透传（文件不存在时 Agent 以无模型状态启动，执行时才会报模型缺失）。
+  agents:
+    image: iacp-backend
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      PLATFORM_URL: http://backend:8000/api/v1
+    volumes:
+      - ./launch_agents.py:/workspace/launch_agents.py:ro
+      - ./agents.json:/workspace/agents.json:ro
+      - ./agents:/workspace/agents:ro
+      - ./backend/.env:/workspace/backend/.env:ro
+    working_dir: /workspace
+    # 覆盖镜像 entrypoint：Agent 容器不做迁移、不起 uvicorn API
+    entrypoint: ["python", "launch_agents.py"]
+    restart: unless-stopped
+
   # 数据保障：定时备份 PostgreSQL 与 ChromaDB（默认每日 03:00）
   # 产物落在 backups 卷；恢复演练：pg_backup.py restore / chroma_backup.py restore
   backup:

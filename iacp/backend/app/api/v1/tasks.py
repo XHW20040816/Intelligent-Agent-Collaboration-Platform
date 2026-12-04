@@ -137,6 +137,7 @@ def _to_task_response(task) -> dict:
         "runtime_profile": getattr(task, "runtime_profile", "flash") or "flash",
         "engine_version": getattr(task, "engine_version", "flash-dag-v1"),
         "execution_id": getattr(task, "execution_id", None),
+        "trace_id": getattr(task, "trace_id", None),
         "state_version": int(getattr(task, "state_version", 0) or 0),
         "created_at": iso_utc(task.created_at),
     }

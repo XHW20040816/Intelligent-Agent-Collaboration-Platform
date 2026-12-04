@@ -57,7 +57,7 @@ def enqueue(
 
 def _envelope(row: OutboxEvent) -> dict:
     payload = dict(row.payload or {})
-    return {
+    envelope = {
         "event_id": row.event_id,
         "event_type": row.event_type,
         "event_version": row.event_version,
@@ -67,6 +67,12 @@ def _envelope(row: OutboxEvent) -> dict:
         "occurred_at": (row.created_at or _utcnow_naive()).isoformat(),
         "payload": payload,
     }
+    # 方案 7.3 事件信封：task_id/execution_id/runtime_profile/state_version/trace_id
+    # 必须在信封顶层（payload 内保留原值以兼容既有消费者）
+    for key in ("task_id", "execution_id", "runtime_profile", "state_version", "trace_id"):
+        if key in payload:
+            envelope[key] = payload[key]
+    return envelope
 
 
 async def relay_once(db: AsyncSession, limit: int | None = None) -> int:

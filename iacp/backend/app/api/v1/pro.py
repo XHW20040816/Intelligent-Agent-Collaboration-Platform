@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
 from app.config import settings
-from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
+from app.core.llm_client import resolve_first_agent_config
 from app.core.submit_limits import check_submit_quota
 from app.pro.extensions import autogen_available, crewai_available, generate_document, plan_with_review
 
@@ -29,9 +29,14 @@ class DocumentRequest(BaseModel):
 
 
 def _model_caller(db: AsyncSession):
+    """Pro 演示接口的模型调用也经 LangChain 适配层（方案 7.2）。"""
+
     async def call(messages: list[dict]) -> str:
+        from app.pro.llm_adapter import pro_chat_completion
+
         config = await resolve_first_agent_config(db)
-        return await chat_completion_with_config(config, messages, temperature=0.2)
+        result = await pro_chat_completion(config, messages, temperature=0.2)
+        return result.text
 
     return call
 

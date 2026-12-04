@@ -155,6 +155,155 @@ async def trace_concept(
         return {"enabled": False, "concept_id": concept_id, "nodes": [], "relationships": [], "error": str(exc)[:300]}
 
 
+async def related_concepts(
+    concept_id_a: str,
+    concept_id_b: str,
+    depth: int = 4,
+    owner_id: str | None = None,
+    allow_all: bool = False,
+) -> dict:
+    """两个业务概念之间经知识与证据形成的关联路径（方案 7.7 查询 2）。
+
+    只在两个端点概念都属于同一 owner 时才允许跨用户遍历。
+    """
+    if not settings.neo4j_enabled or not neo4j_available():
+        return {"enabled": False, "paths": []}
+    depth = max(1, min(int(depth), 5))
+    cypher = (
+        "MATCH (a:Concept {concept_id: $a}), (b:Concept {concept_id: $b}) "
+        f"MATCH path = shortestPath((a)-[*1..{depth}]-(b)) "
+        "WHERE $allow_all OR (a.owner_id = $owner_id AND b.owner_id = $owner_id) "
+        "RETURN path LIMIT 20"
+    )
+    try:
+        async with _get_driver().session() as session:
+            result = await session.run(
+                cypher, a=str(concept_id_a), b=str(concept_id_b),
+                owner_id=owner_id, allow_all=bool(allow_all),
+            )
+            paths = [record["path"] async for record in result]
+        return {
+            "enabled": True,
+            "paths": [
+                {
+                    "nodes": [
+                        {"labels": list(n.labels), "properties": dict(n)} for n in p.nodes
+                    ],
+                    "length": len(p.relationships),
+                }
+                for p in paths
+            ],
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[Neo4j] 关联路径查询失败（返回空结果）: {exc}")
+        return {"enabled": False, "paths": [], "error": str(exc)[:300]}
+
+
+async def project_concepts(
+    project_id: str,
+    owner_id: str | None = None,
+    allow_all: bool = False,
+) -> dict:
+    """项目产物涉及的概念及其知识来源（方案 7.7 查询 3）。"""
+    if not settings.neo4j_enabled or not neo4j_available():
+        return {"enabled": False, "concepts": []}
+    cypher = (
+        "MATCH (p:Project {project_id: $project_id})<-[:MENTIONED_IN]-(c:Concept) "
+        "OPTIONAL MATCH (c)-[:DESCRIBED_BY]->(a:KnowledgeArticle) "
+        "WHERE $allow_all OR c.owner_id = $owner_id "
+        "RETURN c.concept_id AS concept_id, c.name AS name, "
+        "collect(DISTINCT a.article_id) AS articles LIMIT 100"
+    )
+    try:
+        async with _get_driver().session() as session:
+            result = await session.run(
+                cypher, project_id=str(project_id), owner_id=owner_id,
+                allow_all=bool(allow_all),
+            )
+            rows = [dict(record) async for record in result]
+        return {"enabled": True, "concepts": rows}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[Neo4j] 项目概念查询失败（返回空结果）: {exc}")
+        return {"enabled": False, "concepts": [], "error": str(exc)[:300]}
+
+
+async def rebuild_graph_projection(batch_size: int = 200) -> dict:
+    """从 PostgreSQL Ontology 主数据全量重建图投影（方案 11.5）。
+
+    重建 Concept / KnowledgeArticle / Evidence 节点与知识边（幂等 MERGE）；
+    SubTask / Project 边由 ontology.changed 事件回放补齐（Kafka 增量同步）。
+    """
+    if not settings.neo4j_enabled or not neo4j_available():
+        return {"enabled": False, "reason": "neo4j disabled or driver missing"}
+
+    from sqlalchemy import select
+
+    from app.db import async_session
+    from app.models.knowledge import KnowledgeArticle
+    from app.models.ontology import OntologyConcept
+
+    async with async_session() as db:
+        concepts = (
+            (await db.execute(select(OntologyConcept))).scalars().all()
+        )
+        articles = (
+            (await db.execute(select(KnowledgeArticle))).scalars().all()
+        )
+
+    concept_rows = [
+        {
+            "concept_id": c.id,
+            "name": c.name,
+            "domain": c.domain or "",
+            "definition": c.definition or "",
+        }
+        for c in concepts
+    ]
+    article_rows: list[dict] = []
+    evidence_rows: list[dict] = []
+    described_by: list[dict] = []
+    supported_by: list[dict] = []
+    for a in articles:
+        article_rows.append(
+            {"article_id": a.id, "title": a.title, "owner_id": a.owner_id}
+        )
+        for cid in a.concept_ids or []:
+            described_by.append(
+                {"concept_id": cid, "article_id": a.id, "owner_id": a.owner_id}
+            )
+        for eid in a.evidence_ids or []:
+            evidence_rows.append({"evidence_id": eid})
+            for cid in a.concept_ids or []:
+                supported_by.append({"concept_id": cid, "evidence_id": eid})
+
+    try:
+        async with _get_driver().session() as session:
+            for rows, stmt in (
+                (concept_rows, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id}) SET c.name = r.name, c.domain = r.domain, c.definition = r.definition"),
+                (article_rows, "UNWIND $rows AS r MERGE (a:KnowledgeArticle {article_id: r.article_id}) SET a.title = r.title"),
+                (evidence_rows, "UNWIND $rows AS r MERGE (e:Evidence {evidence_id: r.evidence_id})"),
+            ):
+                for i in range(0, len(rows), batch_size):
+                    await session.run(stmt, rows=rows[i : i + batch_size])
+            for rows, stmt in (
+                (described_by, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id}) MERGE (a:KnowledgeArticle {article_id: r.article_id}) MERGE (c)-[:DESCRIBED_BY]->(a)"),
+                (supported_by, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id}) MERGE (e:Evidence {evidence_id: r.evidence_id}) MERGE (c)-[:SUPPORTED_BY]->(e)"),
+            ):
+                for i in range(0, len(rows), batch_size):
+                    await session.run(stmt, rows=rows[i : i + batch_size])
+        return {
+            "enabled": True,
+            "concepts": len(concept_rows),
+            "articles": len(article_rows),
+            "evidence": len(evidence_rows),
+            "described_by": len(described_by),
+            "supported_by": len(supported_by),
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[Neo4j] 全量重建失败: {exc}")
+        return {"enabled": False, "error": str(exc)[:300]}
+
+
 # ─── AutoGen（7.8：Pro LangGraph 规划与审查节点内部的动态讨论） ────────
 
 _AUTOGEN_PLANNER = "iacp_planner"
