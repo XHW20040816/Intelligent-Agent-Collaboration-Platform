@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import warnings
 
 import pytest
 import pytest_asyncio
@@ -18,35 +19,33 @@ if os.environ.get("TEST_DATABASE_URL"):
 if os.environ.get("TEST_REDIS_URL"):
     os.environ["REDIS_URL"] = os.environ["TEST_REDIS_URL"]
 
-from app.config import is_production, settings
+from app.config import settings
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _warn_non_isolated_test_env():
-    """生产环境禁止用非测试库跑测试，开发环境保留 warning。
+def _require_isolated_test_env():
+    """任何环境都禁止用非测试库跑测试（生产与本地一致）。
 
-    在服务器上"顺手跑一次 pytest"是真实场景——此前只发 warning，
-    测试照样往生产库写数据。现在 production 下 fail-fast；本地开发
-    仍可跑现有用例，但会给出明确告警。显式设 ALLOW_NON_ISOLATED_TESTS=1
-    可在生产强制放行（不推荐）。
+    在服务器上"顺手跑一次 pytest"是真实场景。此前只有生产 fail-fast、
+    本地只是 warning，测试照样往开发库写数据。现在统一 fail-fast；
+    仅在明确知情并临时排查时可显式设 ALLOW_NON_ISOLATED_TESTS=1。
     """
     if os.environ.get("TEST_DATABASE_URL"):
         return
     db_name = (settings.database_url or "").rsplit("/", 1)[-1].split("?", 1)[0]
     if "test" in db_name.lower():
         return
-    if is_production() and not os.environ.get("ALLOW_NON_ISOLATED_TESTS"):
-        pytest.fail(
-            f"生产环境禁止在非测试库上运行测试（当前 {db_name!r}）；"
-            "请设置 TEST_DATABASE_URL。",
-            pytrace=False,
+    if os.environ.get("ALLOW_NON_ISOLATED_TESTS"):
+        warnings.warn(
+            f"已显式允许在非测试库上运行测试（当前 {db_name!r}），可能污染数据",
+            stacklevel=1,
         )
-    import warnings
-
-    warnings.warn(
-        f"测试未使用独立数据库（当前 {db_name!r}），会读写开发库数据；"
-        "建议设置 TEST_DATABASE_URL / TEST_REDIS_URL。",
-        stacklevel=1,
+        return
+    pytest.fail(
+        f"禁止在非测试库上运行测试（当前 {db_name!r}）；"
+        "请设置 TEST_DATABASE_URL / TEST_REDIS_URL。"
+        "仅明确知情时可临时设 ALLOW_NON_ISOLATED_TESTS=1。",
+        pytrace=False,
     )
 
 

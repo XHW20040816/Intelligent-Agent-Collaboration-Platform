@@ -120,7 +120,18 @@ _DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"iacp-dummy-password", bcrypt.gensalt()).d
 
 
 def _verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+    """校验口令；超长输入直接判错，绝不让 bcrypt 的 ValueError 冒成 500。
+
+    入口 schema 已做 UTF-8 字节校验，这里保留第二道防线：内部调用、旧客户端
+    绕过 schema、或历史脏数据都不应让公开登录接口返回 500。
+    """
+    raw = password.encode("utf-8")
+    if len(raw) > 72:
+        return False
+    try:
+        return bcrypt.checkpw(raw, hashed.encode("utf-8"))
+    except ValueError:
+        return False
 
 
 def _hash_refresh_token(token: str) -> str:
@@ -134,6 +145,16 @@ def _is_expired(expires_at: datetime) -> bool:
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     return expires_at < now
+
+
+def _seconds_since(value: datetime | None) -> float | None:
+    """距 value 的秒数；None 表示无法判定。兼容 naive/aware。"""
+    if value is None:
+        return None
+    now = datetime.now(timezone.utc)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return (now - value).total_seconds()
 
 
 async def _issue_tokens(db: AsyncSession, user: User) -> dict:
@@ -445,7 +466,14 @@ async def recover_login(
 
 
 async def refresh(db: AsyncSession, refresh_token_str: str) -> dict:
-    """刷新 access_token。"""
+    """刷新 access_token。
+
+    轮换带短宽限：正常轮换产生的旧 token 在 ``refresh_rotation_grace_seconds``
+    秒内仍可换取一个新 access_token，但**不**再轮换 refresh token、也不覆盖
+    浏览器 Cookie。这样双标签页同时过期时，输掉的那一方不会收到 401 并被
+    前端清掉登录态；修改密码/注销/管理员重置的强制撤销不写 rotated_at，
+    因此不存在宽限窗口。
+    """
     try:
         payload = decode_token(refresh_token_str)
     except Exception:
@@ -458,12 +486,8 @@ async def refresh(db: AsyncSession, refresh_token_str: str) -> dict:
         select(RefreshToken).where(RefreshToken.token == _hash_refresh_token(refresh_token_str))
     )
     rt = result.scalars().first()
-
-    if not rt or rt.revoked:
+    if not rt:
         raise HTTPException(status_code=401, detail="Token 已被撤销")
-
-    if _is_expired(rt.expires_at):
-        raise HTTPException(status_code=401, detail="Token 已过期")
 
     sub = payload["sub"]
     user_result = await db.execute(select(User).where(User.id == sub))
@@ -474,11 +498,33 @@ async def refresh(db: AsyncSession, refresh_token_str: str) -> dict:
     if user.status == "disabled":
         raise HTTPException(status_code=403, detail="账户已被禁用")
 
+    grace = settings.refresh_rotation_grace_seconds
+    elapsed = _seconds_since(rt.rotated_at) if grace > 0 else None
+    if rt.revoked and elapsed is not None and 0 <= elapsed <= grace:
+        user_out = UserOut.model_validate(user).model_copy(
+            update={"permissions": permissions_for_role(user.role)}
+        )
+        return {
+            "user": user_out,
+            "access_token": create_access_token(user.id, user.role, user.username),
+            # 空串让 auth 层不覆盖 refresh Cookie：浏览器里已是新 token
+            "refresh_token": "",
+            "token_type": "bearer",
+        }
+
+    if rt.revoked:
+        raise HTTPException(status_code=401, detail="Token 已被撤销")
+    if _is_expired(rt.expires_at):
+        raise HTTPException(status_code=401, detail="Token 已过期")
+
     # 轮换：条件更新保证并发刷新时只有一个请求能成功
     rotated = await db.execute(
         update(RefreshToken)
         .where(RefreshToken.id == rt.id, RefreshToken.revoked.is_(False))
-        .values(revoked=True)
+        .values(
+            revoked=True,
+            rotated_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
     )
     if rotated.rowcount != 1:
         raise HTTPException(status_code=401, detail="Token 已被撤销")
@@ -493,6 +539,8 @@ async def logout(db: AsyncSession, refresh_token_str: str) -> None:
     rt = result.scalars().first()
     if rt:
         rt.revoked = True
+        # 主动注销不留宽限：旧 token 不能再换 access_token
+        rt.rotated_at = None
         await db.commit()
 
 
@@ -511,7 +559,7 @@ async def change_password(
     await db.execute(
         update(RefreshToken)
         .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
-        .values(revoked=True)
+        .values(revoked=True, rotated_at=None)
     )
     await db.commit()
     return {"detail": "密码已修改，请重新登录"}
@@ -529,7 +577,7 @@ async def reset_password(db: AsyncSession, user_id: str) -> dict:
     await db.execute(
         update(RefreshToken)
         .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
-        .values(revoked=True)
+        .values(revoked=True, rotated_at=None)
     )
     await db.commit()
     return {"temporary_password": temporary, "detail": "临时密码只显示一次，请立即交付用户"}

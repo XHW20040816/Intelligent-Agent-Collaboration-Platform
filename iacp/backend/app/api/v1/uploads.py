@@ -165,11 +165,20 @@ async def upload_chunk(
     if not 0 <= index < session.total_chunks:
         raise HTTPException(status_code=400, detail=f"分片索引越界（0 ~ {session.total_chunks - 1}）")
 
-    body = await request.body()
+    # 流式读取并在超限瞬间停止：直接 await request.body() 会把整个请求体先
+    # 读进内存再判大小，裸跑后端（无 nginx client_max_body_size 兜底）时
+    # 单个超大请求即可打满内存。
+    parts: list[bytes] = []
+    received_bytes = 0
+    limit = settings.upload_chunk_max_bytes
+    async for piece in request.stream():
+        received_bytes += len(piece)
+        if received_bytes > limit:
+            raise HTTPException(status_code=413, detail="单片超过大小上限")
+        parts.append(piece)
+    body = b"".join(parts)
     if not body:
         raise HTTPException(status_code=400, detail="分片内容为空")
-    if len(body) > settings.upload_chunk_max_bytes:
-        raise HTTPException(status_code=413, detail="单片超过大小上限")
     is_last = index == session.total_chunks - 1
     if not is_last and len(body) != session.chunk_size:
         raise HTTPException(

@@ -56,6 +56,13 @@ class Settings(BaseSettings):
     submit_verify_limit: int = 20
     # 上传是磁盘写入口：无配额时单个账号可循环写满 uploads 卷。
     submit_upload_limit: int = 30
+    # 知识整理会对最多 top_n 条证据发真实 LLM 请求，与意图解析同属成本入口。
+    submit_organize_limit: int = 10
+    # Redis 降级预案（默认关闭，保持 fail-closed）：
+    # Tair 故障且确认监控/就绪探针已摘流量时，可临时开启，让多 worker 的
+    # 计数退化为进程内兜底，避免全站 503。代价是每个 worker 独立计数，
+    # 实际限流阈值会放大 WEB_CONCURRENCY 倍，故障恢复后必须立刻关掉。
+    limits_fail_open_on_redis_error: bool = False
     # 每用户 WebSocket 连接上限：每条连接占一个 Redis pubsub，无上限可耗尽连接数
     ws_max_connections_per_user: int = 5
 
@@ -253,6 +260,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
+    # refresh 轮换宽限：旧 token 在轮换后短时间内仍可换一个新的 access_token，
+    # 用于双标签页同时过期时第二个请求不至于把整个登录态清掉。0 表示关闭宽限。
+    refresh_rotation_grace_seconds: int = 10
     # 多密钥环（JSON 数组），为空则读 JWT_KEYS_FILE；都没有时退回单密钥
     jwt_key_ring: str = ""
     jwt_keys_file: str = ""

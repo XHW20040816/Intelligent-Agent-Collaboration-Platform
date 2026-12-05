@@ -73,18 +73,29 @@ async def record(
         ip=ip,
         request_id=request_id,
     )
-    # 哈希链必须在 flush 前盖戳；失败不阻断业务审计主流程
-    try:
-        from app.services.audit_chain import seal
+    # 哈希链必须在 flush 前盖戳。seal 先读链尾再写入，无锁时并发事务会拿到
+    # 同一个 prev_hash，verify() 会误报"被篡改"；因此整段（读链尾→盖戳→提交）
+    # 用 Redis 分布式锁串行化。锁失败只降级，不阻断业务审计主流程。
+    from app.core.redis_client import acquire_lock, release_lock
 
-        await seal(db, row)
-    except Exception as exc:
-        logger.warning(f"[Audit] 计算链式哈希失败: {exc}")
-    db.add(row)
-    if commit:
-        await db.commit()
-        await db.refresh(row)
-    return row
+    lock_token = await acquire_lock(
+        "audit:chain:seal", ttl_seconds=15, retry_times=10, retry_delay=0.05
+    )
+    try:
+        try:
+            from app.services.audit_chain import seal
+
+            await seal(db, row)
+        except Exception as exc:
+            logger.warning(f"[Audit] 计算链式哈希失败: {exc}")
+        db.add(row)
+        if commit:
+            await db.commit()
+            await db.refresh(row)
+        return row
+    finally:
+        if lock_token:
+            await release_lock("audit:chain:seal", lock_token)
 
 
 async def record_background(
