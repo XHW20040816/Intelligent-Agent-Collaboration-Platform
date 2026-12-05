@@ -32,7 +32,12 @@ from k8s_verify import ClusterError, check, kubectl, kubectl_json
 
 NS = "node-scale-check"
 DEPLOY = "capacity-probe"
-IMAGE = "alpine:latest"
+# 用节点自带的 pause 镜像，而不是 alpine：这一项验的是"调度器眼里有没有容量"，
+# 跟镜像无关；而 alpine 要先 docker pull（Docker Hub 匿名拉取有速率限制，CI 上
+# 直接 401/429 挂掉过一次），再 kind load（多架构索引 save 也可能失败）。
+# pause 由 kind 节点预置，registry.k8s.io/pause 在 crictl images 里能看到，
+# 于是"镜像拿不到"这个变量被彻底移除，Pending 只可能来自容量。
+IMAGE = "registry.k8s.io/pause:3.10"
 
 
 def _cpu_milli(value: str) -> int:
@@ -128,7 +133,8 @@ spec:
         - name: hold
           image: {IMAGE}
           imagePullPolicy: IfNotPresent
-          command: ["sleep", "3600"]
+          # 不覆盖 command：pause 镜像的入口就是"永久阻塞"，正好当占位容器；
+          # 给它 sleep/3600 反而会因镜像里没有这个二进制而 CrashLoop。
           resources:
             requests:
               cpu: "{request}m"
