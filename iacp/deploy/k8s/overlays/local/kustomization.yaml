@@ -106,18 +106,8 @@ patches:
       - op: replace
         path: /data/WEB_CONCURRENCY
         value: "1"
-      - op: replace
-        path: /data/PRO_AUTOGEN_ENABLED
-        value: "false"
-      - op: replace
-        path: /data/PRO_CREWAI_ENABLED
-        value: "false"
-      - op: replace
-        path: /data/PRO_LANGGRAPH_ENABLED
-        value: "false"
-      - op: replace
-        path: /data/PRO_LANGCHAIN_ENABLED
-        value: "false"
-      - op: replace
-        path: /data/NEO4J_ENABLED
-        value: "false"
+      # 这里刻意不再关 PRO_LANGGRAPH / PRO_LANGCHAIN / PRO_AUTOGEN /
+      # PRO_CREWAI / NEO4J：本地集群就是"能不能真跑"的验证场所，把它们置 false
+      # 会让每次验证都走在降级路径上（graph_backend=builtin-loop、模型 backend
+      # 回落 builtin-sdk、Neo4j 0 节点），验证全绿却什么都没证明。
+      # 没有注册模型凭据时这些后端会自行降级并如实标注，不需要靠关开关来"避险"。
