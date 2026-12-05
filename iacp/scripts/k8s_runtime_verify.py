@@ -1079,7 +1079,6 @@ def scenario_orchestrator(namespace: str, timeout: int) -> list[dict[str, Any]]:
             "orchestrator.state",
             True,
             json.dumps(payload.get("state", {}), ensure_ascii=False)[:800],
-            severity="info",
         )
     )
     return checks
