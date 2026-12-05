@@ -1,5 +1,5 @@
 {
-  "checked_at": "2026-12-04T19:57:00.865006+00:00",
+  "checked_at": "2026-12-05T01:16:05.449283+00:00",
   "cluster_version": "v1.31.0",
   "namespace": "iacp",
   "passed": 13,
@@ -13,12 +13,12 @@
     {
       "name": "migrate_job_succeeded",
       "ok": true,
-      "detail": "succeeded=1 failed=0 completionTime=2026-12-04T19:36:57Z"
+      "detail": "succeeded=1 failed=0 completionTime=2026-12-04T21:59:51Z"
     },
     {
       "name": "pvc_bound",
       "ok": true,
-      "detail": "agent-state=Bound; data-kafka-0=Bound; data-neo4j-0=Bound; data-postgres-0=Bound; iacp-uploads=Bound"
+      "detail": "agent-state=Bound; data-kafka-0=Bound; data-kafka-1=Bound; data-kafka-2=Bound; data-neo4j-0=Bound; data-postgres-0=Bound; iacp-uploads=Bound"
     },
     {
       "name": "services_present",
@@ -28,7 +28,7 @@
     {
       "name": "networkpolicy_present",
       "ok": true,
-      "detail": "2 条: iacp-agents-ingress, iacp-data-plane-ingress"
+      "detail": "3 条: iacp-agents-ingress, iacp-data-plane-ingress, iacp-kafka-intra"
     },
     {
       "name": "hpa_present",
@@ -68,7 +68,7 @@
     {
       "name": "instance_identity",
       "ok": true,
-      "detail": "/health/live instance=iacp-api-7c774655-9fp45 pod=iacp-api-7c774655-9fp45"
+      "detail": "/health/live instance=iacp-api-d874d66f8-vqrfb pod=iacp-api-d874d66f8-vqrfb"
     }
   ]
 }
