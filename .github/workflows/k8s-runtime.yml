@@ -201,10 +201,12 @@ jobs:
           cluster_name: iacp-sched
           config: iacp/deploy/k8s/test/kind-multinode.yaml
 
-      - name: 预载探针镜像
+      - name: 确认占位容器镜像可得
         run: |
-          docker pull alpine:latest
-          kind load docker-image alpine:latest --name iacp-sched
+          # 占位容器用节点自带的 registry.k8s.io/pause，不依赖 Docker Hub：
+          # 匿名拉取有速率限制（CI 上挂过一次），而这一项验的是调度容量，
+          # 镜像拉取只会把变量搞脏。这里只确认镜像真的在节点里。
+          docker exec iacp-sched-control-plane crictl images | grep pause
           kubectl get nodes -o wide
 
       - name: 容量不足 → 补节点 → 调度恢复
