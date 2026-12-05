@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-05T07:29:18.642918+00:00",
+  "generated_at": "2026-12-05T07:56:33.081739+00:00",
   "passed": 5,
   "total": 5,
   "ok": true,
@@ -7,7 +7,7 @@
     {
       "name": "worker_nodes",
       "ok": true,
-      "detail": "可调度 worker 2 个: ['iacp-sched-worker', 'iacp-sched-worker2']"
+      "detail": "可调度 worker 2 个: ['iacp-sched-worker', 'iacp-sched-worker2']（等待 0s）"
     },
     {
       "name": "capacity_bottleneck",
