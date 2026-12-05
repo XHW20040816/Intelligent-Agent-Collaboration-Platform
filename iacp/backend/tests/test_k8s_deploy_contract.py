@@ -219,13 +219,14 @@ def test_web_runs_unprivileged_on_high_port():
     assert service["spec"]["ports"][0]["targetPort"] == 8080
 
 
-def test_single_broker_kafka_lowers_internal_topic_replication():
-    """单 broker 必须把内部主题副本因子降到 1。
+def test_kafka_replication_matches_broker_count():
+    """副本因子必须与 broker 数量一致，不能"写了 3 副本实际只有 1 份"。
 
-    Kafka 的 offsets.topic.replication.factor 默认是 3，单节点建不出
-    __consumer_offsets，消费组永远拿不到 coordinator；表现是 Worker 日志刷
-    GroupCoordinatorNotAvailableError、消息一条都不消费，而 Pod 依然 1/1 Ready、
-    就绪探针照常通过——只有真灌消息才看得出来。
+    两种错法都会让容错能力名存实亡，而且 Pod 都是 1/1 Ready：
+    - 单 broker 却用默认 RF=3：建不出 __consumer_offsets，消费组永远拿不到
+      coordinator（日志刷 GroupCoordinatorNotAvailableError，一条消息都不消费）；
+    - 多 broker 却把 RF 钉成 1：杀一个 broker 分区就不可用，"三副本"只是清单里
+      的一个数字。
     """
     sts = find_doc(BASE / "infra-dev" / "manifests.yaml", "StatefulSet", "kafka")
     replicas = sts["spec"]["replicas"]
@@ -234,6 +235,66 @@ def test_single_broker_kafka_lowers_internal_topic_replication():
         assert env.get("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR") == "1"
         assert env.get("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR") == "1"
         assert env.get("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR") == "1"
+    else:
+        assert replicas >= 3, "多副本至少要 3 个 broker，才能挂掉一个仍有多数派"
+        assert env.get("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR") == str(replicas)
+        assert env.get("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR") == str(replicas)
+        assert env.get("KAFKA_MIN_INSYNC_REPLICAS") == "2"
+        # 少一个 broker 仍要能写：min ISR 必须小于副本数
+        assert int(env.get("KAFKA_MIN_INSYNC_REPLICAS", "0")) < replicas
+
+
+def test_kafka_brokers_can_reach_each_other():
+    """broker 互访的两条前提：每 Pod 的稳定 DNS、以及放行 broker→broker 的策略。
+
+    这两个都是单副本时完全看不出来的坑，改成三副本后表现为三个 broker 一起
+    选不出 leader（"socket connection setup timeout"、"unable to register with
+    the controller quorum"），而端口探测是通的，很容易误判成资源不足。
+    """
+    sts = find_doc(BASE / "infra-dev" / "manifests.yaml", "StatefulSet", "kafka")
+    assert sts["spec"]["serviceName"] == "kafka-headless"
+
+    headless = find_doc(BASE / "infra-dev" / "manifests.yaml", "Service", "kafka-headless")
+    assert headless["spec"]["clusterIP"] == "None", "每个 broker 需要自己的 DNS 名字"
+    assert headless["spec"].get("publishNotReadyAddresses") is True, (
+        "启动中的副本也要能被解析，否则选主会互相等死"
+    )
+
+    container = container_of(sts)
+    script = "\n".join(container.get("args") or [])
+    assert "KAFKA_NODE_ID" in script and "KAFKA_ADVERTISED_LISTENERS" in script, (
+        "node.id 与 advertised.listeners 必须逐 Pod 不同，靠 Pod 序号现算"
+    )
+
+    policies = list(
+        yaml.safe_load_all((BASE / "networkpolicy.yaml").read_text(encoding="utf-8"))
+    )
+    intra = [
+        doc
+        for doc in policies
+        if doc
+        and doc["metadata"]["name"] == "iacp-kafka-intra"
+        and doc["spec"]["podSelector"]["matchLabels"].get("app") == "kafka"
+    ]
+    assert intra, "缺少 broker 互通策略：数据面策略的 from 里没有 kafka，互访会被拒"
+    ports = {p["port"] for p in intra[0]["spec"]["ingress"][0]["ports"]}
+    assert {9092, 9093} <= ports, "副本拉取(9092)与 KRaft 选主(9093)都要放行"
+
+
+def test_remote_release_script_uses_same_credentials_as_workflow():
+    """凭据契约必须一致：脚本读的环境变量名与流水线注入的一致。
+
+    否则"本地演练通过"只是演练了另一条路径，与真实发布无关。
+    """
+    deploy_wf = (WORKFLOWS / "deploy-k8s.yml").read_text(encoding="utf-8")
+    assert "secrets.KUBE_CONFIG_B64" in deploy_wf
+    script = (DEPLOY.parent.parent / "scripts" / "k8s_remote_release.py").read_text(
+        encoding="utf-8"
+    )
+    assert "KUBE_CONFIG_B64" in script
+    assert "KUBE_CONFIG" in script, "要兼容原始 kubeconfig 文本这个备选凭据"
+    remote_wf = (WORKFLOWS / "k8s-runtime.yml").read_text(encoding="utf-8")
+    assert "k8s_remote_release.py" in remote_wf, "远端发布演练要能在流水线里重跑"
 
 
 def test_release_logic_is_shared_by_workflow_and_runtime_check():
@@ -248,3 +309,93 @@ def test_release_logic_is_shared_by_workflow_and_runtime_check():
     runtime_wf = (WORKFLOWS / "k8s-runtime.yml").read_text(encoding="utf-8")
     assert "k8s_runtime_verify.py all" in runtime_wf
     assert "k8s_release.py deploy" in runtime_wf
+
+
+def _release_module():
+    """加载 scripts/k8s_release.py（脚本目录不是包，按路径导入）。"""
+    import importlib.util
+    import sys
+
+    path = DEPLOY.parent.parent / "scripts" / "k8s_release.py"
+    spec = importlib.util.spec_from_file_location("iacp_k8s_release", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["iacp_k8s_release"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_runtime_workflow_runs_pro_tests_with_real_dependencies():
+    """主测试作业装的是 requirements.lock，AutoGen/CrewAI 不在里面。
+
+    于是 ``importorskip`` 会把相关用例静默跳过，CI 全绿但一行都没跑。
+    k8s-runtime 的镜像是用 INSTALL_PRO_EXTRAS=1 构建的，必须在那里把
+    这些用例真跑一遍，否则"AutoGen 已实现"仍然停留在 import 层面。
+    """
+    runtime_wf = (WORKFLOWS / "k8s-runtime.yml").read_text(encoding="utf-8")
+    assert "-k autogen" in runtime_wf, "要在带真依赖的镜像里跑 AutoGen 回归"
+    assert "/app/tests/conftest.py" in runtime_wf
+
+
+def test_image_preflight_runs_before_deploy_in_remote_drill():
+    """远端演练必须先确认镜像可用，再发布。
+
+    没有这一步时，离线节点上镜像拉不下来不会立刻报错：每个 Pod 卡在
+    ImagePullBackOff，最后以"等待 postgres 就绪超时 600s"收场——
+    错误信息指向数据库，真实原因是 registry 不可达，
+    证据文件里留下的是误导性归因。
+    """
+    script = (DEPLOY.parent.parent / "scripts" / "k8s_remote_release.py").read_text(
+        encoding="utf-8"
+    )
+    assert "preflight = preflight_images(" in script, "预检要真的被调用，不能只 import"
+    assert script.index("preflight = preflight_images(") < script.index(
+        "deploy(args.namespace"
+    ), "镜像预检必须在 deploy 之前调用"
+    assert "images_available" in script, "预检结果要作为一条断言进证据"
+
+
+def test_image_preflight_normalizes_registry_prefix():
+    """docker.io/library/x 与 x 视为同一镜像，否则每次都会误判"缺镜像"重载一遍。"""
+    release = _release_module()
+    assert release._normalize_ref("docker.io/library/redis:7-alpine") == "redis:7-alpine"
+    assert release._normalize_ref("redis:7-alpine") == "redis:7-alpine"
+    assert release._normalize_ref("docker.io/library/iacp-backend:local") == "iacp-backend:local"
+    assert release._normalize_ref("ghcr.io/acme/app:sha-1") == "ghcr.io/acme/app:sha-1"
+
+
+def test_kind_node_name_derived_from_context_only_for_kind():
+    """只有 kind 上下文才推导节点名：真实集群上不该去 docker exec 一个不存在的容器。"""
+    release = _release_module()
+    assert release.kind_node_for_context("kind-iacp-remote") == "iacp-remote-control-plane"
+    assert release.kind_node_for_context("kind-iacp") == "iacp-control-plane"
+    assert release.kind_node_for_context("gke_prod_asia") == ""
+    assert release.kind_node_for_context("") == ""
+
+
+def test_required_images_come_from_rendered_manifest():
+    """镜像清单必须取自 kustomize 渲染结果，而不是仓库里的字符串扫描。
+
+    overlay 会改写 tag、patch 会塞进 sidecar——只有渲染后的 image 字段
+    才是这一次发布真正会被拉取的集合。
+    """
+    release = _release_module()
+    source = (DEPLOY.parent.parent / "scripts" / "k8s_release.py").read_text(encoding="utf-8")
+    assert "kustomize" in source
+    assert "startswith(\"image:\")" in source
+    assert release.required_images.__doc__ and "渲染结果" in release.required_images.__doc__
+
+
+def test_bad_release_uses_actual_container_name():
+    """坏版本演练必须按容器名改镜像，不能拿 Deployment 名顶替。
+
+    ``kubectl set image`` 的格式是 ``容器名=镜像``；容器名（api / websocket）
+    与 Deployment 名（iacp-api / iacp-websocket）并不相同。写错的结果是
+    "改镜像"这一步就报错退出，坏版本从未发出，而两条回滚断言仍然在
+    一套没坏的系统上通过——演练全绿但回滚路径根本没跑。
+    """
+    script = (DEPLOY.parent.parent / "scripts" / "k8s_remote_release.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'jsonpath={.spec.template.spec.containers[0].name}' in script
+    assert "f\"{container}={repo}:{BAD_TAG}\"" in script, "镜像要按容器名替换"
+    assert 'rollback_exercised' in script, "坏版本没生效时要显式判失败，不能静默放行回滚断言"

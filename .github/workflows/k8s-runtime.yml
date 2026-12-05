@@ -10,6 +10,12 @@ name: K8s Runtime
 #   hpa     ：放开被本地 overlay 钉死的 1/1，压 CPU，断言副本被拉起
 #   kafka   ：停消费者 → 灌 300 条 → 断言积压成立 → 恢复消费者 → 断言归零
 #             → 杀消费 Pod 触发重平衡 → 再灌 120 条确认仍能消费
+#   kafka-ha：三副本主题 → 杀一个 broker → 断言 leader 迁移、降级仍可读写
+#             → 恢复后 ISR 归位、无欠副本分区
+#   最后再跑一次"凭据驱动发布"演练：只给一段 base64 kubeconfig，走发布 →
+#   故意坏版本 → 失败 → 回滚的完整链路（scripts/k8s_remote_release.py）。
+#   仓库配了 secrets.KUBE_CONFIG_B64 就指向那个集群，没配则用 kind 自带的
+#   kubeconfig——两种情况下"凭据能驱动发布"这条链路都被真跑过。
 #
 # 结果写入 k8s-evidence/*.json 并作为 artifact 归档。
 
@@ -102,13 +108,49 @@ jobs:
         working-directory: iacp
         run: python scripts/k8s_verify.py --namespace "$NAMESPACE" --json-out ../k8s-evidence/kind.json
 
-      - name: 运行时验证（回滚 / HPA / Kafka）
+      # 主测试作业只装 requirements.lock，AutoGen/CrewAI/LangChain 都不在里面，
+      # 相关用例会被 importorskip 静默跳过。这里的镜像带 INSTALL_PRO_EXTRAS=1，
+      # 是唯一能真跑这些用例的地方——把测试塞进 Pod 跑，用真依赖而不是跳过。
+      - name: Pro 扩展回归（在带真依赖的镜像内）
+        working-directory: iacp
+        run: |
+          POD=$(kubectl get pod -n "$NAMESPACE" -l app=iacp-api \
+            -o jsonpath='{.items[0].metadata.name}')
+          echo "在 $POD 内运行：真实 AutoGen/CrewAI/LangChain 依赖"
+          kubectl exec -i -n "$NAMESPACE" "$POD" -- \
+            sh -c 'mkdir -p /app/tests && cat > /app/tests/conftest.py' \
+            < backend/tests/conftest.py
+          kubectl exec -i -n "$NAMESPACE" "$POD" -- \
+            sh -c 'cat > /app/tests/test_pro_experiments.py' \
+            < backend/tests/test_pro_experiments.py
+          kubectl exec -n "$NAMESPACE" "$POD" -- \
+            sh -c 'cd /app && python -m pytest tests/test_pro_experiments.py -k autogen -q -p no:cacheprovider'
+
+      - name: 运行时验证（回滚 / HPA / Kafka / 多副本）
         working-directory: iacp
         run: |
           python scripts/k8s_runtime_verify.py all \
             --namespace "$NAMESPACE" \
             --timeout 240 \
             --json-out ../k8s-evidence/runtime.json
+
+      - name: 凭据驱动发布演练（kubeconfig → 发布 → 坏版本 → 回滚）
+        working-directory: iacp
+        # 有远端凭据就用远端集群；没有就用当前 kind 的 kubeconfig，
+        # 证明的是"仅凭一段 base64 就能驱动发布与回滚"这条链路本身。
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+        run: |
+          if [ -z "${KUBE_CONFIG_B64}" ]; then
+            export KUBE_CONFIG_B64="$(base64 -w0 "$HOME/.kube/config")"
+            echo "未配置 secrets.KUBE_CONFIG_B64，用 runner 上 kind 的 kubeconfig 演练凭据链路"
+          else
+            echo "使用仓库配置的远端集群凭据"
+          fi
+          python scripts/k8s_remote_release.py \
+            --namespace "$NAMESPACE" \
+            --overlay deploy/k8s/overlays/local \
+            --json-out ../k8s-evidence/remote-release.json
 
       - name: 归档证据
         if: always()
