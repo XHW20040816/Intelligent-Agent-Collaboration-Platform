@@ -470,3 +470,53 @@ def test_node_scale_job_uses_multinode_kind():
     assert len(workers) >= 2, "至少两个 worker 才能验证容量不足与扩容后分散"
     script = (DEPLOY.parent.parent / "scripts" / "k8s_node_scale.py").read_text(encoding="utf-8")
     assert "Insufficient" in script, "必须断言 Pending 的原因是容量不足，而不是别的"
+
+
+def _validator_module():
+    """加载 scripts/validate_manifests.py（脚本目录不是包，按路径导入）。"""
+    import importlib.util
+    import sys
+
+    path = DEPLOY.parent.parent / "scripts" / "validate_manifests.py"
+    spec = importlib.util.spec_from_file_location("iacp_validate_manifests", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["iacp_validate_manifests"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_manifest_validator_skips_kind_cluster_config_but_still_reports_errors(tmp_path):
+    """kind 集群编排文件不是 workload，但"跳过"不能变成放行的后门。
+
+    实际翻车过一次：新增 test/kind-multinode.yaml（apiVersion=kind.x-k8s.io，
+    由 kind 自己解析、没有 metadata）后，静态校验在 CI 里报
+    "缺少字段 ['metadata']" —— 一个真清单都没错，却把 main 打成红的。
+    修法是按 apiVersion 分组放行，同时保留对真错误的断言；否则下次有人把
+    真清单写坏，也可能被"跳过"吞掉。
+    """
+    validator = _validator_module()
+
+    kind_cfg = tmp_path / "kind-multinode.yaml"
+    kind_cfg.write_text(
+        "apiVersion: kind.x-k8s.io/v1alpha4\nkind: Cluster\nnodes:/n  - role: worker\n",
+        encoding="utf-8",
+    )
+    errors, skipped = validator.validate_file(kind_cfg)
+    assert errors == [], f"kind 集群配置被误判成 workload: {errors}"
+    assert skipped == 1
+
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("apiVersion: v1\nkind: ConfigMap\n", encoding="utf-8")
+    errors, skipped = validator.validate_file(broken)
+    assert errors and "metadata" in errors[0], "缺 metadata 的真清单必须报错"
+    assert skipped == 0
+
+
+def test_manifest_validator_passes_on_repo_tree():
+    """CI 的静态校验步骤必须在这里也过一遍。
+
+    它原本是独立的 deploy-config 作业，与主测试分开跑：清单树被改坏时，
+    主测试仍绿，只有那个作业红。放在这里等于让 PR 阶段就能发现。
+    """
+    validator = _validator_module()
+    assert validator.main(["validate_manifests.py", str(DEPLOY)]) == 0
