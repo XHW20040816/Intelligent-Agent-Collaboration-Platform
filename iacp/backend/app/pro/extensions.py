@@ -399,23 +399,37 @@ def _transcript_from_autogen_messages(messages: list) -> list[dict]:
     return out
 
 
+def _autogen_termination(rounds_limit: int):
+    """群聊终止条件：只有审查者的 APPROVED 才算通过。
+
+    不限来源时，规划者正文里只要出现 APPROVED（模板化输出、模型复述要求都
+    可能带上），群聊会在第一个发言后就结束：rounds=0、缺审查意见，
+    accepted 因为拿不到审查者文本而被算成 False —— 有方案却被判"没通过"。
+    """
+    from autogen_agentchat.conditions import MaxMessageTermination, TextMentionTermination
+
+    approve = TextMentionTermination("APPROVED", sources=[_AUTOGEN_REVIEWER])
+    return approve | MaxMessageTermination(max_messages=2 * rounds_limit + 2)
+
+
 async def _plan_with_autogen(
     topic: str,
     context: str,
     model_config,
     rounds_limit: int,
     budget_chars: int,
+    client_factory: Callable[..., object] | None = None,
 ) -> dict:
     """真实 AutoGen AgentChat：规划者/审查者 RoundRobin 群聊讨论。
 
     终止条件：审查者输出 APPROVED（TextMentionTermination）或达到最大轮次
     上限（MaxMessageTermination，规划者+审查者各一条记一轮）。
+    ``client_factory`` 只为测试注入可回放的模型客户端，生产路径不传。
     """
     from autogen_agentchat.agents import AssistantAgent
-    from autogen_agentchat.conditions import MaxMessageTermination, TextMentionTermination
     from autogen_agentchat.teams import RoundRobinGroupChat
 
-    client = _autogen_model_client(model_config)
+    client = (client_factory or _autogen_model_client)(model_config)
     planner = AssistantAgent(
         _AUTOGEN_PLANNER,
         model_client=client,
@@ -426,9 +440,7 @@ async def _plan_with_autogen(
         model_client=client,
         system_message="你是审查者。指出方案缺口并给出结论；可接受时输出 APPROVED。",
     )
-    termination = TextMentionTermination("APPROVED") | MaxMessageTermination(
-        max_messages=2 * rounds_limit + 2
-    )
+    termination = _autogen_termination(rounds_limit)
     team = RoundRobinGroupChat([planner, reviewer], termination_condition=termination)
     try:
         result = await team.run(
