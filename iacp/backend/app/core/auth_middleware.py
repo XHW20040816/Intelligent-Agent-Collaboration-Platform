@@ -6,9 +6,10 @@ API 认证中间件 — Bearer JWT 鉴权。
         /health, /api/v1/health, /docs, /openapi.json, /favicon.ico
         /api/v1/auth/register, /api/v1/auth/login, /api/v1/auth/refresh
         /api/v1/ws
-    匿名（仅 Agent 自注册/心跳，Agent 进程无用户凭据）:
+    匿名（Agent 进程无用户凭据，改由接口自身校验任务令牌）:
         POST /api/v1/agents
         POST /api/v1/agents/{id}/heartbeat
+        /api/v1/llm/*（/llm/chat 与 OpenAI 兼容的 /llm/v1/chat/completions）
     需认证（任意已登录用户）:
         其余全部 API，包括所有 GET 查询
     管理员专属（role=admin）:
@@ -51,8 +52,15 @@ def _is_agent_self_service(path: str, method: str) -> bool:
         return True
     if path.startswith("/api/v1/agents/") and path.endswith("/heartbeat"):
         return True
-    # Agent 用短期任务令牌调用后端 LLM 代理（令牌由接口自身校验）
-    if path == "/api/v1/llm/chat":
+    # Agent 用短期任务令牌调用后端 LLM 代理（令牌由接口自身校验，type=agent_llm，
+    # 不是用户会话的 access token）。整段前缀都要放行：
+    #   /llm/chat                     平台简化协议（X-Agent-Task-Token）
+    #   /llm/v1/chat/completions      OpenAI 兼容壳，CrewAI/litellm 固定用
+    #                                 Authorization: Bearer <任务令牌> —— 若这里不
+    #                                 放行，中间件会拿它当 access token 校验并
+    #                                 回 401「无效的 Token 类型」，框架层只看到
+    #                                 "认证失败"，整条流水线静默回退。
+    if path.startswith("/api/v1/llm/"):
         return True
     return False
 
@@ -76,6 +84,14 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
         # 仅保护 API 路由，静态资源/前后端分离部署不拦截
         if not path.startswith("/api/"):
+            return await call_next(request)
+
+        # 2. Agent 自服务与 LLM 代理：它们用接口自己的任务令牌鉴权，不走会话 JWT。
+        #    必须在解析 Bearer 之前放行 —— litellm（CrewAI 底层）固定发
+        #    Authorization: Bearer <任务令牌>，先按 access token 校验就会 401
+        #    「无效的 Token 类型」，框架层只看到"认证失败"然后静默回退。
+        #    判定顺序错了，等于这条链路永远进不去。
+        if _is_agent_self_service(path, method):
             return await call_next(request)
 
         auth_header = request.headers.get("Authorization", "")
@@ -168,10 +184,8 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             schedule_from_request(request, response)
             return response
 
-        # 3. 无 Token — 仅允许 Agent 自注册/心跳
-        if _is_agent_self_service(path, method):
-            return await call_next(request)
-
+        # 3. 无 Token — 只有 Agent 自服务与 LLM 代理这两类，上面已经放行过；
+        #    走到这里说明是普通业务接口，直接拒绝。
         return JSONResponse(
             status_code=401,
             content={"detail": "需要认证，请提供 Bearer Token", "code": "unauthenticated"},

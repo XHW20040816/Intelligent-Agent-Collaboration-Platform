@@ -1803,9 +1803,10 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         }
         if _pro_llm_proxy is not None:
             _content["model_proxy"] = _pro_llm_proxy
-            # CrewAI 需要厂商凭据构造 LLM；代理模式下 Agent 不再持有密钥，
-            # 由 Agent 侧回退单次代理调用（见 agent_server._maybe_crewai_document）。
-            _content["pro_crewai_enabled"] = False
+            # 代理模式下 CrewAI 照样能跑：Agent 拿令牌调后端的 OpenAI 兼容端点
+            # （/api/v1/llm/v1/chat/completions），厂商密钥不出后端。
+            # 之前这里写死 False，等于把 Doc Agent 的多阶段流水线整段关掉。
+            _content["pro_crewai_enabled"] = settings.pro_crewai_enabled
         envelope = create_envelope(
             sender_id=ORCHESTRATOR_ID,
             receiver_id=agent_id,
