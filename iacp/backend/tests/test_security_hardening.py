@@ -9,8 +9,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
-
 APP = Path(__file__).resolve().parents[1] / "app"
 
 

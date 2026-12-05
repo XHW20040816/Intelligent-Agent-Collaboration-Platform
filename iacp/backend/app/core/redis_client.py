@@ -215,10 +215,13 @@ async def rate_limit_count(key: str, window_seconds: int) -> int:
         raw = await r.get(_rate_key(key, bucket))
         return int(raw or 0)
     except Exception as e:
-        if get_effective_worker_count() > 1:
+        multi_worker = get_effective_worker_count() > 1
+        if multi_worker and not settings.limits_fail_open_on_redis_error:
             raise RateLimitBackendUnavailable(
                 f"多 worker 模式限流后端不可用: {e}"
             ) from e
+        if multi_worker:
+            logger.error(f"[Redis] DEGRADED MODE：限流读取降级为进程内计数: {e}")
         stored = _fallback_rate_limits.get(key)
         if stored and stored[1] == bucket:
             return stored[0]
@@ -236,10 +239,13 @@ async def rate_limit_incr(key: str, window_seconds: int) -> None:
         await pipe.expire(redis_key, window_seconds + 1)
         await pipe.execute()
     except Exception as e:
-        if get_effective_worker_count() > 1:
+        multi_worker = get_effective_worker_count() > 1
+        if multi_worker and not settings.limits_fail_open_on_redis_error:
             raise RateLimitBackendUnavailable(
                 f"多 worker 模式限流后端不可用: {e}"
             ) from e
+        if multi_worker:
+            logger.error(f"[Redis] DEGRADED MODE：限流计数降级为进程内计数: {e}")
         count, old_bucket = _fallback_rate_limits.get(key, (0, bucket))
         if old_bucket != bucket:
             count = 0
@@ -281,10 +287,13 @@ async def rate_limit_sliding_count(key: str, window_seconds: int) -> int:
         await r.zremrangebyscore(redis_key, "-inf", f"({now - window_seconds}")
         return int(await r.zcard(redis_key))
     except Exception as e:
-        if get_effective_worker_count() > 1:
+        multi_worker = get_effective_worker_count() > 1
+        if multi_worker and not settings.limits_fail_open_on_redis_error:
             raise RateLimitBackendUnavailable(
                 f"多 worker 模式限流后端不可用: {e}"
             ) from e
+        if multi_worker:
+            logger.error(f"[Redis] DEGRADED MODE：滑动窗口读取降级为进程内计数: {e}")
         hits = _fallback_sliding.get(key)
         if not hits:
             return 0
@@ -306,10 +315,13 @@ async def rate_limit_sliding_hit(key: str, window_seconds: int) -> None:
         pipe.expire(redis_key, window_seconds + 10)
         await pipe.execute()
     except Exception as e:
-        if get_effective_worker_count() > 1:
+        multi_worker = get_effective_worker_count() > 1
+        if multi_worker and not settings.limits_fail_open_on_redis_error:
             raise RateLimitBackendUnavailable(
                 f"多 worker 模式限流后端不可用: {e}"
             ) from e
+        if multi_worker:
+            logger.error(f"[Redis] DEGRADED MODE：滑动窗口写入降级为进程内计数: {e}")
         hits = _fallback_sliding.setdefault(key, deque())
         hits.append(now)
         if len(_fallback_sliding) > 10000:

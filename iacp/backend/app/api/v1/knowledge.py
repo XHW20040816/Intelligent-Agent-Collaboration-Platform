@@ -7,6 +7,7 @@ from app.api.deps import get_db, require_user
 from app.core import knowledge_base, llm_wiki, ontology
 from app.core.audit import record
 from app.core.rag import clear_knowledge_base, get_knowledge_stats, list_documents, search_knowledge
+from app.core.submit_limits import check_submit_quota
 from app.core.time_utils import iso_utc
 from app.schemas.knowledge import ConceptCreate, OrganizeRequest
 
@@ -197,7 +198,11 @@ async def knowledge_organize(
     """触发 LLMWiki 整理证据 + Ontology 对齐，生成结构化知识条目。
 
     普通用户只整理自己的证据（条目归属自己）；管理员整理全量（条目为全局）。
+    每次调用最多对 top_n 条证据发真实 LLM 请求，因此与其他成本入口一样
+    按用户做提交额度限制。
     """
+    user = require_user(request)
+    await check_submit_quota(user["id"], "organize")
     try:
         articles = await knowledge_base.organize_pending(
             db, top_n=body.top_n or 10, owner_id=_owner_scope(request)
@@ -207,7 +212,6 @@ async def knowledge_organize(
 
         logger.exception("[Knowledge] 知识整理失败")
         raise HTTPException(status_code=400, detail="知识整理失败，请稍后重试")
-    user = require_user(request)
     await record(
         db,
         **_audit_kwargs(user),

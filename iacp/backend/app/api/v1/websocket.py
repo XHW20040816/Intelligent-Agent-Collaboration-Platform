@@ -13,8 +13,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from loguru import logger
 from sqlalchemy import select
 
-from app.core import jwt_keys
 from app.config import settings
+from app.core import jwt_keys
 from app.core.auth_cookies import ACCESS_COOKIE
 from app.core.origin_guard import allowed_origins
 from app.core.redis_client import (
@@ -121,13 +121,14 @@ async def _ws_user(token: str) -> dict | None:
     }
 
 
-_AUTH_CACHE_TTL = 30.0
+# 权限缓存 10s：禁用/降权最长 10 秒生效，同时避免每条事件都查库。
+_AUTH_CACHE_TTL = 10.0
 
 # 连接保活：服务端每 30s 下发一次应用层 ping，客户端回 pong（或任意消息）。
 # 90s 收不到任何客户端数据就关闭连接——半开连接（休眠/网络切换/拔网线）
 # 没有 FIN，服务端不会收到 WebSocketDisconnect，会永久占用 2 个 Redis
 # 订阅连接，积累到连接池上限后新用户就收不到实时事件了。
-_WS_PING_INTERVAL = 30.0
+_WS_PING_INTERVAL = 10.0
 _WS_IDLE_TIMEOUT = 90.0
 
 

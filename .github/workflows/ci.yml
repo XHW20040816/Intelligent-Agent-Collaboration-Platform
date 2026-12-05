@@ -33,6 +33,9 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/iacp
       REDIS_URL: redis://localhost:6379/0
+      # 显式声明测试库，避免 conftest 告警"测试直连开发库"；CI 用独立 service 容器。
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/iacp
+      TEST_REDIS_URL: redis://localhost:6379/1
       SECRET_KEY: ci-test-secret
       BOOTSTRAP_ADMIN_TOKEN: ci-bootstrap-token
     steps:
@@ -218,6 +221,8 @@ jobs:
     env:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/iacp
       REDIS_URL: redis://localhost:6379/0
+      # E2E 与后端同进程环境，测试库显式声明但 Redis 保持 /0 共用。
+      TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/iacp
       SECRET_KEY: ci-test-secret
       BOOTSTRAP_ADMIN_TOKEN: ci-bootstrap-token
       API_BASE: http://127.0.0.1:8010

@@ -11,7 +11,8 @@ class Agent(Base, TimestampMixin):
     api_format = Column(String, nullable=False, default="openai_chat")
     api_key_hash = Column(String, nullable=False, default="")        # 加密存储的 API 密钥
     api_key_prefix = Column(String, nullable=False, default="")       # API 密钥末4位（用于前端显示）
-    base_url = Column(String, nullable=False, default="")             # LLM API 端点（留空则自动推断）
+    # server_default 与迁移 5c7d9e1f2a3b 保持一致，否则 alembic check 报差异
+    base_url = Column(String, nullable=False, default="", server_default="")  # LLM API 端点
     capabilities = Column(JSON, default=[])
     description = Column(String)
     status = Column(String, default="online")

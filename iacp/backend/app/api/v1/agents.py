@@ -149,14 +149,6 @@ def _verify_agent_self_service(request: Request, agent: Agent | None = None) -> 
     return False
 
 
-def _shared_token_matches(request: Request) -> bool:
-    from app.config import settings
-
-    expected = (settings.agent_token or "").strip()
-    provided = request.headers.get("X-Agent-Token", "").strip()
-    return bool(expected and provided and secrets.compare_digest(provided, expected))
-
-
 def _to_response(
     agent: Agent,
     effective_status: str | None = None,
@@ -201,25 +193,10 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     agent = existing.scalars().first()
     endpoint = data.endpoint.strip() if data.endpoint else ""
 
-    try:
-        is_admin = _verify_agent_self_service(request, agent)
-    except HTTPException:
-        # 升级/重启迁移：旧版本没有把专属令牌落盘，Agent 进程重启后只剩共享
-        # 令牌。仅对 agents.json 内置名称、且端点未变化的注册请求允许用共享
-        # 令牌重新领取专属令牌，避免升级后整条链路失联；心跳不适用此恢复。
-        if (
-            agent is not None
-            and data.name in _trusted_agent_names()
-            and endpoint
-            and endpoint == (agent.endpoint or "")
-            and _shared_token_matches(request)
-        ):
-            logger.warning(
-                f"[AgentRegister] {data.name} 用共享令牌恢复专属令牌（端点未变化）"
-            )
-            is_admin = False
-        else:
-            raise
+    # 共享 AGENT_TOKEN 仅用于首次注册：已持有专属令牌的 Agent 只认自己的令牌。
+    # 若继续允许"内置名称 + 端点未变 + 共享令牌"恢复，任何拿到共享令牌的一方
+    # 都能反复轮换五个内置 Agent 的专属令牌，让真 Agent 心跳全部 401。
+    is_admin = _verify_agent_self_service(request, agent)
 
     # 匿名自注册不得写入 API Key：密钥由 Agent 本地 .env 提供，避免被劫持注入
     raw_key = data.api_key.strip() if is_admin else ""

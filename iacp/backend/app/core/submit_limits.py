@@ -30,6 +30,7 @@ async def check_submit_quota(user_id: str, action: str, limit: int | None = None
             "intent": settings.submit_intent_limit,
             "verify": settings.submit_verify_limit,
             "upload": settings.submit_upload_limit,
+            "organize": settings.submit_organize_limit,
         }
         limit = limits.get(action, settings.submit_task_limit)
     if limit <= 0:
@@ -37,7 +38,12 @@ async def check_submit_quota(user_id: str, action: str, limit: int | None = None
 
     window = max(60, settings.submit_limit_window_seconds)
     key = f"submit:{action}:{user_id}"
-    action_label = {"intent": "意图", "verify": "项目验证", "upload": "文件上传"}.get(action, "任务")
+    action_label = {
+        "intent": "意图",
+        "verify": "项目验证",
+        "upload": "文件上传",
+        "organize": "知识整理",
+    }.get(action, "任务")
     try:
         used = await rate_limit_sliding_count(key, window)
         if used >= limit:

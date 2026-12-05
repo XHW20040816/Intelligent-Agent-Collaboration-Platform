@@ -20,6 +20,23 @@ from app.core.redis_client import get_effective_worker_count, get_redis
 TTL_SECONDS = 300
 _ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 _local: dict[str, tuple[str, float]] = {}
+_LOCAL_MAX_ENTRIES = 1000
+
+
+def _prune_local() -> None:
+    """清理过期的进程内兜底验证码，并限制总量。
+
+    /auth/captcha 是公开端点，Redis 不可用时每个请求都会往 _local 写一条；
+    只靠 verify 时 pop 会缓慢吃内存。
+    """
+    now = time.time()
+    expired = [key for key, (_, exp) in _local.items() if exp <= now]
+    for key in expired:
+        _local.pop(key, None)
+    if len(_local) > _LOCAL_MAX_ENTRIES:
+        oldest = sorted(_local, key=lambda key: _local[key][1])[: len(_local) - _LOCAL_MAX_ENTRIES]
+        for key in oldest:
+            _local.pop(key, None)
 
 
 def _generate_code(length: int = 4) -> str:
@@ -67,6 +84,7 @@ async def create_captcha() -> dict:
     except Exception:
         if get_effective_worker_count() > 1:
             logger.error("[Captcha] 多 worker 下 Redis 不可用，验证码无法跨进程校验")
+        _prune_local()
         _local[captcha_id] = (code.lower(), time.time() + TTL_SECONDS)
     return {
         "captcha_id": captcha_id,

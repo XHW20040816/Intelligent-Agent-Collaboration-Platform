@@ -13,7 +13,7 @@ from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-from app.config import settings
+from app.config import is_production, settings
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -39,8 +39,11 @@ def allowed_origins(host_header: str = "") -> set[str]:
         item = item.strip().rstrip("/")
         if item:
             origins.update(_loopback_aliases(item))
+    # 生产环境不允许"信任请求 Host"：DNS rebinding 时攻击者可让浏览器把
+    # evil.example 解析到本机，再以 http://evil.example 作为 Origin 通过校验。
+    # 白名单只保留显式配置的 CORS_ORIGINS / FRONTEND_BASE_URL。
     host = (host_header or "").strip().lower()
-    if host:
+    if host and not is_production():
         origins.add(f"http://{host}")
         origins.add(f"https://{host}")
     return origins

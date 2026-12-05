@@ -34,6 +34,10 @@ x-prod-worker-env: &prod-worker-env
   # 默认 Redis Streams（Tair）；在 --env-file 里设 EVENT_BUS=kafka 即切到
   # 阿里云消息队列 Kafka 版（KAFKA_* 连接参数同样由 env 文件注入）。
   EVENT_BUS: ${EVENT_BUS:-redis}
+  # 每进程连接池上限：4+4=8。backend 4 进程(32) + 6 个 Worker(48) = 80 条，
+  # 明显低于 RDS 默认 max_connections=100。按实例规格可在 env 文件覆盖。
+  DB_POOL_SIZE: ${DB_POOL_SIZE:-4}
+  DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-4}
 
 services:
   backend:
@@ -59,8 +63,11 @@ services:
       IACP_PROJECTS_ROOT: /app/uploads/projects
       # 生产关闭 API 文档（nginx 已硬屏蔽，这里是应用层双保险）
       DOCS_ENABLED: "false"
-      # worker 数 × (8+12) 要小于 RDS max_connections
+      # 连接预算：WEB_CONCURRENCY × (DB_POOL_SIZE+DB_MAX_OVERFLOW) + 6 Worker × 同配置
+      # 默认 4×8 + 6×8 = 80，需小于 RDS max_connections。
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-4}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-4}
     volumes:
       - /mnt/iacp/projects:/app/uploads/projects
       - /mnt/iacp/chroma:/app/chroma_db
@@ -164,8 +171,8 @@ services:
       - "80:8080"
       - "443:8443"
     volumes:
-      - ../nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
-      # TLS：证书放到 deploy/nginx/certs/ 后取消注释，并按 default.conf 末尾模板启用 443
+      - ../nginx/default.prod.conf:/etc/nginx/conf.d/default.conf:ro
+      # TLS：生产使用 default.prod.conf（8080→301、8443 提供 HTTPS），证书只读挂载
       - ../nginx/certs:/etc/nginx/certs:ro
     depends_on:
       backend:
