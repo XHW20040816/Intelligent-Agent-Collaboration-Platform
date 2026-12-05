@@ -41,11 +41,14 @@ jobs:
             context: iacp/backend
             file: iacp/backend/Dockerfile
             build_args: INSTALL_PRO_EXTRAS=1
-          # Agent 镜像只含 Agent 运行所需最小依赖
+          # Agent 镜像承载 5 类 Agent，其中 Doc Agent 的四阶段文档流水线跑在
+          # CrewAI 上；不装就等于那条分支只在 import 处失败并静默回退，
+          # 外部看到的是"文档照常生成"，流水线一次都没跑。因此显式开启
+          # （Dockerfile 的默认值也是 1，这里写出来是为了让生产意图可查）。
           - name: agents
             context: iacp
             file: iacp/agents/Dockerfile
-            build_args: ""
+            build_args: INSTALL_PRO_EXTRAS=1
           - name: frontend
             context: iacp/frontend
             file: iacp/frontend/Dockerfile
