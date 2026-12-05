@@ -107,14 +107,41 @@ spec:
     - name: broker
       port: 9092
 ---
+# headless Service 只给 broker 之间用：StatefulSet 需要它为每个 Pod 提供
+# 稳定 DNS（kafka-N.kafka-headless.iacp.svc.cluster.local）。没有它，
+# advertised.listeners 只能写 Service 的虚拟 IP，broker 间会互相指向错误地址。
+# publishNotReadyAddresses 让启动中的副本也能被解析，否则三节点 KRaft 需要
+# 凑够 quorum 才能 Ready、而凑 quorum 又需要先能解析彼此，会互相等死。
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-headless
+  namespace: iacp
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: kafka
+  ports:
+    - name: broker
+      port: 9092
+    - name: controller
+      port: 9093
+---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: kafka
   namespace: iacp
 spec:
-  serviceName: kafka
-  replicas: 1
+  serviceName: kafka-headless
+  # 三副本：验证副本同步与 leader 切换需要真的有多数派。
+  # infra-dev 是演示形态，但副本语义与生产一致（RF=3, min ISR=2），
+  # 单副本跑不出"杀掉一个 broker 仍可读写"这类结论。
+  replicas: 3
+  # 并行启动：OrderedReady 下 kafka-0 要等 quorum 形成才能 Ready，而 quorum
+  # 需要 2/3 节点加入，串行启动会卡住十几秒到分钟级。
+  podManagementPolicy: Parallel
   selector:
     matchLabels:
       app: kafka
@@ -127,25 +154,40 @@ spec:
       # 可被该用户写入，否则 KRaft 格式化数据目录时会 Permission denied。
       securityContext:
         fsGroup: 1000
+      terminationGracePeriodSeconds: 40
       containers:
         - name: kafka
           # 官方 apache/kafka 镜像（bitnami/kafka:3.7 已于 2025 年从 Docker Hub 下架）。
           # 该镜像约定：KAFKA_* 环境变量按“大写转小写、下划线转点”映射为 broker 配置，
           # KRaft 模式必须显式给 CLUSTER_ID。
           image: apache/kafka:3.7.0
+          # node.id 与 advertised.listeners 必须逐 Pod 不同，而镜像只接受字面量
+          # 环境变量，所以用 Pod 序号现算：kafka-2 → node.id=2。镜像自带的
+          # /etc/kafka/docker/run 保持不变，只在它之前 export 两个变量。
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              ORDINAL="${HOSTNAME##*-}"
+              export KAFKA_NODE_ID="${ORDINAL}"
+              export KAFKA_ADVERTISED_LISTENERS="PLAINTEXT://${HOSTNAME}.kafka-headless.iacp.svc.cluster.local:9092"
+              exec /etc/kafka/docker/run
           env:
             - name: CLUSTER_ID
               value: MkU3OEVBNTcwNTJENDM2Qk
-            - name: KAFKA_NODE_ID
-              value: "0"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
             - name: KAFKA_PROCESS_ROLES
               value: controller,broker
             - name: KAFKA_CONTROLLER_QUORUM_VOTERS
-              value: 0@kafka-0.kafka:9093
+              value: >-
+                0@kafka-0.kafka-headless.iacp.svc.cluster.local:9093,
+                1@kafka-1.kafka-headless.iacp.svc.cluster.local:9093,
+                2@kafka-2.kafka-headless.iacp.svc.cluster.local:9093
             - name: KAFKA_LISTENERS
               value: PLAINTEXT://:9092,CONTROLLER://:9093
-            - name: KAFKA_ADVERTISED_LISTENERS
-              value: PLAINTEXT://kafka-0.kafka:9092
             - name: KAFKA_CONTROLLER_LISTENER_NAMES
               value: CONTROLLER
             - name: KAFKA_INTER_BROKER_LISTENER_NAME
@@ -154,22 +196,49 @@ spec:
               value: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
             - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
               value: "true"
-            # 单 broker 必须显式把内部主题副本因子降到 1。默认是 3，
-            # 单节点建不出 __consumer_offsets，消费组永远拿不到 coordinator，
-            # 表现就是 Worker 日志刷 GroupCoordinatorNotAvailableError、
-            # 消息只进不出——Pod 却是 Running/Ready，静态校验与就绪探针都看不出来。
+            # 三副本下内部主题按 3 建、min ISR 为 2：挂掉一个 broker 仍能选主、
+            # 消费组仍能提交位点；如果沿用单副本时的 1，副本同步与故障切换
+            # 就永远测不到（写进去也不会有第二份）。
             - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
-              value: "1"
+              value: "3"
             - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
-              value: "1"
+              value: "3"
             - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
-              value: "1"
+              value: "2"
+            - name: KAFKA_DEFAULT_REPLICATION_FACTOR
+              value: "3"
+            - name: KAFKA_MIN_INSYNC_REPLICAS
+              value: "2"
             - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
               value: "0"
             - name: KAFKA_LOG_DIRS
               value: /var/lib/kafka/data
+            # kind 单节点上 3 个 broker 共用宿主内存，堆必须显式压住。
+            - name: KAFKA_HEAP_OPTS
+              value: -Xms256m -Xmx512m
           ports:
             - containerPort: 9092
+              name: broker
+            - containerPort: 9093
+              name: controller
+          # 就绪判据用 broker API 而不是端口通：KRaft 选主完成前 9092 已经
+          # listening，但客户端请求会一直拿不到元数据。
+          readinessProbe:
+            exec:
+              command:
+                - bash
+                - -c
+                - /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 15
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
           volumeMounts:
             - name: data
               mountPath: /var/lib/kafka/data
@@ -180,7 +249,7 @@ spec:
         accessModes: ["ReadWriteOnce"]
         resources:
           requests:
-            storage: 10Gi
+            storage: 5Gi
 ---
 apiVersion: v1
 kind: Service

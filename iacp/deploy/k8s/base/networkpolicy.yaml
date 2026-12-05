@@ -49,7 +49,38 @@ spec:
         - protocol: TCP
           port: 7474
 ---
-# Agent 服务只接受编排器（API / Flash / Pro Worker）的任务调用，
+# Kafka broker 之间必须能互通：副本拉取（9092）与 KRaft 选主/心跳（9093）。
+#
+# 上面那条策略的 from 只列了业务 Pod，等于把 broker→broker 也一起拒了。
+# 单副本时看不出来（没有第二个 broker），改成三副本后三个副本会一直选不出
+# leader：日志里是 "Disconnecting from node 2 due to socket connection setup
+# timeout" 和 "unable to register with the controller quorum"，而 Pod 端口探测
+# 是通的——很容易误判成 DNS 或资源问题。
+#
+# 单独一条策略而不是把 kafka 塞进上面的 values：那样 kafka 也能连 postgres/
+# neo4j，放行面比需要的更大。NetworkPolicy 是叠加放行的，加这条不影响上面。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iacp-kafka-intra
+  namespace: iacp
+spec:
+  podSelector:
+    matchLabels:
+      app: kafka
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: kafka
+      ports:
+        - protocol: TCP
+          port: 9092
+        - protocol: TCP
+          port: 9093
+---
 # 其他 Pod 不能直接向 Agent 投递任务或读取其状态。
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

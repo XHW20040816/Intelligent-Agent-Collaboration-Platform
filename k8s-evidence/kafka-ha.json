@@ -1,0 +1,64 @@
+{
+  "checked_at": "2026-12-04T23:38:47.412293+00:00",
+  "namespace": "iacp",
+  "scenario": "kafka-ha",
+  "passed": 11,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "kafka_three_brokers",
+      "ok": true,
+      "detail": "已注册 broker id=[0, 1, 2]"
+    },
+    {
+      "name": "kafka_topic_rf3_created",
+      "ok": true,
+      "detail": "WARNING: Due to limitations in metric names, topics with a period ('.') or underscore ('_') could collide. To avoid issues it is best to use either, but not both.\nCreated topic iacp.ha.check."
+    },
+    {
+      "name": "kafka_isr_full",
+      "ok": true,
+      "detail": "p0 leader=1 replicas=[1, 2, 0] isr=[1, 2, 0]; p1 leader=2 replicas=[2, 0, 1] isr=[2, 0, 1]; p2 leader=0 replicas=[0, 1, 2] isr=[0, 1, 2]"
+    },
+    {
+      "name": "kafka_victim_has_leadership",
+      "ok": true,
+      "detail": "选中 broker 1，它负责分区 [0]"
+    },
+    {
+      "name": "kafka_broker_killed",
+      "ok": true,
+      "detail": "删除 kafka-1: pod \"kafka-1\" deleted"
+    },
+    {
+      "name": "kafka_leader_failover",
+      "ok": true,
+      "detail": "broker 1 挂掉后，原分区 [0] 的新 leader={0: 2}"
+    },
+    {
+      "name": "kafka_writes_with_broker_down",
+      "ok": true,
+      "detail": "acks=all 写入 120 条: 成功"
+    },
+    {
+      "name": "kafka_reads_with_broker_down",
+      "ok": true,
+      "detail": "降级期间从最早位点读回 120/120 条"
+    },
+    {
+      "name": "kafka_broker_recovered",
+      "ok": true,
+      "detail": "kafka-1 重新 Ready: pod/kafka-1 condition met"
+    },
+    {
+      "name": "kafka_isr_restored",
+      "ok": true,
+      "detail": "p0 isr=[2, 0, 1]; p1 isr=[2, 0, 1]; p2 isr=[0, 2, 1]"
+    },
+    {
+      "name": "kafka_no_under_replicated",
+      "ok": true,
+      "detail": "欠副本分区 0 个"
+    }
+  ]
+}
