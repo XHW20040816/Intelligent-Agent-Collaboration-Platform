@@ -43,8 +43,18 @@ async def _failure_count(key: str, window: int) -> int:
         raise HTTPException(status_code=503, detail="认证服务暂不可用")
 
 
-async def _check_login_rate_limit(username: str) -> None:
-    failures = await _failure_count(f"login:{username}", LOGIN_LOCK_SECONDS)
+def _login_lock_key(username: str, client_id: str = "") -> str:
+    """锁定 key 必须含来源 IP。
+
+    只用 username 时，知道对方账号名就能从自己的 IP 连错 5 次把该账号锁死，
+    这是可用的拒绝服务。改成 username+IP 后，单个来源只能锁住自己的尝试，
+    IP/设备维度的风控继续负责跨账号撞库。
+    """
+    return f"login:{username}:{client_id or 'unknown'}"
+
+
+async def _check_login_rate_limit(username: str, client_id: str = "") -> None:
+    failures = await _failure_count(_login_lock_key(username, client_id), LOGIN_LOCK_SECONDS)
     if failures >= MAX_LOGIN_FAILURES:
         raise HTTPException(status_code=429, detail="登录失败次数过多，请稍后再试")
 
@@ -63,7 +73,9 @@ async def _check_risk_limits(client_id: str, device_id: str) -> None:
 
 async def _record_login_failure(username: str, client_id: str = "", device_id: str = "") -> None:
     try:
-        await rate_limit_incr(f"login:{username}", LOGIN_LOCK_SECONDS)
+        await rate_limit_incr(_login_lock_key(username, client_id), LOGIN_LOCK_SECONDS)
+        # 账号全局失败计数仅用于验证码挑战判定，不参与锁定，避免跨 IP 锁号。
+        await rate_limit_incr(f"login_account:{username}", LOGIN_LOCK_SECONDS)
         await rate_limit_incr(
             f"login_ip:{client_id or 'unknown'}", settings.login_risk_window_seconds
         )
@@ -75,8 +87,8 @@ async def _record_login_failure(username: str, client_id: str = "", device_id: s
         raise HTTPException(status_code=503, detail="认证服务暂不可用")
 
 
-async def _clear_login_failures(username: str) -> None:
-    await rate_limit_reset(f"login:{username}")
+async def _clear_login_failures(username: str, client_id: str = "") -> None:
+    await rate_limit_reset(_login_lock_key(username, client_id))
 
 
 # ─── 注册限流（按来源 IP，Redis 计数，多 worker 共享） ────────────────
@@ -100,6 +112,11 @@ async def _check_register_rate_limit(client_id: str) -> None:
 
 def _hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
+
+
+# 用户不存在时也做一次等价 bcrypt，抹平"存在与否"的响应时间差，
+# 否则攻击者可据此批量枚举有效账号（时序侧信道）。
+_DUMMY_PASSWORD_HASH = bcrypt.hashpw(b"iacp-dummy-password", bcrypt.gensalt()).decode("ascii")
 
 
 def _verify_password(password: str, hashed: str) -> bool:
@@ -291,7 +308,7 @@ async def login(
     if await ip_ban.is_banned(client_id):
         raise HTTPException(status_code=403, detail="当前来源已被临时封禁")
 
-    await _check_login_rate_limit(username)
+    await _check_login_rate_limit(username, client_id)
     await _check_risk_limits(client_id, device_id)
 
     result = (
@@ -308,7 +325,7 @@ async def login(
         await device_risk.record_failure(db, device_id, client_id)
         raise HTTPException(status_code=403, detail="登录环境风险过高，请稍后重试")
 
-    failures = await _failure_count(f"login:{username}", LOGIN_LOCK_SECONDS)
+    failures = await _failure_count(f"login_account:{username}", LOGIN_LOCK_SECONDS)
     if challenge == "captcha" or failures >= settings.login_captcha_after:
         from app.core.captcha import verify_captcha
 
@@ -326,6 +343,8 @@ async def login(
             )
 
     if not user or not user.password_hash:
+        # 恒定时间：与真实账号走同样的一轮 bcrypt，避免账号枚举。
+        await asyncio.to_thread(_verify_password, password, _DUMMY_PASSWORD_HASH)
         await _record_login_failure(username, client_id, device_id)
         await device_risk.record_failure(db, device_id, client_id)
         await ip_ban.record_failure(client_id)
@@ -373,7 +392,7 @@ async def login(
                 detail={"code": "mfa_invalid", "message": "动态验证码错误"},
             )
 
-    await _clear_login_failures(username)
+    await _clear_login_failures(username, client_id)
     await device_risk.record_success(db, device_id, client_id)
     return await _issue_tokens(db, user)
 
@@ -396,7 +415,7 @@ async def recover_login(
 
     if await ip_ban.is_banned(client_id):
         raise HTTPException(status_code=403, detail="当前来源已被临时封禁")
-    await _check_login_rate_limit(username)
+    await _check_login_rate_limit(username, client_id)
     await _check_risk_limits(client_id, device_id)
 
     result = (
@@ -405,12 +424,10 @@ async def recover_login(
         else None
     )
     user = result.scalars().first() if result is not None else None
-    if (
-        not user
-        or not user.password_hash
-        or not await asyncio.to_thread(_verify_password, password, user.password_hash)
-        or user.status == "disabled"
-    ):
+    # 恒定时间：无论账号是否存在都跑一轮 bcrypt，杜绝恢复码入口的账号枚举。
+    hashed = user.password_hash if (user and user.password_hash) else _DUMMY_PASSWORD_HASH
+    password_ok = await asyncio.to_thread(_verify_password, password, hashed)
+    if not user or not user.password_hash or not password_ok or user.status == "disabled":
         await _record_login_failure(username, client_id, device_id)
         await device_risk.record_failure(db, device_id, client_id)
         await ip_ban.record_failure(client_id)
@@ -422,7 +439,7 @@ async def recover_login(
         raise HTTPException(status_code=403, detail="登录环境风险过高，请稍后重试")
 
     await recovery_service.recover_login(db, user.id, recovery_code)
-    await _clear_login_failures(username)
+    await _clear_login_failures(username, client_id)
     await device_risk.record_success(db, device_id, client_id)
     return await _issue_tokens(db, user)
 

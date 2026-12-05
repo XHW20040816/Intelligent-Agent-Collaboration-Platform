@@ -236,7 +236,10 @@ def new_key_entry(prefix: str = "k") -> dict:
 def _age_days(entry: dict) -> float:
     raw = str(entry.get("created_at") or "").strip()
     if not raw:
-        return 0.0
+        # 旧版本密钥环没有 created_at。返回 0 会让这类 key 永远不被轮换
+        # （"刚创建"是错的假设）。视为足够老，触发一次轮换，换出的新 key
+        # 带 created_at 后恢复正常判定。
+        return 10**9
     try:
         created = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         if created.tzinfo is None:

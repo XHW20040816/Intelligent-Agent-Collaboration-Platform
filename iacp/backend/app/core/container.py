@@ -106,11 +106,14 @@ def _dockerfile_for(language: str, root: Path) -> str | None:
         if (root / "requirements.txt").is_file():
             # pip 失败不拦构建：缺依赖的错误由 import/run 阶段如实报告，
             # 这与主机上"没装依赖就跑"的行为一致。
+            # --only-binary=:all: 禁止在构建阶段执行用户项目的 setup.py（RCE）；
+            # 恶意 index-url 即使指向外部，也拿不到可执行的 sdist。
             return (
                 f"FROM {base}\n"
                 "WORKDIR /work\n"
                 "COPY requirements.txt ./\n"
-                "RUN pip install --no-cache-dir -r requirements.txt || true\n"
+                "RUN pip install --no-cache-dir --only-binary=:all: "
+                "-r requirements.txt || true\n"
                 "COPY . .\n"
             )
         return f"FROM {base}\nWORKDIR /work\nCOPY . .\n"
@@ -124,9 +127,9 @@ def _dockerfile_for(language: str, root: Path) -> str | None:
             "COPY package.json ./\n"
             "COPY package-lock.json* ./\n"
             "RUN if [ -f package-lock.json ]; then "
-            "(npm ci --omit=dev --no-audit --no-fund "
-            "|| npm install --omit=dev --no-audit --no-fund); "
-            "else npm install --omit=dev --no-audit --no-fund; fi\n"
+            "(npm ci --omit=dev --ignore-scripts --no-audit --no-fund "
+            "|| npm install --omit=dev --ignore-scripts --no-audit --no-fund); "
+            "else npm install --omit=dev --ignore-scripts --no-audit --no-fund; fi\n"
             "COPY . .\n"
         )
     return None
@@ -236,9 +239,14 @@ async def run_in_container(
     cmd = [
         "run", "--rm", "--name", name,
         "--network", "none",
+        "--read-only",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--user", "65534:65534",
         "--memory", f"{max(64, settings.sandbox_memory_mb)}m",
         "--cpus", str(max(0.5, settings.sandbox_docker_cpus)),
         "--pids-limit", str(max(8, settings.sandbox_max_processes)),
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
         "-w", "/work",
         "-e", "IACP_SANDBOX=1",
         "-e", "PYTHONUNBUFFERED=1",

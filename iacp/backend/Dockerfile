@@ -29,7 +29,10 @@ COPY requirements.lock requirements-pro.txt requirements-base-constraints.txt ./
 ARG PIP_INDEX_URL=https://pypi.org/simple
 RUN pip install --no-cache-dir --require-hashes \
         --index-url "${PIP_INDEX_URL}" --retries 10 --timeout 60 \
-        -r requirements.lock
+        -r requirements.lock \
+    # 测试框架不进生产镜像：缩小攻击面与体积。锁文件是全量锁，
+    # 装完再卸载比手工裁剪哈希锁安全（不会破坏 --require-hashes 校验）。
+    && pip uninstall -y pytest pytest-asyncio pytest-cov iniconfig pluggy >/dev/null 2>&1 || true
 
 # Pro 执行面可选依赖：默认不装（CI/最小镜像），Compose 与生产镜像显式开启。
 # 上游 langchain-core==0.3.80 要求 packaging<26，与基础锁的最新传递依赖冲突，

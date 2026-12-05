@@ -42,9 +42,9 @@ x-pro-env: &pro-env
   PRO_LANGGRAPH_ENABLED: "true"
   PRO_LANGCHAIN_ENABLED: "true"
   # Pro 扩展开关必须同时作用于 API 与 Pro Worker（图在 Worker 里执行）
-  PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-false}
-  PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-false}
-  PRO_PLAN_REVIEW_ENABLED: ${PRO_PLAN_REVIEW_ENABLED:-false}
+  PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-true}
+  PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-true}
+  PRO_PLAN_REVIEW_ENABLED: ${PRO_PLAN_REVIEW_ENABLED:-true}
 
 x-worker-base: &worker-base
   image: iacp-backend
@@ -211,9 +211,9 @@ services:
       NEO4J_PASSWORD: ${NEO4J_PASSWORD:?请设置 NEO4J_PASSWORD}
       PRO_LANGGRAPH_ENABLED: "true"
       PRO_LANGCHAIN_ENABLED: "true"
-      PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-false}
-      PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-false}
-      PRO_PLAN_REVIEW_ENABLED: ${PRO_PLAN_REVIEW_ENABLED:-false}
+      PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-true}
+      PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-true}
+      PRO_PLAN_REVIEW_ENABLED: ${PRO_PLAN_REVIEW_ENABLED:-true}
       # worker 数 × (8+12) 要 < PG max_connections（默认 100）
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
@@ -235,7 +235,7 @@ services:
       AGENT_TASK_TOKEN: ${AGENT_TASK_TOKEN:-}
       # 沙箱容器隔离（auto/on 时生效）。需要宿主 Docker daemon：
       # 取消下面两行注释，并确保 SANDBOX_DOCKER_* 变量按需透传
-      # SANDBOX_DOCKER_ISOLATION: ${SANDBOX_DOCKER_ISOLATION:-auto}
+      # SANDBOX_DOCKER_ISOLATION: ${SANDBOX_DOCKER_ISOLATION:-on}
       # volumes:
       #   - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
@@ -346,8 +346,8 @@ services:
       # 下发到每个 Agent 会让任一实例被攻破后可以横向驱动其他 Agent。
       AGENT_TOKEN: ${AGENT_TOKEN:-}
       AGENT_STATE_DIR: /workspace/.agent_state
-      PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-false}
-      PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-false}
+      PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-true}
+      PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-true}
       PRO_AUTOGEN_MAX_ROUNDS: ${PRO_AUTOGEN_MAX_ROUNDS:-3}
       PRO_EXTENSION_TIMEOUT_SECONDS: ${PRO_EXTENSION_TIMEOUT_SECONDS:-120}
     volumes:

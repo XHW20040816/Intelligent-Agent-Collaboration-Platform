@@ -93,9 +93,11 @@ def _validate_agent_endpoint(endpoint: str) -> None:
     except ValueError:
         ip = None
     if ip is not None:
-        if ip.is_loopback or ip.is_private or ip.is_link_local:
+        # link-local 不在此列：169.254.169.254 是云元数据服务，放它等于
+        # 把后端变成云主机凭证的 SSRF 代理。
+        if ip.is_loopback or ip.is_private:
             return
-        raise HTTPException(status_code=400, detail="Agent 端点禁止使用公网 IP")
+        raise HTTPException(status_code=400, detail="Agent 端点禁止使用公网 IP 与链路本地地址")
 
     # 无点号的主机名通常是容器/内网服务名（如 agent-code）；公网域名必须显式白名单
     if "." not in host:
@@ -228,6 +230,13 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     if raw_key:
         encrypted_key, key_prefix = encrypt_api_key(raw_key)
 
+    # base_url 决定模型密钥发往哪个地址。匿名自注册若可填，攻击者注册一个
+    # "新 Agent" 把 base_url 指向自己的服务器，管理员补上密钥后即被外发。
+    # 与 api_key 一致：只有管理员能指定，自注册一律忽略。
+    raw_base_url = data.base_url.strip() if is_admin and data.base_url else ""
+    if not is_admin and data.base_url and data.base_url.strip():
+        logger.warning(f"[AgentRegister] 忽略匿名自注册提交的 base_url: {data.name}")
+
     if not is_admin:
         _validate_agent_endpoint(endpoint)
 
@@ -253,8 +262,8 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
             if encrypted_key:
                 agent.api_key_hash = encrypted_key
                 agent.api_key_prefix = key_prefix
-            if data.base_url:
-                agent.base_url = data.base_url.strip()
+            if raw_base_url:
+                agent.base_url = raw_base_url
             if endpoint:
                 agent.endpoint = endpoint
         else:
@@ -296,7 +305,7 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
             api_format=data.api_format.value,
             api_key_hash=encrypted_key,
             api_key_prefix=key_prefix,
-            base_url=data.base_url.strip() if data.base_url else "",
+            base_url=raw_base_url,
             capabilities=[c.model_dump() for c in caps],
             description=data.description,
             endpoint=endpoint,

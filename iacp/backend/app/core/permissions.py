@@ -112,8 +112,11 @@ def _builtin_required_permission(path: str, method: str) -> str | None:
     if method in ("GET", "HEAD", "OPTIONS"):
         if path.startswith("/api/v1/audit-logs"):
             return "audit:read"
+        # /messages 由路由内部按 task owner 过滤：普通用户看自己的对话，
+        # 管理员看全部。不再用 message:read 一刀切（此前普通用户 403、
+        # 运维管理员却能翻看所有人对话）。
         if path.startswith("/api/v1/messages"):
-            return "message:read"
+            return None
         if path.startswith("/api/v1/users") and not path.startswith("/api/v1/users/me"):
             return "user:manage"
         return None

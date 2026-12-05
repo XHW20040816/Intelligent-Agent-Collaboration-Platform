@@ -1,3 +1,6 @@
+# 开发/依赖解析用的宽泛版本范围。生产与 CI 必须用 requirements.lock
+# （精确版本 + sha256），直接 pip install -r requirements.txt 会装出与锁文件
+# 不同的环境，破坏可复现性与供应链校验。新增依赖后记得同步重新生成 lock。
 fastapi>=0.115.0,<1.0
 uvicorn[standard]>=0.34.0,<1.0
 sqlalchemy[asyncio]>=2.0.36,<3.0

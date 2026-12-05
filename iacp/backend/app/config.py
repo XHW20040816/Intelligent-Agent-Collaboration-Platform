@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # 手动「重新验证」会跑 compileall / tsc，开启启动验证后还会执行项目代码。
     # 这是可被登录用户反复点击的 CPU 入口，单独限流，避免和任务额度互相挤占。
     submit_verify_limit: int = 20
+    # 上传是磁盘写入口：无配额时单个账号可循环写满 uploads 卷。
+    submit_upload_limit: int = 30
+    # 每用户 WebSocket 连接上限：每条连接占一个 Redis pubsub，无上限可耗尽连接数
+    ws_max_connections_per_user: int = 5
 
     # ── 沙箱编译验证 ────────────────────────────────────────────────
     # 生成的项目必须真的编译得过，否则"能跑"只是口头承诺。
@@ -78,7 +82,9 @@ class Settings(BaseSettings):
     # ── 容器隔离（网络 + 文件系统）─────────────────────────────────
     # off = 不用容器；auto = Docker 可用就在容器内执行生成代码，否则回退
     # 主机进程限制并如实记 degraded；on = 必须容器，拿不到就拒绝执行。
-    sandbox_docker_isolation: str = "auto"
+    # 默认 on（fail-closed）：主机模式不隔离网络/文件系统，开启执行生成代码
+    # 时等于把主机暴露给用户项目。要用主机回退必须显式设为 auto，风险自负。
+    sandbox_docker_isolation: str = "on"
     sandbox_docker_build_timeout: int = 240
     sandbox_docker_python_image: str = "python:3.12-slim"
     sandbox_docker_node_image: str = "node:20-bookworm-slim"

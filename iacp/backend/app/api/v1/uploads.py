@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_db, require_user
 from app.config import settings
 from app.core.paths import uploads_root
+from app.core.submit_limits import check_submit_quota
 from app.core.time_utils import iso_utc
 from app.models.upload_session import UploadSession
 
@@ -100,6 +101,8 @@ class UploadInitRequest(BaseModel):
 @router.post("/init", status_code=201)
 async def init_upload(body: UploadInitRequest, request: Request, db: AsyncSession = Depends(get_db)):
     user = require_user(request)
+    # 每个会话都会建临时目录并占用磁盘，先按用户限流，防止无限 init 打满卷。
+    await check_submit_quota(user["id"], "upload")
 
     # 扩展名白名单与 projects 上传保持一致；zip 由 complete 阶段解压校验
     from app.api.v1.projects import _check_archive_member
@@ -237,84 +240,95 @@ async def complete_upload(session_id: str, request: Request, db: AsyncSession = 
         _extract_zip_to_dir,
         _safe_project_path,
     )
+    from app.core.redis_client import acquire_lock, release_lock
     from app.core.virus_scan import ScannerUnavailable, VirusFound, scan_file
     from app.models.project import Project
 
     user = require_user(request)
-    session = await _get_owned_session(db, session_id, user)
-    if session.status != "uploading":
-        raise HTTPException(status_code=409, detail=f"会话状态为 {session.status}")
-    if len(session.received_chunks or []) != session.total_chunks:
-        raise HTTPException(status_code=400, detail="分片不完整，请先补齐缺片")
+    # 会话级锁：两次并发 complete 都通过 status 检查后会各建一个项目目录。
+    # 锁把"检查 → 落盘 → 建项目 → 改状态"串成原子序列，finally 保证任何路径放锁。
+    lock_key = f"upload:complete:{session_id}"
+    lock_token = await acquire_lock(lock_key, ttl_seconds=300, retry_times=0)
+    if lock_token is None:
+        raise HTTPException(status_code=409, detail="该上传会话正在完成中，请稍后再试")
 
     try:
-        final = await asyncio.to_thread(_assemble, session)
-    except HTTPException:
-        session.status = "uploading"
-        session.last_error = "分片拼装或校验失败"
-        await db.commit()
-        raise
+        session = await _get_owned_session(db, session_id, user)
+        if session.status != "uploading":
+            raise HTTPException(status_code=409, detail=f"会话状态为 {session.status}")
+        if len(session.received_chunks or []) != session.total_chunks:
+            raise HTTPException(status_code=400, detail="分片不完整，请先补齐缺片")
 
-    # 病毒扫描：检出/扫描器不可用都拒绝，与普通上传语义一致
-    try:
-        await scan_file(session.filename, final)
-    except VirusFound:
-        session.status = "aborted"
-        session.last_error = "检出恶意内容"
+        try:
+            final = await asyncio.to_thread(_assemble, session)
+        except HTTPException:
+            session.status = "uploading"
+            session.last_error = "分片拼装或校验失败"
+            await db.commit()
+            raise
+
+        # 病毒扫描：检出/扫描器不可用都拒绝，与普通上传语义一致
+        try:
+            await scan_file(session.filename, final)
+        except VirusFound:
+            session.status = "aborted"
+            session.last_error = "检出恶意内容"
+            await db.commit()
+            await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
+            raise HTTPException(status_code=400, detail=f"文件 {session.filename} 检出恶意内容，已拒绝")
+        except ScannerUnavailable as exc:
+            session.last_error = f"扫描器不可用: {exc}"
+            await db.commit()
+            raise HTTPException(status_code=503, detail=str(exc))
+
+        # 建项目：zip 解压，普通文件直接落盘（与 /projects/upload 同语义）
+        project_id = str(uuid.uuid4())
+        project_dir = PROJECTS_DIR / project_id
+        project_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            if session.filename.lower().endswith(".zip"):
+                zip_path = _safe_project_path(project_dir, session.filename)
+                await asyncio.to_thread(lambda: shutil.copyfile(final, zip_path))
+                try:
+                    file_infos = await asyncio.to_thread(_extract_zip_to_dir, zip_path, project_dir)
+                except zipfile.BadZipFile:
+                    raise HTTPException(status_code=400, detail="无效的 zip 文件")
+                finally:
+                    await asyncio.to_thread(lambda: zip_path.unlink(missing_ok=True))
+                project_name = session.filename[:-4]
+            else:
+                _check_archive_member(session.filename)
+                dest = _safe_project_path(project_dir, session.filename)
+                await asyncio.to_thread(lambda: shutil.copyfile(final, dest))
+                file_infos = [{"path": session.filename, "size": dest.stat().st_size}]
+                project_name = session.filename
+        except Exception:
+            await asyncio.to_thread(shutil.rmtree, project_dir, True)
+            raise
+
+        project = Project(
+            id=project_id,
+            name=project_name,
+            description=f"分片上传：{session.filename}",
+            owner_id=user["id"],
+            files=file_infos,
+            file_count=len(file_infos),
+            total_size=sum(f["size"] for f in file_infos),
+        )
+        db.add(project)
+        session.status = "completed"
+        session.project_id = project_id
+        session.last_error = ""
         await db.commit()
+        await db.refresh(project)
+        await db.refresh(session)
+
+        # 清理临时分片（含拼装文件）
         await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
-        raise HTTPException(status_code=400, detail=f"文件 {session.filename} 检出恶意内容，已拒绝")
-    except ScannerUnavailable as exc:
-        session.last_error = f"扫描器不可用: {exc}"
-        await db.commit()
-        raise HTTPException(status_code=503, detail=str(exc))
-
-    # 建项目：zip 解压，普通文件直接落盘（与 /projects/upload 同语义）
-    project_id = str(uuid.uuid4())
-    project_dir = PROJECTS_DIR / project_id
-    project_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        if session.filename.lower().endswith(".zip"):
-            zip_path = _safe_project_path(project_dir, session.filename)
-            await asyncio.to_thread(lambda: shutil.copyfile(final, zip_path))
-            try:
-                file_infos = await asyncio.to_thread(_extract_zip_to_dir, zip_path, project_dir)
-            except zipfile.BadZipFile:
-                raise HTTPException(status_code=400, detail="无效的 zip 文件")
-            finally:
-                await asyncio.to_thread(lambda: zip_path.unlink(missing_ok=True))
-            project_name = session.filename[:-4]
-        else:
-            _check_archive_member(session.filename)
-            dest = _safe_project_path(project_dir, session.filename)
-            await asyncio.to_thread(lambda: shutil.copyfile(final, dest))
-            file_infos = [{"path": session.filename, "size": dest.stat().st_size}]
-            project_name = session.filename
-    except Exception:
-        await asyncio.to_thread(shutil.rmtree, project_dir, True)
-        raise
-
-    project = Project(
-        id=project_id,
-        name=project_name,
-        description=f"分片上传：{session.filename}",
-        owner_id=user["id"],
-        files=file_infos,
-        file_count=len(file_infos),
-        total_size=sum(f["size"] for f in file_infos),
-    )
-    db.add(project)
-    session.status = "completed"
-    session.project_id = project_id
-    session.last_error = ""
-    await db.commit()
-    await db.refresh(project)
-    await db.refresh(session)
-
-    # 清理临时分片（含拼装文件）
-    await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
-    logger.info(f"[Upload] 分片上传完成 {session.filename} -> 项目 {project_id}")
-    return {"session": _to_response(session), "project_id": project_id}
+        logger.info(f"[Upload] 分片上传完成 {session.filename} -> 项目 {project_id}")
+        return {"session": _to_response(session), "project_id": project_id}
+    finally:
+        await release_lock(lock_key, lock_token)
 
 
 @router.post("/{session_id}/abort")
