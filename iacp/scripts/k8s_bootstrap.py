@@ -9,7 +9,8 @@
 除非显式传 `--allow-key-rotation`（轮换意味着旧密文需要迁移）。
 
 用法：
-    python iacp/scripts/k8s_bootstrap.py --namespace iacp --env-file .env.k8s \
+    bash iacp/scripts/gen-iacp-secrets.sh        # 产出 ./IACP_SECRETS_ENV
+    python iacp/scripts/k8s_bootstrap.py --namespace iacp --env-file ./IACP_SECRETS_ENV \
         --registry ghcr.io --registry-user <user> --registry-token <PAT>
 
 CI 中由 secrets.IACP_SECRETS_ENV 提供 env 文本，写入临时文件后调用本脚本。

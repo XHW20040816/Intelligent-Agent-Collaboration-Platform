@@ -1,0 +1,27 @@
+# Ingress 证书申请：cert-manager 签发后写入 Secret `iacp-tls`。
+#
+# 与 base/frontend.yaml 的 Ingress 对齐：
+#   spec.tls[0].secretName = iacp-tls
+# 因此 Certificate 的 secretName 必须是同一个名字；改任意一边都要同步另一边。
+#
+# 续期：renewBefore 15 天，cert-manager 在到期前自动重签并更新 Secret，
+# Ingress 无需重建。证书域名必须与 prod overlay 里 Ingress 的 host 完全一致，
+# 否则签发出来的证书会因名称不匹配被浏览器拒绝。
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: iacp-tls
+  namespace: iacp
+spec:
+  secretName: iacp-tls
+  duration: 2160h    # 90 天，与 Let's Encrypt 的最长有效期一致
+  renewBefore: 360h  # 提前 15 天续期，留出失败重试窗口
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  dnsNames:
+    - REPLACE_WITH_PROD_DOMAIN
+  issuerRef:
+    # 首次上线可先改成 letsencrypt-staging 验证链路，再切回 letsencrypt-prod
+    kind: Issuer
+    name: letsencrypt-prod

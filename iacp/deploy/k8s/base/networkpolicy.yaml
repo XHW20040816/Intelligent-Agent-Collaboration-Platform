@@ -41,6 +41,10 @@ spec:
                   - neo4j-sync-worker
                   - iacp-websocket
                   - iacp-migrate
+                  # 备份 CronJob 要连 postgres 跑 pg_dump；漏掉它时策略会
+                  # 静默丢弃 5432 的连接，现象是每天 03:00 的 Job 失败、
+                  # 日志只有 "connection timed out"，看起来像数据库挂了。
+                  - iacp-backup
       ports:
         - protocol: TCP
           port: 5432

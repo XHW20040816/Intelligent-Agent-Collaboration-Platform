@@ -17,8 +17,14 @@ deploy/k8s/
 │   ├── hpa.yaml networkpolicy.yaml migrate-job.yaml backup.yaml
 │   ├── configmap.yaml secret.example.yaml namespace.yaml
 │   └── infra-dev/          # 演示用集群内 PG/Redis/Kafka/Neo4j（仅本地）
+├── components/
+│   ├── selfhosted/         # 生产口径的集群内 PG/Redis/Kafka（零成本形态）
+│   └── certmanager-tls/    # Issuer ×2 + Certificate，被两个 *-certmanager overlay 共用
 └── overlays/
-    ├── prod/               # 镜像仓库 + imagePullSecrets（生产）
+    ├── prod/               # 镜像仓库 + imagePullSecrets（生产，托管中间件）
+    ├── prod-selfhosted/     # prod + 集群内 PG/Redis/Kafka（不买托管实例）
+    ├── prod-certmanager/            # prod + cert-manager 自动签发
+    ├── prod-selfhosted-certmanager/ # 零成本自建 + cert-manager 自动签发
     └── local/              # kind/minikube：单副本、RWO、关 HPA 依赖（本地验证）
 ```
 
@@ -32,7 +38,12 @@ deploy/k8s/
   "prod 是否显式声明 storageClassName"；
 - 生产建议使用托管 PostgreSQL / Redis / Kafka / Neo4j。`base/infra-dev` 只被
   `overlays/local` 引用，生产 overlay 不会带上它。单节点 Kafka 没有副本，
-  broker 故障时主题写入直接不可用，**不可用于生产**。
+  broker 故障时主题写入直接不可用，**不可用于生产**；确实不买托管实例时用
+  `overlays/prod-selfhosted`（三副本 Kafka + 认证的 PG/Redis），见 3.4 节；
+- `overlays/prod-selfhosted` 还要求一个 RWO 块存储类（`vars.BLOCK_STORAGE_CLASS`，
+  local-path / 云盘 / Ceph RBD）承载 PG/Redis/Kafka 数据卷。**块存储与 RWX
+  文件存储不能互换**：PostgreSQL/Kafka 需要 fsync 与文件锁语义，放 NFS 会
+  数据损坏或启动失败。
 
 ## 2. 镜像：构建、推送与可回溯
 
@@ -79,12 +90,14 @@ docker build -t iacp-web:local -f frontend/Dockerfile frontend
 | var | `K8S_NAMESPACE` | 默认 `iacp` |
 | var | `GHCR_USERNAME` | GHCR 用户名；缺省用触发者 `github.actor` |
 | var | `RWX_STORAGE_CLASS` | 生产共享卷存储类（NAS/EFS/Filestore 等），流水线用它替换占位符 |
+| var | `BLOCK_STORAGE_CLASS` | 仅 `overlay=prod-selfhosted` 需要：PG/Redis/Kafka 数据卷的 RWO 块存储类 |
 | var | `MANAGED_NEO4J_URI` | 仅 `overlay=prod-managed-graph` 时需要 |
+| var | `ACME_EMAIL` | 仅 `overlay=*-certmanager` 时需要：Let's Encrypt 账号邮箱 |
 
 集群侧准备不再是注释里的三条手工命令，而是流水线固定一步（幂等）：
 
 ```bash
-python iacp/scripts/k8s_bootstrap.py --namespace iacp --env-file .env.k8s \
+python iacp/scripts/k8s_bootstrap.py --namespace iacp --env-file ./IACP_SECRETS_ENV \
   --registry ghcr.io --registry-user <user> --registry-token <PAT>
 ```
 
@@ -121,26 +134,53 @@ sha256 指纹写进 Secret annotation。**已有 Secret 的密钥与本次不一
 | 类型 | 名称 | 用途 | 怎么填 |
 |---|---|---|---|
 | var | `PROD_DOMAIN` | Ingress host 与 CORS 同源 | 只填主机名（如 `iacp.example.org`），不要带 `https://` |
+| var | `ACME_EMAIL` | cert-manager 签发的账号邮箱 | 仅 `overlay=prod-certmanager`；填真实可达邮箱 |
 | var | `RWX_STORAGE_CLASS` | 上传卷与备份卷 | `kubectl get sc` 里支持 RWX 的类（NAS/EFS/Filestore/CephFS） |
 | var | `PROD_KAFKA_SECURITY_PROTOCOL` | 托管 Kafka 加密 | 默认 `SASL_SSL`；预检要求含 `SSL` |
-| secret | `PROD_REDIS_URL` | 托管 Redis/Tair | `redis://:<password>@host:6379/0`，必须带认证 |
-| secret | `PROD_KAFKA_BOOTSTRAP_SERVERS` | 托管 Kafka 地址 | 逗号分隔的 broker 列表 |
+| secret | `PROD_REDIS_URL` | 托管 Redis/Tair | `redis://:<password>@host:6379/0`，必须带认证；`prod-selfhosted` 不需要（连接串在 `iacp-secrets`） |
+| secret | `PROD_KAFKA_BOOTSTRAP_SERVERS` | 托管 Kafka 地址 | 逗号分隔的 broker 列表；`prod-selfhosted` 不需要（固定 `kafka:9092`） |
 | secret | `IACP_SECRETS_ENV` | `iacp-secrets` 的 `KEY=VALUE` 文本 | 至少含 `DATABASE_URL`/`POSTGRES_PASSWORD`/`JWT_SECRET_KEY`/`ENCRYPTION_KEY`/`BOOTSTRAP_ADMIN_TOKEN`/`AGENT_TOKEN`/`AGENT_TASK_TOKEN`；SASL 启用时再加 `KAFKA_SASL_USERNAME`/`KAFKA_SASL_PASSWORD`；图开启时加 `NEO4J_PASSWORD` |
 | secret | `KUBE_CONFIG_B64` | 集群发布凭据 | `base64 -w0 ~/.kube/config` |
 | secret | `GHCR_PAT` | 拉取私有镜像 | 带 `read:packages` 的 PAT |
-| 集群对象 | `iacp-tls` | Ingress TLS | `kubectl create secret tls iacp-tls -n iacp --cert=fullchain.pem --key=privkey.pem`，或用 cert-manager 签发 |
+| 集群对象 | `iacp-tls` | Ingress TLS | 手工 `kubectl create secret tls`，或用 `overlays/prod-certmanager` 让 cert-manager 自动签发 |
 | 集群对象 | `regcred` | imagePullSecrets | 流水线自动创建；手工部署时 `kubectl create secret docker-registry` |
 
 TLS 证书的两种做法（二选一）：
 
 ```bash
-# A. 已有证书：直接建 Secret（推荐先用 openssl 检查私钥与证书是否配对）
+# A. 已有证书：手工建 Secret
 kubectl create secret tls iacp-tls -n iacp --cert=fullchain.pem --key=privkey.pem
-
-# B. cert-manager：在 overlays/prod 里给 Ingress 加注解，由控制器签发
-#    cert-manager.io/cluster-issuer: letsencrypt-prod
-#    （secretName 保持 iacp-tls，预检只校验这个 Secret 是否存在）
 ```
+
+**B. cert-manager 自动签发（推荐，集群已安装 cert-manager 时）**
+
+`overlays/prod-certmanager` 在 prod 之上增加了 `Issuer` + `Certificate`，由
+cert-manager 通过 Let's Encrypt 的 HTTP-01 校验签发并写入 Secret `iacp-tls`，
+不需要再手工创建：
+
+```bash
+# 0) 确认 CRD 存在；不存在先安装 cert-manager（含 CRD 与 webhook）
+kubectl get crd certificates.cert-manager.io issuers.cert-manager.io
+
+# 1) 首推用 staging 验证链路（把 certificate.yaml 的 issuerRef 改成
+#    letsencrypt-staging），避免调试期间撞上 Let's Encrypt 的频率限制
+python scripts/k8s_release.py deploy --overlay deploy/k8s/overlays/prod-certmanager
+kubectl -n iacp wait --for=condition=Ready certificate/iacp-tls --timeout=300s
+
+# 2) 出证书后核对域名与签发者
+kubectl -n iacp get certificate iacp-tls -o wide
+kubectl -n iacp get secret iacp-tls -o jsonpath='{.data.tls\.crt}' | base64 -d \
+  | openssl x509 -noout -subject -issuer -dates
+```
+
+HTTP-01 的三条前提：域名已解析到 Ingress 入口、80 端口公网可达、
+`issuer.yaml` 里的 `ingressClassName` 与 Ingress 的类一致（当前 `nginx`）。
+首次发布时 Secret 还不存在是正常的：预检会识别清单里的 `Certificate`，
+把它记为“待签发”而不是“缺证书”，apply 之后再等 Ready。
+
+> 换回手工证书：用 `overlays/prod`，并提前 `kubectl create secret tls`。
+> 两种方式都用同名 Secret `iacp-tls`，Certificate 的 `secretName` 与
+> Ingress 的 `spec.tls[].secretName` 必须保持一致。
 
 > 代理头信任范围：`configmap.yaml` 里 `TRUST_PROXY_HEADERS=true`，登录限流与
 > 审计 IP 取自 `X-Real-IP`。`networkpolicy.yaml` 的 `iacp-api-ingress` 因此只
@@ -163,7 +203,222 @@ kubectl wait --for=condition=complete job/iacp-migrate -n iacp --timeout=300s
 python scripts/k8s_verify.py --namespace iacp
 ```
 
-### 3.4 本地真实集群（kind）
+### 3.4 零成本自建（集群内 Redis / Kafka / PostgreSQL）
+
+不购买任何托管实例的部署形态：`overlays/prod-selfhosted` = `overlays/prod` +
+`components/selfhosted`。镜像、TLS、RWX 存储类、imagePullSecrets 全部复用 prod，
+只把中间件从"云托管"换成"集群内 StatefulSet"：
+
+| 组件 | 形态 | 存储 | 认证 |
+|---|---|---|---|
+| PostgreSQL 16 | StatefulSet 1 副本 | RWO 块存储 20Gi | 密码来自 `iacp-secrets/POSTGRES_PASSWORD` |
+| Redis 7 | StatefulSet 1 副本，AOF everysec | RWO 块存储 10Gi | `--requirepass`，密码来自 `REDIS_PASSWORD` |
+| Kafka 3.7 | StatefulSet 3 副本 KRaft，RF=3 / minISR=2 | RWO 块存储 20Gi × 3 | `SASL_PLAINTEXT` + `PLAIN` |
+| Neo4j | 不部署（prod 默认 `NEO4J_ENABLED=false`） | — | — |
+
+需要两个 StorageClass。两个变量都只是"从 `kubectl get sc` 里挑一个类名"，
+集群内存储不产生费用：
+
+```bash
+kubectl get storageclass -o custom-columns=\
+NAME:.metadata.name,BINDING:.volumeBindingMode,RECLAIM:.reclaimPolicy,PROVISIONER:.provisioner
+```
+
+| 变量 | 选什么 | 零成本选项 |
+|---|---|---|
+| `BLOCK_STORAGE_CLASS` | 支持 `ReadWriteOnce`，且 `volumeBindingMode: WaitForFirstConsumer` | 本地盘类（Rancher `local-path`、OpenEBS localpv） |
+| `RWX_STORAGE_CLASS` | 支持 `ReadWriteMany` | NFS Provisioner（nfs-subdir-external-provisioner）的类，如 `nfs-client` |
+
+块存储必须优先选 `WaitForFirstConsumer`：本地盘 PV 是节点绑定的，`Immediate`
+会在调度**之前**就把 PVC 绑到某个节点，Pod 随后被调度到别的节点时只能一直
+Pending；Kafka/PostgreSQL 是 StatefulSet，Pod 名固定但节点不固定，必须让调度器
+先定节点再绑盘。本地盘还要认一个代价：节点故障＝该节点上的数据不可用
+（Kafka 三副本能容忍 1 台，PG/Redis 单副本直接不可用）。
+
+**两者不能互换**：块存储给 PG/Redis/Kafka（依赖 fsync 与文件锁语义），文件存储
+给 `iacp-uploads` 与 `iacp-backups`（多副本 API 必须读到同一份文件）。把 PG 放
+NFS 会数据损坏或启动失败；把上传卷放 RWO 时，只有和写入者同节点的副本能读到文件。
+
+部署步骤：
+
+```bash
+# 0) 准备存储类：集群里先有 RWX 的 NFS Provisioner 与一个默认/RWO 块存储类
+kubectl get sc
+
+# 1) 生成自洽密钥（PG/Redis/Kafka 三对密码必须同源，只写本地文件）
+bash iacp/scripts/gen-iacp-secrets.sh          # 产出 ./IACP_SECRETS_ENV
+# 需要图能力时加 --with-neo4j
+
+# 2) namespace / iacp-secrets / regcred
+python iacp/scripts/k8s_bootstrap.py --namespace iacp --env-file ./IACP_SECRETS_ENV \
+  --registry ghcr.io --registry-user <user> --registry-token <PAT>
+
+# 3) 发布（overlay 换成 prod-selfhosted；要用 cert-manager 自动签发证书时
+#    换成 prod-selfhosted-certmanager，见下方"叠 cert-manager"）
+kubectl delete job iacp-migrate -n iacp --ignore-not-found
+python iacp/scripts/k8s_release.py deploy --overlay deploy/k8s/overlays/prod-selfhosted
+python iacp/scripts/k8s_verify.py --namespace iacp
+```
+
+只想手工建 Secret、不走 bootstrap 脚本时等价于：
+
+```bash
+kubectl create secret generic iacp-secrets -n iacp --from-env-file=./IACP_SECRETS_ENV
+```
+
+**叠 cert-manager（不手工建 `iacp-tls`）**
+
+`overlays/prod-selfhosted-certmanager` = `prod-selfhosted` + `components/certmanager-tls`，
+Issuer/Certificate 定义与托管形态的 `overlays/prod-certmanager` 共用同一份：
+
+```bash
+# 前置：集群已装 cert-manager，且域名解析到 Ingress、80 端口公网可达
+kubectl get crd certificates.cert-manager.io issuers.cert-manager.io
+kubectl delete job iacp-migrate -n iacp --ignore-not-found
+python iacp/scripts/k8s_release.py deploy \
+  --overlay deploy/k8s/overlays/prod-selfhosted-certmanager
+
+# 先看签发链路，再 wait：卡住时能立刻区分"DNS 没通"和"challenge 进不来"，
+# 而不是对着 300s 超时猜
+kubectl -n iacp get issuer,certificate,challenge,order -o wide
+kubectl -n iacp wait --for=condition=Ready certificate/iacp-tls --timeout=300s
+```
+
+签发卡住时的对应关系：
+
+| 现象 | 含义 | 处理 |
+|---|---|---|
+| `Issuer READY=False`（ACME 注册失败） | 邮箱或出网有问题 | 看 `describe issuer`，确认 `ACME_EMAIL` 是真实邮箱 |
+| `Challenge STATE=pending`，`Reason: Waiting for HTTP-01 challenge propagation` | 80 端口未通，或 DNS 尚未指向 Ingress | `dig +short <域名>`、`curl http://<域名>/.well-known/acme-challenge/<token>` |
+| `Order STATE=errored` | ACME 明确拒绝（域名不匹配 / 频率限制） | `describe order` 看 `message`，先切 `letsencrypt-staging` 验证 |
+
+流水线上等价于：`overlay` 选 `prod-selfhosted-certmanager`，额外配置 `vars.ACME_EMAIL`。
+
+**完全离线的零元形态（`iacp.local` + 自签证书，不买域名/不买 DNS/不用镜像仓库）**
+
+这一形态**不需要** `KUBE_CONFIG_B64`、`GHCR_PAT`、`ACME_EMAIL`——它们是给 GitHub
+Actions 流水线用的；手工 `kubectl apply` 用的是本机 kubeconfig，镜像可以本地导入。
+
+1）hosts 加一行（域名叫什么都不影响计费，`.local` 只是本地解析）：
+
+```
+<Ingress 入口 IP> iacp.local
+```
+
+```bash
+# 入口 IP：k3s 常见情况就是节点内网 IP，先看 Controller 的 Service
+kubectl -n ingress-nginx get svc ingress-nginx-controller
+```
+
+2）自签证书：SAN 必须显式带域名，否则浏览器只会给
+`NET::ERR_CERT_COMMON_NAME_INVALID` 且不给"继续访问"的入口
+
+```bash
+bash iacp/deploy/nginx/generate-selfsigned.sh \
+  --domain iacp.local --ip <入口IP> --out /tmp/iacp-tls
+kubectl create secret tls iacp-tls -n iacp \
+  --cert=/tmp/iacp-tls/fullchain.pem --key=/tmp/iacp-tls/privkey.pem
+```
+
+3）镜像走本地导入（三个镜像的构建定义见 `deploy/aliyun/docker-compose.prod.yml`
+的 `build` 段；标签用 `:local` 这种非 `latest` 标签）：
+
+```bash
+docker save iacp-backend:local iacp-agents:local iacp-web:local | k3s ctr images import -
+```
+
+4）渲染并替换占位符，**同时把 `imagePullPolicy` 改成 `IfNotPresent`**：
+`base` 里写的是 `Always`，而 `:local` 标签在 `Always` 下会强制回源拉取，
+现象是 `ErrImagePull`——镜像明明已经 import 进 containerd 也不认。
+这一步用脚本做，因为它带**渲染闸门**：写盘前用 `grep -c` 断言
+「未替换占位符」「示例镜像仓库」「`imagePullPolicy: Always`」三项都为 0，
+任一不为 0 就 `exit 1` 且不产出文件——比"应该都替完了吧"可靠。
+
+```bash
+bash iacp/scripts/render_selfhosted_offline.sh \
+  --domain iacp.local --block-sc local-path --rwx-sc nfs-client \
+  --tag local --out /tmp/iacp-selfhosted.yaml
+kubectl apply -f /tmp/iacp-selfhosted.yaml
+```
+
+脚本输出形如：
+
+```
+渲染闸门（都应为 0）：
+  未替换占位符          0
+  示例镜像仓库          0
+  强制回源拉取          0
+已写出：/tmp/iacp-selfhosted.yaml
+```
+
+`prod` 会给所有工作负载注入 `imagePullSecrets: regcred`。本地镜像不触发拉取，
+缺这个 Secret 只是 kubelet 一条 warning；但**建议顺手建个占位**（同样 0 元）——
+不是为事件干净，而是哪天切回真仓库推镜像时，Secret 名已经就位，
+不用再回头改一遍 Deployment：
+
+```bash
+kubectl create secret docker-registry regcred -n iacp \
+  --docker-server=ghcr.io --docker-username=offline --docker-password=offline
+```
+
+> macOS 上 `.local` 由 mDNS 接管，`/etc/hosts` 可能不生效；换 `iacp.test`
+> （RFC 2606 保留测试域）一样免费，证书与 Ingress 同步改即可。
+
+验收：
+
+```bash
+kubectl -n iacp get pod,secret,ingress        # Pod 全 Running；iacp-tls 存在
+kubectl get sc                                # BLOCK/RWX 两个类名与实际填写一致
+kubectl -n iacp get certificate iacp-tls      # READY=True（走 cert-manager 时）
+kubectl -n iacp get pdb kafka                 # ALLOWED DISRUPTIONS=1（三副本时）
+```
+
+> Kafka 这条线固定为集群内自建 broker：`kafka:9092` + `SASL_PLAINTEXT`。
+> 不要改成 Strimzi 的 `iacp-kafka-bootstrap...:9093` + `SASL_SSL`——Strimzi
+> 用自建 CA 签监听器证书，而 `app/pro/bus.py` 没有 CA 配置入口，
+> 客户端会稳定报 `CERTIFICATE_VERIFY_FAILED`。要走 SASL_SSL 必须先给后端
+> 增加 CA 挂载与 `ssl_context` 支持，属于另一条实现路径。
+
+流水线形态一致：`overlay` 选 `prod-selfhosted`，并配置
+
+| 类型 | 名称 | 说明 |
+|---|---|---|
+| var | `BLOCK_STORAGE_CLASS` | 仅该 overlay 需要：PG/Redis/Kafka 数据卷的 RWO 类 |
+| var | `RWX_STORAGE_CLASS` | 上传卷与备份卷 |
+| var | `PROD_DOMAIN` | 同 prod（Ingress / CORS） |
+| secret | `IACP_SECRETS_ENV` | 除通用键外，必须含 `REDIS_URL`/`REDIS_PASSWORD`/`KAFKA_SASL_USERNAME`/`KAFKA_SASL_PASSWORD` |
+
+`PROD_REDIS_URL` 与 `PROD_KAFKA_BOOTSTRAP_SERVERS` 在这个形态下不需要：
+Kafka 地址固定 `kafka:9092`，Redis 连接串整体放在 `iacp-secrets` 里
+（ConfigMap 中已删除 `REDIS_URL`，避免明文密码与两处不一致）。
+
+代价写清楚，不要把它当成"等价托管"：
+
+| 项 | 自建 | 托管 |
+|---|---|---|
+| 可用性 | PG/Redis 单副本，节点故障期间不可用；Kafka 三副本可容忍 1 台 broker | 多可用区、自动故障转移 |
+| 备份 | `base/backup.yaml` 每日 `pg_dump` 到独立卷，保留 7 天 | 自动快照 / PITR |
+| 链路加密 | Kafka `SASL_PLAINTEXT`：有账号密码鉴权，链路不加密（仅集群内可达） | `SASL_SSL` |
+| 运维 | 升级、扩盘、调参都要自己做；PVC 不支持缩容 | 控制台 |
+
+> Kafka 监听器名刻意写成 `SASL` 而不是 `SASL_PLAINTEXT`：apache/kafka 镜像把
+> `KAFKA_*` 环境变量按"下划线转点"映射成 broker 配置，带下划线的监听器名会生成
+> `listener.name.sasl.plaintext...`，而 Kafka 只认 `listener.name.sasl_plaintext...`，
+> 现象是所有客户端 `Authentication failed: Invalid username or password`。
+> broker 侧 JAAS 还必须包含 `user_<用户名>="<密码>"`（服务端用户库）：
+> 只写 `username/password` 是客户端登录选项，服务端用户库为空时同样认证失败。
+
+预检口径已随形态调整：
+
+- `kafka_tls`：bootstrap 全部为集群内地址（无域名后缀，或 `*.svc`）时允许
+  `SASL_PLAINTEXT`/`PLAINTEXT`，其余情况仍要求协议含 `SSL`；
+- `redis_auth`：接受"`REDIS_URL` 从 Secret 注入且 redis 启动参数含 `requirepass`"，
+  不再只认 ConfigMap 里带 `@` 的连接串；
+- `app_secret_keys`：检测到 `REDIS_URL` 走 Secret 注入时，把它加入必需键；
+- `storage_class_exists`：清单里显式写出的存储类（PVC 与 StatefulSet 的
+  `volumeClaimTemplates`）必须在集群里真实存在，否则 PVC 永远 Pending。
+
+### 3.5 本地真实集群（kind）
 
 ```bash
 kind create cluster --name iacp
@@ -212,8 +467,8 @@ HPA 固定 1 副本（无 metrics-server）、ConfigMap 关闭 Pro 扩展与 `CO
 |---|---|---|
 | `EXECUTION_MODE` | `external` | Web 不执行长任务 |
 | `EVENT_BUS` | `kafka` | Pro 事件持久化总线 |
-| `KAFKA_BOOTSTRAP_SERVERS` | `kafka:9092` | 生产替换为托管实例地址（逗号分隔多地址）；自建集群至少 3 broker、主题副本数 ≥ 3 |
-| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | 托管 Kafka 常用 `SASL_PLAINTEXT` / `SASL_SSL` |
+| `KAFKA_BOOTSTRAP_SERVERS` | `kafka:9092` | 托管形态替换为实例地址（逗号分隔多地址）；`prod-selfhosted` 固定 `kafka:9092`，自建集群至少 3 broker、主题副本数 ≥ 3 |
+| `KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | 托管 Kafka 常用 `SASL_PLAINTEXT` / `SASL_SSL`；`prod-selfhosted` 固定 `SASL_PLAINTEXT`（有鉴权、链路不加密，仅集群内可达） |
 | `KAFKA_SASL_MECHANISM` | `PLAIN` | `PLAIN` / `SCRAM-SHA-256` / `SCRAM-SHA-512`；账号密码放 `iacp-secrets` |
 | `PRO_LANGGRAPH_ENABLED` | `true` | 未安装依赖时自动回退 |
 | `PRO_LANGCHAIN_ENABLED` | `true` | Pro 模型调用经 LangChain（7.2）：需镜像含 `langchain-core`，否则回落原版封装 |

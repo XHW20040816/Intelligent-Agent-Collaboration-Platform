@@ -27,6 +27,9 @@ DEPLOY_DIR = HERE.parent
 REQUIRED_KEYS = [
     "DATABASE_URL", "REDIS_URL", "STORAGE_BACKEND", "PROJECTS_ROOT",
     "JWT_SECRET_KEY", "BOOTSTRAP_ADMIN_TOKEN", "AGENT_TOKEN",
+    # 生产（ENVIRONMENT=production）缺少 ENCRYPTION_KEY 时后端直接拒绝启动，
+    # 但 compose 校验和端口探测都发现不了——必须在变量阶段就拦住。
+    "ENCRYPTION_KEY",
 ]
 OSS_KEYS = ["OSS_ENDPOINT", "OSS_BUCKET", "OSS_ACCESS_KEY_ID", "OSS_ACCESS_KEY_SECRET"]
 
@@ -89,17 +92,48 @@ def check_offline(env: dict[str, str], compose: Path, env_path_resolved: Path) -
         has_redis = "image: redis" in text
         record("compose 未内置 PG/Redis", not (has_pg or has_redis), "外部 RDS/Tair" if not (has_pg or has_redis) else "仍有本地容器")
         record("compose 挂载 NAS", "/mnt/iacp" in text, "ok" if "/mnt/iacp" in text else "未挂载")
+        # TLS 证书：挂的是 default.prod.conf 时，nginx 会硬加载
+        # /etc/nginx/certs/{fullchain,privkey}.pem。文件缺失时 compose 仍能 config
+        # 通过、容器却起不来（重启循环，443 不可用），只能在这里单独判。
+        if "default.prod.conf" in text and "/etc/nginx/certs" in text:
+            certs_dir = (compose.parent / ".." / "nginx" / "certs").resolve()
+            missing_certs = [
+                name
+                for name in ("fullchain.pem", "privkey.pem")
+                if not (certs_dir / name).is_file()
+                or (certs_dir / name).stat().st_size == 0
+            ]
+            record(
+                "TLS 证书文件",
+                not missing_certs,
+                f"{certs_dir} 缺 {missing_certs}（放真实证书或先跑 generate-selfsigned.sh）"
+                if missing_certs
+                else f"{certs_dir} 已就位",
+            )
+        else:
+            record("TLS 证书文件", True, "未启用 default.prod.conf，跳过")
         if shutil.which("docker"):
             try:
                 env_file = env_path_resolved
-                subprocess.run(
-                    ["docker", "compose", "-f", str(compose), "config", "-q"],
-                    capture_output=True, check=True, timeout=60,
+                # 两件事都要做，缺一不可：
+                #   --env-file 让 `${DATABASE_URL:?}` 这类插值拿到值；
+                #   ENV_FILE 让 compose 里的 env_file: 指向同一个文件。
+                # 只设 ENV_FILE 时插值取不到值，`config -q` 会报
+                # "DATABASE_URL is required"——看起来像 compose 写错，实际是调用方式不对。
+                proc = subprocess.run(
+                    [
+                        "docker", "compose", "-f", str(compose),
+                        "--env-file", str(env_file),
+                        "config", "-q",
+                    ],
+                    capture_output=True, text=True, timeout=60,
                     env={**os.environ, "ENV_FILE": str(env_file)},
                 )
+                if proc.returncode != 0:
+                    raise RuntimeError((proc.stderr or proc.stdout).strip()[:300])
                 record("compose 可解析", True, "docker compose config -q 通过")
             except Exception as exc:
-                record("compose 可解析", False, str(exc)[:160])
+                record("compose 可解析", False, str(exc)[:300])
         else:
             record("compose 可解析", True, "未装 docker，跳过（改用 YAML 结构检查）")
     else:

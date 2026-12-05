@@ -1,0 +1,113 @@
+# 零成本自建 PostgreSQL：单副本 StatefulSet + 块存储。
+#
+# 定位：替代云 RDS。**不是高可用**——单副本、单 PVC，节点或盘故障期间库不可用；
+# 恢复手段是 base/backup.yaml 每天 03:00 的 pg_dump 逻辑备份（写到独立的
+# iacp-backups 卷）。备份与数据放在同一块盘上等于没有备份。
+#
+# DATABASE_URL 由 iacp-secrets 提供，主机名必须是 postgres（本文件的 Service），
+# 端口 5432，库名 iacp：
+#   postgresql+asyncpg://postgres:<POSTGRES_PASSWORD>@postgres:5432/iacp
+# 与 infra-dev 的单副本 PG 不同之处只有两点：密码强制来自 Secret，
+# 数据落在显式声明的块存储类上（不再是 emptyDir 之外的默认类）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: iacp
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: iacp
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      # postgres:16-alpine 里的 postgres 用户是 uid/gid 70。fsGroup 让 kubelet
+      # 把挂载目录改成该组可写，否则 initdb 会 Permission denied 后 CrashLoop。
+      securityContext:
+        fsGroup: 70
+      # 迁移 Job 与新 Pod 的写入需要干净的退出：给 fast shutdown 留时间，
+      # 否则被 SIGKILL 的库下次启动要跑恢复。
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          # 官方镜像 tag 会随小版本移动，但数据库主版本必须与备份工具
+          # （base/backup.yaml 用 postgres:16-alpine 的 pg_dump）保持一致。
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_DB
+              value: iacp
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: POSTGRES_PASSWORD
+            # 数据目录收进子目录：块设备格式化成 ext4 后根目录通常带
+            # lost+found，而 initdb 要求目标目录为空——直接挂到
+            # /var/lib/postgresql/data 会以 "directory not empty" 失败。
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+              name: postgres
+          # pg_isready 只判断"是否在接收连接"，不校验密码，避免在探针里
+          # 再塞一份凭据；库没起来（恢复中/端口未监听）时它就会失败。
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U postgres -d iacp"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U postgres -d iacp"]
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            timeoutSeconds: 5
+            # 给 checkpoint/恢复中的库留余量：连续 5 次（约 100s）不可用才重启，
+            # 避免大库恢复期被 liveness 反复打断。
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              # 上限刻意给得宽：PG 会按 shared_buffers 与连接数吃内存，
+              # 压到 512Mi 时并发一上来就是 OOMKilled（现象是连接被重置）。
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # 块存储（local-path / 云盘 / Ceph RBD）。**不要指向 NFS**：
+        # PostgreSQL 依赖 fsync 与字节范围锁，NFS 上会出现数据损坏或
+        # "could not create lock file" 启动失败。NFS 只用于 RWX 的上传/备份卷。
+        # 类优先选 volumeBindingMode: WaitForFirstConsumer（本地盘必须）：
+        # Immediate 会在调度前把 PVC 绑到随机节点，Pod 换节点后只能一直 Pending。
+        storageClassName: REPLACE_WITH_BLOCK_STORAGE_CLASS
+        resources:
+          requests:
+            storage: 20Gi

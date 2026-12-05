@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import yaml
+
 from k8s_verify import ClusterError, check, kubectl_json
 
 # 应用启动必需、只能由部署方提供的 Secret 键（其余有默认值）
@@ -120,6 +122,23 @@ def _pod_template(obj: dict) -> dict | None:
     return None
 
 
+def _is_cluster_local(host: str) -> bool:
+    """bootstrap 地址是否只可能来自集群内部。
+
+    `kafka:9092` 与 `kafka-0.kafka-headless.iacp.svc.cluster.local:9092` 都算；
+    `kafka.example.com:9092` 不算。用于区分"自建集群内 Kafka（没有公网面）"
+    与"托管 Kafka（必须 TLS）"——前者把流量关在集群网络里，后者跨公网。
+    """
+    host = host.strip().lower()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    if ":" in host:
+        host = host.rsplit(":", 1)[0]
+    if not host:
+        return False
+    return "." not in host or host.endswith(".svc") or host.endswith(".svc.cluster.local")
+
+
 def _workload_requests(objs: list[dict]) -> tuple[int, int]:
     """渲染清单里所有 Pod 的 requests 总量（cpu 毫核 / 内存 MiB）。"""
     cpu = mem = 0
@@ -184,6 +203,22 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
     )
 
     manifest = render(overlay)
+    # CRD 不存在时 kubectl dry-run 会以"清单无法解析: no matches for kind"收场，
+    # 看起来像 YAML 写错，实际是集群没装 cert-manager。先单独判一次，把
+    # 原因和替代方案直接写进报错。
+    try:
+        kinds = {doc.get("kind") for doc in yaml.safe_load_all(manifest) if doc}
+    except yaml.YAMLError:
+        kinds = set()
+    if {"Certificate", "Issuer", "ClusterIssuer"} & kinds:
+        try:
+            kubectl_json("get", "crd", "certificates.cert-manager.io")
+        except ClusterError as exc:
+            raise ClusterError(
+                "清单包含 cert-manager 资源（Certificate/Issuer），但集群里没有 "
+                "certificates.cert-manager.io CRD：先安装 cert-manager，或改用 "
+                "overlays/prod 并手工创建 iacp-tls Secret"
+            ) from exc
     objs = objects(manifest)
 
     # 1. 占位符：把"忘了改就上线"变成硬失败
@@ -231,6 +266,9 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
     )
 
     # 生产 Ingress 必须挂 TLS Secret，否则 Secure Cookie 在 HTTP 下无法登录。
+    # 例外：清单里声明了 cert-manager Certificate 时，Secret 在 apply 之后才会
+    # 由控制器签发，预检阶段不存在是正常的——但要显式区分"待签发"与"根本没配"，
+    # 否则要么误拦首次发布，要么把漏配证书放过去。
     tls_secrets = sorted(
         {
             tls.get("secretName")
@@ -240,18 +278,32 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
             if tls.get("secretName")
         }
     )
+    cert_secrets = {
+        (obj.get("spec") or {}).get("secretName")
+        for obj in objs
+        if obj.get("kind") == "Certificate"
+    } - {None, ""}
     missing_tls: list[str] = []
+    pending_tls: list[str] = []
     for secret_name in tls_secrets:
         try:
             kubectl_json("get", "secret", secret_name, "-n", namespace)
         except ClusterError:
-            missing_tls.append(secret_name)
+            if secret_name in cert_secrets:
+                pending_tls.append(secret_name)
+            else:
+                missing_tls.append(secret_name)
     checks.append(
         check(
             "ingress_tls_secret",
             not missing_tls if tls_secrets else not prod_overlay,
             (
                 f"TLS Secret={tls_secrets}，缺 {missing_tls or '无'}"
+                + (
+                    f"；{pending_tls} 由 cert-manager Certificate 签发，apply 后生成"
+                    if pending_tls
+                    else ""
+                )
                 if tls_secrets
                 else "Ingress 未声明 spec.tls"
             )
@@ -370,6 +422,37 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
             )
         )
 
+    # 显式声明的存储类必须真的存在（PVC 与 StatefulSet 的 volumeClaimTemplates）。
+    # 名字写错时 kubectl apply 不会报错，PVC 只是永远 Pending：
+    # 现象是 Pod 卡在 ContainerCreating / "等 postgres 超时"，而不是
+    # "storageclass not found"——把这一步提前成具名断言。
+    declared_sc: set[str] = set()
+    for obj in objs:
+        kind = obj.get("kind")
+        if kind == "PersistentVolumeClaim":
+            sc = (obj.get("spec") or {}).get("storageClassName")
+            if sc:
+                declared_sc.add(str(sc))
+        elif kind == "StatefulSet":
+            for template in (obj.get("spec") or {}).get("volumeClaimTemplates") or []:
+                sc = (template.get("spec") or {}).get("storageClassName")
+                if sc:
+                    declared_sc.add(str(sc))
+    if declared_sc:
+        existing_sc = {
+            (sc.get("metadata") or {}).get("name")
+            for sc in scs
+        }
+        missing_sc = sorted(declared_sc - existing_sc)
+        checks.append(
+            check(
+                "storage_class_exists",
+                not missing_sc,
+                f"清单显式声明的存储类 {sorted(declared_sc)}，集群里不存在 {missing_sc or '无'}"
+                "（BLOCK_STORAGE_CLASS 需 RWO 块存储，RWX_STORAGE_CLASS 需支持 ReadWriteMany）",
+            )
+        )
+
     # 4. 镜像凭据：私有仓库没 Secret 就是全员 ImagePullBackOff
     pull_secrets = sorted(
         {
@@ -396,13 +479,44 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
         )
 
     # 5. 应用 Secret：只检查键是否存在，不读值
+    #
+    # 有的部署形态把连接串整体放进 Secret：集群内自建 Redis 带密码时，
+    # 连接串与密码必须同源（分两处写，改密码只改一处就会认证失败）。
+    # 这种形态下 ConfigMap 里刻意没有 REDIS_URL（避免明文密码），
+    # 必须按"是否从 Secret 注入"来判断，否则 redis_auth 会把合规部署判成失败。
+    secret_env_keys = {
+        ((env.get("valueFrom") or {}).get("secretKeyRef") or {}).get("key")
+        for obj in objs
+        for container in (
+            ((_pod_template(obj) or {}).get("spec") or {}).get("containers") or []
+        )
+        for env in (container.get("env") or [])
+    }
+    redis_injected = "REDIS_URL" in secret_env_keys
+    # 连接串里带密码只是"客户端会发密码"，服务端必须真的开启密码：
+    # 自建 redis 容器的启动参数里没有 requirepass 时，任何连接都能直连。
+    redis_pod = next(
+        (
+            obj
+            for obj in objs
+            if obj.get("kind") == "StatefulSet"
+            and (obj.get("metadata") or {}).get("name") == "redis"
+        ),
+        None,
+    )
+    redis_requirepass = bool(redis_pod) and "requirepass" in json.dumps(
+        redis_pod, ensure_ascii=False
+    )
     try:
         keys = set(
             (kubectl_json("get", "secret", "iacp-secrets", "-n", namespace).get("data") or {})
         )
     except ClusterError:
         keys = set()
-    missing_keys = [k for k in REQUIRED_SECRET_KEYS if k not in keys]
+    required_secret_keys = list(REQUIRED_SECRET_KEYS)
+    if redis_injected:
+        required_secret_keys.append("REDIS_URL")
+    missing_keys = [k for k in required_secret_keys if k not in keys]
     checks.append(
         check(
             "app_secret_keys",
@@ -412,7 +526,7 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
                 ""
                 if not missing_keys
                 else "（kubectl create secret generic iacp-secrets -n "
-                f"{namespace} --from-env-file=.env.k8s）"
+                f"{namespace} --from-env-file=./IACP_SECRETS_ENV）"
             ),
         )
     )
@@ -427,26 +541,51 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
     redis_url = str(config_data.get("REDIS_URL") or "")
     redis_has_auth = "@" in urlparse(redis_url).netloc if redis_url else False
     kafka_protocol = str(config_data.get("KAFKA_SECURITY_PROTOCOL") or "").upper()
+    redis_ok = redis_has_auth or (redis_injected and redis_requirepass)
+    if redis_has_auth:
+        redis_detail = "REDIS_URL 含认证信息"
+    elif redis_injected and redis_requirepass:
+        redis_detail = "REDIS_URL 由 iacp-secrets 注入，集群内 redis 启动参数含 requirepass"
+    else:
+        redis_detail = "REDIS_URL 未配置认证（生产应使用带 ACL/密码的托管 Redis）"
     checks.append(
         check(
             "redis_auth",
-            redis_has_auth or not prod_overlay,
-            (
-                "REDIS_URL 含认证信息"
-                if redis_has_auth
-                else "REDIS_URL 未配置认证（生产应使用带 ACL/密码的托管 Redis）"
-            ),
+            redis_ok or not prod_overlay,
+            redis_detail,
             severity="error" if prod_overlay else "info",
         )
     )
+    # Kafka 的加密要求分两种形态：
+    #   * 托管 Kafka：流量跨公网/跨 VPC，必须 TLS（SSL/SASL_SSL）；
+    #   * 集群内自建：bootstrap 只有 Service 名与 *.svc 地址，9092 不对外暴露，
+    #     数据面靠 NetworkPolicy 收敛。后端 bus.py 不支持自定义 CA，自签证书
+    #     只会得到 CERTIFICATE_VERIFY_FAILED，因此允许 SASL_PLAINTEXT
+    #     （有账号密码鉴权、链路不加密），并在 detail 里写明代价。
+    kafka_hosts = [
+        host.strip().split(":", 1)[0]
+        for host in str(config_data.get("KAFKA_BOOTSTRAP_SERVERS") or "").split(",")
+        if host.strip()
+    ]
+    kafka_internal = bool(kafka_hosts) and all(_is_cluster_local(h) for h in kafka_hosts)
+    kafka_plain_internal = kafka_internal and kafka_protocol in (
+        "PLAINTEXT",
+        "SASL_PLAINTEXT",
+    )
+    kafka_detail = (
+        f"KAFKA_SECURITY_PROTOCOL={kafka_protocol or '未设置'}，bootstrap={kafka_hosts or '未配置'}"
+    )
+    if "SSL" in kafka_protocol:
+        pass
+    elif kafka_plain_internal:
+        kafka_detail += "（集群内自建：有 SASL 鉴权但链路不加密，数据面仅集群内可达）"
+    else:
+        kafka_detail += "（托管 Kafka 应使用 SSL/SASL_SSL；只有集群内地址才允许明文协议）"
     checks.append(
         check(
             "kafka_tls",
-            ("SSL" in kafka_protocol) or not prod_overlay,
-            (
-                f"KAFKA_SECURITY_PROTOCOL={kafka_protocol or '未设置'}"
-                + ("（应使用 SSL/SASL_SSL）" if "SSL" not in kafka_protocol else "")
-            ),
+            ("SSL" in kafka_protocol) or kafka_plain_internal or not prod_overlay,
+            kafka_detail,
             severity="error" if prod_overlay else "info",
         )
     )
