@@ -165,7 +165,7 @@ async def test_typescript_type_error_is_caught(tmp_path, monkeypatch):
         ' "include": ["src"]}',
         encoding="utf-8",
     )
-    monkeypatch.setattr(sandbox, "_find_tsc", lambda root: ["node", str(FRONTEND_TSC)])
+    monkeypatch.setattr(sandbox, "_find_tsc", lambda: ["node", str(FRONTEND_TSC)])
 
     result = await verify_project(tmp_path, language="typescript")
     assert result.ok is False

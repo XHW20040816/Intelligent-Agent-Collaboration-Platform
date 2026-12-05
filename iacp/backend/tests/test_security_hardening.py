@@ -67,8 +67,15 @@ def test_container_run_hardened():
 def test_agent_endpoint_rejects_link_local():
     """169.254.169.254 不能被当成内网地址放行（云元数据 SSRF）。"""
     src = _src("api/v1/agents.py")
-    assert "if ip.is_loopback or ip.is_private:" in src
-    assert "is_link_local" not in src.split("_validate_agent_endpoint")[1].split("def _verify_agent_self_service")[0]
+    endpoint_src = (
+        src.split("def _validate_agent_endpoint")[1].split("def _validate_llm_base_url")[0]
+    )
+    assert "if ip.is_loopback or ip.is_private:" in endpoint_src
+    # 模型 base_url 入口还要额外拦截链路本地/未指定/组播地址
+    base_url_src = (
+        src.split("def _validate_llm_base_url")[1].split("def _verify_agent_self_service")[0]
+    )
+    assert "is_link_local" in base_url_src
 
 
 def test_anonymous_registration_ignores_base_url():

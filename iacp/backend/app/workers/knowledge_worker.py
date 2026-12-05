@@ -14,6 +14,21 @@ from app.workers.common import run_worker
 async def _handle(envelope: dict) -> None:
     payload = envelope.get("payload") or {}
     profile = (payload.get("runtime_profile") or "flash").lower()
+    # 知识事件必须能对应到真实任务，且 owner 一致；否则一条伪造事件就能
+    # 把任意文本写进别人的知识库/图投影。
+    task_id = str(payload.get("task_id") or "")
+    owner_id = str(payload.get("owner_id") or "")
+    if task_id:
+        from app.db import async_session
+        from app.models.task import Task as TaskModel
+
+        async with async_session() as db:
+            task = await db.get(TaskModel, task_id)
+            if task is None or (owner_id and task.owner_id != owner_id):
+                logger.warning(
+                    f"[Knowledge] 拒绝无主/归属不符的事件 task={task_id} owner={owner_id}"
+                )
+                return
     try:
         await asyncio.wait_for(
             ingest_evidence(

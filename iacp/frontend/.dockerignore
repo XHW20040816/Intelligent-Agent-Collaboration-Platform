@@ -2,3 +2,8 @@ node_modules/
 dist/
 .git/
 *.log
+# 不把本地 .env(.local/.development) 烤进镜像：VITE_ 变量在构建期会
+# 变成明文常量，未来的密钥/内网地址会随镜像一起泄露。
+.env
+.env.*
+!.env.example

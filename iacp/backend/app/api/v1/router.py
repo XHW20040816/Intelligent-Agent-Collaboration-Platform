@@ -18,6 +18,7 @@ from app.api.v1.projects import router as projects_router
 from app.api.v1.roles import router as roles_router
 from app.api.v1.skills import router as skills_router
 from app.api.v1.storage_admin import router as storage_admin_router
+from app.api.v1.system import router as system_router
 from app.api.v1.tasks import router as tasks_router
 from app.api.v1.uploads import router as uploads_router
 from app.api.v1.users import router as users_router
@@ -43,6 +44,7 @@ api_router.include_router(config_router)
 api_router.include_router(knowledge_router)
 api_router.include_router(pro_router)
 api_router.include_router(ops_router)
+api_router.include_router(system_router)
 api_router.include_router(ws_router)
 api_router.include_router(messages_router)
 api_router.include_router(skills_router)

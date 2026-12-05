@@ -11,6 +11,7 @@ __pycache__/
 # ── 运行产物 ────────────────────────────────────────────────────────
 *.db
 *.sqlite3
+*.log
 logs/
 chroma_db/
 **/uploads/projects/

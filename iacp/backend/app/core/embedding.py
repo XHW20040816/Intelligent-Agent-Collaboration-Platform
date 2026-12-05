@@ -8,7 +8,11 @@ from __future__ import annotations
 import os
 import threading
 
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+# 官方端点：hf-mirror.com 在当前锁定的 huggingface_hub 版本下会因元数据校验
+# （FileMetadataError）拒绝下载，导致 RAG 首次加载 embedding 模型失败。
+# 若部署网络到 huggingface.co 不通，可在部署环境显式设置 HF_ENDPOINT 覆盖
+# （setdefault 不会覆盖已有值），或预先离线放置模型缓存。
+os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
 
 MODEL_NAME = "paraphrase-multilingual-MiniLM-L12-v2"
 

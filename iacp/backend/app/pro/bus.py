@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import socket
@@ -14,13 +16,66 @@ import uuid
 
 from loguru import logger
 
-from app.config import settings
+from app.config import is_production, settings
 from app.core import consumer_health
 from app.core.redis_client import get_redis
 
 
 class EventBusUnavailable(RuntimeError):
     """总线不可用：调用方应保留 Outbox 记录并稍后重试。"""
+
+
+def _signing_key() -> str:
+    """事件签名密钥：优先专用 EVENT_SIGNING_KEY；生产回退 AGENT_TASK_TOKEN。
+
+    本地/测试（ENVIRONMENT=development）默认关闭签名，避免开发环境每次
+    手工 xadd 都要签名；生产环境 AGENT_TASK_TOKEN 是必填 Secret，因此不会
+    出现“空密钥静默跳过校验”。要本地也强制签名，显式设 EVENT_SIGNING_KEY。
+    """
+    if settings.event_signing_key:
+        return settings.event_signing_key.strip()
+    # 用 is_production() 而不是字符串等值比较：ENVIRONMENT=prod 也必须
+    # 走签名，否则改个环境名就能静默关掉校验。
+    if is_production():
+        return (settings.agent_task_token or "").strip()
+    return ""
+
+
+def _canonical_envelope(envelope: dict) -> str:
+    body = {k: v for k, v in envelope.items() if k != "signature"}
+    return json.dumps(
+        body, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+
+
+def sign_envelope(envelope: dict) -> dict:
+    """给事件信封加 HMAC-SHA256 签名，防止拿到总线写权限的人伪造命令。"""
+    key = _signing_key()
+    if not key:
+        return envelope
+    signed = dict(envelope)
+    signed.pop("signature", None)
+    signed["signature"] = hmac.new(
+        key.encode("utf-8"),
+        _canonical_envelope(signed).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return signed
+
+
+def verify_envelope(envelope: dict) -> bool:
+    key = _signing_key()
+    if not key:
+        return True
+    provided = str(envelope.get("signature") or "")
+    if not provided:
+        return False
+    expected = hmac.new(
+        key.encode("utf-8"),
+        _canonical_envelope(envelope).encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(provided, expected)
 
 
 def bus_mode() -> str:
@@ -121,6 +176,7 @@ def make_envelope(
 
 async def publish(topic: str, key: str, envelope: dict) -> None:
     """发布一条事件；失败抛 EventBusUnavailable，让 Relay 保留 Outbox 重试。"""
+    envelope = sign_envelope(envelope)
     mode = bus_mode()
     try:
         if mode == "kafka":
@@ -135,8 +191,8 @@ async def publish(topic: str, key: str, envelope: dict) -> None:
             await r.xadd(
                 f"iacp:bus:{topic}",
                 {"payload": json.dumps(envelope, ensure_ascii=False)},
-                maxlen=10000,
-                approximate=True,
+                maxlen=settings.event_stream_maxlen,
+                approximate=False,
             )
     except EventBusUnavailable:
         raise
@@ -154,6 +210,16 @@ async def _process_stream_message(r, stream: str, group: str, msg_id, fields, ha
     raw = fields.get("payload", "{}")
     try:
         envelope = json.loads(raw) if isinstance(raw, str) else json.loads(raw.decode())
+        if not verify_envelope(envelope):
+            logger.error(f"[Bus] 拒绝未签名/签名错误的事件（{topic}/{msg_id}）")
+            await r.xadd(
+                f"iacp:bus:{topic}.dlq",
+                {"payload": raw, "error": "invalid signature"},
+                maxlen=2000,
+                approximate=True,
+            )
+            await r.xack(stream, group, msg_id)
+            return
         await handler(envelope)
     except asyncio.CancelledError:
         raise
@@ -309,20 +375,42 @@ async def _kafka_consume(topic: str, group: str, consumer_id: str, handler, stop
         logger.info(
             f"[Bus] Kafka 已入组（topic={topic}，group={group}，consumer={consumer_id}）"
         )
+        attempts: dict[str, int] = {}
         while not stop.is_set():
             batch = await consumer.getmany(timeout_ms=int(settings.pro_worker_poll_seconds * 1000))
             for tp, messages in batch.items():
                 for message in messages:
+                    key = f"{tp.topic}:{tp.partition}:{message.offset}"
                     try:
                         envelope = json.loads(message.value.decode("utf-8"))
+                        if not verify_envelope(envelope):
+                            logger.error(
+                                f"[Bus] 拒绝未签名/签名错误的事件（{topic}/{key}）"
+                            )
+                            await consumer.commit({tp: message.offset + 1})
+                            attempts.pop(key, None)
+                            continue
                         await handler(envelope)
                         await consumer.commit({tp: message.offset + 1})
+                        attempts.pop(key, None)
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:  # noqa: BLE001
-                        logger.error(f"[Bus] Kafka 事件处理失败（{topic}）: {exc}")
-                        # 毒消息不阻塞分区：记录并提交，人工从日志/告警处理
+                        # 瞬态 DB/网络异常不能直接 commit：重投几次再放弃，
+                        # 否则一条临时故障会把执行命令永久丢掉。
+                        attempts[key] = attempts.get(key, 0) + 1
+                        if attempts[key] <= 5:
+                            logger.warning(
+                                f"[Bus] Kafka 事件处理失败（{topic}/{key}，"
+                                f"第 {attempts[key]} 次），退回 offset 重试: {exc}"
+                            )
+                            await consumer.seek(tp, message.offset)
+                            break
+                        logger.error(
+                            f"[Bus] Kafka 事件重试 5 次仍失败，放弃并提交（{topic}/{key}）: {exc}"
+                        )
                         await consumer.commit({tp: message.offset + 1})
+                        attempts.pop(key, None)
     finally:
         await consumer.stop()
 

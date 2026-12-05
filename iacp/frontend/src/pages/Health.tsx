@@ -38,8 +38,11 @@ interface GateStats {
 
 interface HealthData {
   status: string;
-  database: string;
-  redis: string;
+  database?: string;
+  redis?: string;
+  // 图投影三态：disabled（生产默认）/ in-cluster（集群内只读投影）/ managed（托管实例）
+  graph?: string;
+  storage?: { backend?: string; ok?: boolean };
   // 后端并发闸门快照：任务明明在跑却没进展时，用来区分"排队"和"卡死"
   concurrency?: {
     tasks: GateStats;
@@ -49,19 +52,55 @@ interface HealthData {
   };
 }
 
+const GRAPH_META: Record<string, { label: string; color: string; hint: string }> = {
+  disabled: {
+    label: '已关闭',
+    color: 'default',
+    hint: '生产默认；不参与就绪判定，不影响任务执行',
+  },
+  'in-cluster': {
+    label: '集群内投影',
+    color: 'processing',
+    hint: '社区版单副本只读派生索引',
+  },
+  managed: {
+    label: '托管实例',
+    color: 'success',
+    hint: '外部托管 Neo4j，只读派生投影',
+  },
+  unknown: {
+    label: '未知',
+    color: 'warning',
+    hint: '后端未返回图投影状态',
+  },
+};
+
+interface CheckRecord {
+  time: string;
+  status: string;
+  database?: string;
+  redis?: string;
+  graph?: string;
+  latency: number;
+}
+
 export default function Health() {
   const [health, setHealth] = useState<HealthData | null>(null);
   const [loading, setLoading] = useState(false);
   const [apiLatency, setApiLatency] = useState<number | null>(null);
-  const [checks, setChecks] = useState<
-    { time: string; status: string; database: string; redis: string; latency: number }[]
-  >([]);
+  const [checks, setChecks] = useState<CheckRecord[]>([]);
 
   const checkHealth = useCallback(async () => {
     setLoading(true);
     const start = performance.now();
     try {
-      const data: HealthData = await healthApi.check();
+      // 登录后取明细；老版本后端没有该接口时退回公开探活，至少保证整体状态可见
+      let data: HealthData;
+      try {
+        data = await healthApi.details();
+      } catch {
+        data = await healthApi.check();
+      }
       const end = performance.now();
       const latency = Math.round(end - start);
       setHealth(data);
@@ -72,6 +111,7 @@ export default function Health() {
           status: data.status,
           database: data.database,
           redis: data.redis,
+          graph: data.graph,
           latency,
         },
         ...prev.slice(0, 19),
@@ -85,6 +125,7 @@ export default function Health() {
           status: 'error',
           database: '检查失败',
           redis: '检查失败',
+          graph: 'unknown',
           latency: 0,
         },
         ...prev.slice(0, 19),
@@ -98,10 +139,12 @@ export default function Health() {
     checkHealth();
   }, [checkHealth]);
 
-  const backendOk =
-    health?.status === 'ok' && health.database === 'connected' && health.redis === 'connected';
+  const backendOk = health?.status === 'ok';
+  const databaseKnown = Boolean(health?.database);
+  const redisKnown = Boolean(health?.redis);
   const databaseOk = health?.database === 'connected';
   const redisOk = health?.redis === 'connected';
+  const graphMeta = GRAPH_META[health?.graph || 'unknown'] || GRAPH_META.unknown;
 
   return (
     <div>
@@ -110,6 +153,7 @@ export default function Health() {
         <Title level={4} style={{ margin: 0 }}>
           系统健康检查
         </Title>
+        <Tag color={graphMeta.color}>图投影：{graphMeta.label}</Tag>
       </Space>
 
       {/* 状态概览 */}
@@ -118,8 +162,14 @@ export default function Health() {
           <Card>
             <Statistic
               title="后端服务"
-              value={backendOk ? '正常' : '异常'}
-              valueStyle={{ color: backendOk ? '#7d8f69' : '#a5574a' }}
+              value={health?.status === 'degraded' ? '降级' : backendOk ? '正常' : '异常'}
+              valueStyle={{
+                color: backendOk
+                  ? '#7d8f69'
+                  : health?.status === 'degraded'
+                    ? '#b08a45'
+                    : '#a5574a',
+              }}
               prefix={backendOk ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
             />
           </Card>
@@ -128,8 +178,10 @@ export default function Health() {
           <Card>
             <Statistic
               title="数据库连接"
-              value={databaseOk ? '正常' : '异常'}
-              valueStyle={{ color: databaseOk ? '#7d8f69' : '#a5574a' }}
+              value={databaseKnown ? (databaseOk ? '正常' : '异常') : '未提供'}
+              valueStyle={{
+                color: !databaseKnown ? '#8f8677' : databaseOk ? '#7d8f69' : '#a5574a',
+              }}
               prefix={databaseOk ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
             />
           </Card>
@@ -138,9 +190,11 @@ export default function Health() {
           <Card>
             <Statistic
               title="Redis 连接"
-              value={redisOk ? '正常' : '异常'}
-              valueStyle={{ color: redisOk ? '#7d8f69' : '#a5574a' }}
-              prefix={redisOk ? <DatabaseOutlined /> : <DatabaseOutlined />}
+              value={redisKnown ? (redisOk ? '正常' : '异常') : '未提供'}
+              valueStyle={{
+                color: !redisKnown ? '#8f8677' : redisOk ? '#7d8f69' : '#a5574a',
+              }}
+              prefix={<DatabaseOutlined />}
             />
           </Card>
         </Col>
@@ -244,16 +298,38 @@ export default function Health() {
                   <Tag color={backendOk ? 'success' : 'error'}>{health.status}</Tag>
                 </Descriptions.Item>
                 <Descriptions.Item label="数据库状态">
-                  <Tag color={databaseOk ? 'success' : 'error'}>{health.database}</Tag>
+                  <Tag color={!databaseKnown ? 'default' : databaseOk ? 'success' : 'error'}>
+                    {health.database || '未提供'}
+                  </Tag>
                 </Descriptions.Item>
                 <Descriptions.Item label="Redis 状态">
-                  <Tag color={redisOk ? 'success' : 'error'}>{health.redis}</Tag>
+                  <Tag color={!redisKnown ? 'default' : redisOk ? 'success' : 'error'}>
+                    {health.redis || '未提供'}
+                  </Tag>
+                </Descriptions.Item>
+                <Descriptions.Item label="图投影状态">
+                  <Space size={8}>
+                    <Tag color={graphMeta.color}>{graphMeta.label}</Tag>
+                    <Text type="secondary">{graphMeta.hint}</Text>
+                  </Space>
+                </Descriptions.Item>
+                <Descriptions.Item label="归档存储">
+                  {health.storage ? (
+                    <Space size={8}>
+                      <Tag color={health.storage.ok ? 'success' : 'error'}>
+                        {health.storage.ok ? '可写' : '异常'}
+                      </Tag>
+                      <Text code>{health.storage.backend || 'unknown'}</Text>
+                    </Space>
+                  ) : (
+                    <Text type="secondary">未提供</Text>
+                  )}
                 </Descriptions.Item>
                 <Descriptions.Item label="API 响应延迟">
                   {apiLatency ? `${apiLatency} ms` : 'N/A'}
                 </Descriptions.Item>
                 <Descriptions.Item label="API 地址">
-                  <Text code>/api/v1/health</Text>
+                  <Text code>/api/v1/system/health</Text>
                 </Descriptions.Item>
                 <Descriptions.Item label="Swagger 文档">
                   <a href="/docs" target="_blank" rel="noopener noreferrer">
@@ -287,7 +363,8 @@ export default function Health() {
                     <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                       <span>
                         <Tag color={c.status === 'ok' ? 'success' : 'error'}>{c.time}</Tag>
-                        API: {c.status} | DB: {c.database} | Redis: {c.redis}
+                        API: {c.status} | DB: {c.database || '-'} | Redis: {c.redis || '-'} | 图:{' '}
+                        {(GRAPH_META[c.graph || 'unknown'] || GRAPH_META.unknown).label}
                       </span>
                       <Text type="secondary">{c.latency > 0 ? `${c.latency}ms` : '-'}</Text>
                     </div>
@@ -315,7 +392,9 @@ export default function Health() {
           >
             <Row gutter={[12, 12]}>
               {[
-                { path: 'GET /health', desc: '健康检查' },
+                { path: 'GET /health', desc: '公开探活（整体状态 + 图投影三态）' },
+                { path: 'GET /health/ready', desc: '就绪探针（依赖不可用时 503）' },
+                { path: 'GET /api/v1/system/health', desc: '登录后健康明细（DB/Redis/存储/并发）' },
                 { path: 'GET /api/v1/agents', desc: '智能体列表' },
                 { path: 'POST /api/v1/intents', desc: '提交意图' },
                 { path: 'GET /api/v1/tasks', desc: '任务列表' },
@@ -326,7 +405,7 @@ export default function Health() {
                 { path: 'WS /api/v1/ws', desc: 'WebSocket 实时推送' },
               ].map((ep) => (
                 <Col xs={24} sm={12} md={8} key={ep.path}>
-                  <Card size="small" bodyStyle={{ padding: '10px 16px' }}>
+                  <Card size="small" styles={{ body: { padding: '10px 16px' } }}>
                     <Text code style={{ fontSize: 13 }}>
                       {ep.path}
                     </Text>

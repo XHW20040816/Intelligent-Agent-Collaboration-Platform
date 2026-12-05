@@ -95,10 +95,14 @@ services:
       AGENT_HOST: "0.0.0.0"
       # 注册给平台的端点前缀，launch_agents.py 按端口拼成 {base}:{port}
       AGENT_ENDPOINT_BASE: "http://agents"
+      # 复用 backend 镜像会继承 WEB_CONCURRENCY=4；agent 内部用
+      # uvicorn.run(app_object)，workers>1 会直接 SystemExit(1)，必须覆盖成 1。
+      WEB_CONCURRENCY: "1"
       # 首次注册用共享令牌；注册成功后 Agent 使用专属令牌并落盘到 agent_state，
       # 后续重启不再依赖共享令牌。模型调用统一走后端 LLM 代理。
+      # 刻意不注入 AGENT_TASK_TOKEN：它是编排器调用 /task 的共享凭据，
+      # 下发到每个 Agent 会让任一实例被攻破后横向驱动其他 Agent。
       AGENT_TOKEN: ${AGENT_TOKEN:-}
-      AGENT_TASK_TOKEN: ${AGENT_TASK_TOKEN:-}
       AGENT_STATE_DIR: /workspace/.agent_state
       PRO_AUTOGEN_ENABLED: ${PRO_AUTOGEN_ENABLED:-false}
       PRO_CREWAI_ENABLED: ${PRO_CREWAI_ENABLED:-false}

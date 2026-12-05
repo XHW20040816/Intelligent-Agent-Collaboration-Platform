@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+
 import pytest
+from fastapi import HTTPException
 
 from app.api.deps import check_system_health
 from app.api.v1.router import health as versioned_health
+from app.api.v1.system import system_health
 from app.main import app, health, health_live, health_ready, lifespan
 
 
@@ -54,8 +58,39 @@ async def test_health_reports_database_and_redis(monkeypatch):
     # 并发占用是运行时快照，只断言结构存在
     assert {"tasks", "subtasks", "evidence"} <= set(result["concurrency"])
 
-    assert await health() == {"status": "ok"}
+    # 公开 /health 额外如实上报图投影三态（disabled / in-cluster / managed）
+    assert await health() == {"status": "ok", "graph": result["graph"]}
     assert await versioned_health() == {"status": "ok"}
+
+
+@pytest.mark.asyncio
+async def test_system_health_requires_login_and_hides_storage_details(monkeypatch):
+    async def healthy_redis():
+        return True, "connected"
+
+    monkeypatch.setattr("app.api.deps.engine", FakeEngine())
+    monkeypatch.setattr("app.api.deps.redis_health_check", healthy_redis)
+    monkeypatch.setattr(
+        "app.services.storage.storage_health",
+        lambda: {
+            "backend": "oss",
+            "ok": True,
+            "bucket": "should-not-leak",
+            "endpoint": "oss-cn-hangzhou.aliyuncs.com",
+        },
+    )
+
+    anonymous = SimpleNamespace(state=SimpleNamespace(user=None))
+    with pytest.raises(HTTPException) as exc:
+        await system_health(anonymous)
+    assert exc.value.status_code == 401
+
+    request = SimpleNamespace(state=SimpleNamespace(user={"id": 1, "role": "user"}))
+    payload = await system_health(request)
+    assert payload["database"] == "connected"
+    assert payload["redis"] == "connected"
+    assert payload["graph"] in {"disabled", "in-cluster", "managed"}
+    assert payload["storage"] == {"backend": "oss", "ok": True}
 
 
 @pytest.mark.asyncio

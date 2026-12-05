@@ -587,7 +587,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 async def health():
     # 与 /api/v1/health 一致：公开探活只返回整体状态，不泄露内部组件细节。
     result = await check_system_health()
-    return {"status": result.get("status", "unknown")}
+    return {"status": result.get("status", "unknown"), "graph": result.get("graph", "unknown")}
 
 
 @app.get("/health/live")
@@ -616,5 +616,6 @@ async def health_ready(response: Response):
         "status": "ready" if ready else "not_ready",
         "instance": instance_id(),
         "workload": workload_kind(),
+        "graph": result.get("graph", "unknown"),
     }
 

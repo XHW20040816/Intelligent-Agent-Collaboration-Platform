@@ -34,12 +34,30 @@ from app.models.task import Task as TaskModel
 router = APIRouter(prefix="/executions", tags=["executions"])
 
 
+async def _task_accessible(db: AsyncSession, task: TaskModel, user: dict) -> bool:
+    """任务本身和其关联项目都必须属于当前用户（管理员除外）。
+
+    项目转交只改 Project.owner_id，历史 Task.owner_id 仍是原 owner；只看
+    task.owner_id 会让原 owner 继续 start/resume，把新 owner 的项目目录
+    当成自己的执行上下文。
+    """
+    if not can_access_owned(task.owner_id, user):
+        return False
+    if task.intent_id:
+        intent = await db.get(Intent, task.intent_id)
+        if intent is not None and intent.project_id:
+            project = await db.get(Project, intent.project_id)
+            if project is not None and not can_access_owned(project.owner_id, user):
+                return False
+    return True
+
+
 @router.post("/{task_id}/start")
 async def start_execution(task_id: str, request: Request, db: AsyncSession = Depends(get_db)):
     user = require_user(request)
     result = await db.execute(select(TaskModel).where(TaskModel.id == task_id))
     task = result.scalar_one_or_none()
-    if not task or not can_access_owned(task.owner_id, user):
+    if not task or not await _task_accessible(db, task, user):
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status == "running":
         # 已经在跑（含双击的第二次请求）：409 而不是 400，语义上是"冲突"而非参数错误
@@ -101,7 +119,7 @@ async def resume_execution(task_id: str, request: Request, db: AsyncSession = De
     user = require_user(request)
     result = await db.execute(select(TaskModel).where(TaskModel.id == task_id))
     task = result.scalar_one_or_none()
-    if not task or not can_access_owned(task.owner_id, user):
+    if not task or not await _task_accessible(db, task, user):
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status == "running":
         raise HTTPException(status_code=409, detail="任务正在执行中，请稍后再试")
@@ -280,7 +298,7 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
     # 1. 检查任务是否存在且状态允许取消
     result = await db.execute(select(TaskModel).where(TaskModel.id == task_id))
     task = result.scalar_one_or_none()
-    if not task or not can_access_owned(task.owner_id, user):
+    if not task or not await _task_accessible(db, task, user):
         raise HTTPException(status_code=404, detail="Task not found")
     if task.status not in ("pending", "running"):
         raise HTTPException(status_code=400, detail=f"Task status is {task.status}, cannot cancel")

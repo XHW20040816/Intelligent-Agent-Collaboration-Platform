@@ -77,7 +77,7 @@ async def sync_ontology_event(payload: dict) -> dict:
         )
         if payload.get("article_id"):
             await tx.run(
-                "MERGE (a:KnowledgeArticle {article_id: $article_id}) "
+                "MERGE (a:KnowledgeArticle {article_id: $article_id, owner_id: $owner_id}) "
                 "MERGE (c:Concept {concept_id: $concept_id, owner_id: $owner_id}) "
                 "MERGE (c)-[:DESCRIBED_BY]->(a)",
                 article_id=str(payload["article_id"]),
@@ -86,7 +86,7 @@ async def sync_ontology_event(payload: dict) -> dict:
             )
         if payload.get("evidence_id"):
             await tx.run(
-                "MERGE (e:Evidence {evidence_id: $evidence_id}) "
+                "MERGE (e:Evidence {evidence_id: $evidence_id, owner_id: $owner_id}) "
                 "MERGE (c:Concept {concept_id: $concept_id, owner_id: $owner_id}) "
                 "MERGE (c)-[:SUPPORTED_BY]->(e)",
                 evidence_id=str(payload["evidence_id"]),
@@ -95,7 +95,7 @@ async def sync_ontology_event(payload: dict) -> dict:
             )
         if payload.get("project_id"):
             await tx.run(
-                "MERGE (p:Project {project_id: $project_id}) "
+                "MERGE (p:Project {project_id: $project_id, owner_id: $owner_id}) "
                 "MERGE (c:Concept {concept_id: $concept_id, owner_id: $owner_id}) "
                 "MERGE (c)-[:MENTIONED_IN]->(p)",
                 project_id=str(payload["project_id"]),
@@ -250,44 +250,60 @@ async def rebuild_graph_projection(batch_size: int = 200) -> dict:
             (await db.execute(select(KnowledgeArticle))).scalars().all()
         )
 
-    concept_rows = [
-        {
-            "concept_id": c.id,
-            "name": c.name,
-            "domain": c.domain or "",
-            "definition": c.definition or "",
-        }
-        for c in concepts
-    ]
-    article_rows: list[dict] = []
-    evidence_rows: list[dict] = []
+    concept_by_id = {c.id: c for c in concepts}
+    # 图里的所有节点都以 (业务 id, owner_id) 为复合键。重建时不能只按 id
+    # MERGE：concept_id 相同但属于不同用户的文章会被挂到同一节点，之后
+    # trace_concept 按 owner 过滤反而查不到，或者跨 owner 看到别人的标题。
+    concept_rows: dict[tuple[str, str], dict] = {}
+    article_rows: dict[tuple[str, str], dict] = {}
+    evidence_rows: dict[tuple[str, str], dict] = {}
     described_by: list[dict] = []
     supported_by: list[dict] = []
     for a in articles:
-        article_rows.append(
-            {"article_id": a.id, "title": a.title, "owner_id": a.owner_id}
-        )
+        owner_id = a.owner_id or ""
+        article_rows[(a.id, owner_id)] = {
+            "article_id": a.id,
+            "title": a.title,
+            "owner_id": owner_id,
+        }
         for cid in a.concept_ids or []:
+            concept = concept_by_id.get(cid)
+            if concept is None:
+                # 概念主数据已删除：不要在图里凭空造一个空概念节点
+                continue
+            concept_rows[(cid, owner_id)] = {
+                "concept_id": cid,
+                "name": concept.name,
+                "domain": concept.domain or "",
+                "definition": concept.definition or "",
+                "owner_id": owner_id,
+            }
             described_by.append(
-                {"concept_id": cid, "article_id": a.id, "owner_id": a.owner_id}
+                {"concept_id": cid, "article_id": a.id, "owner_id": owner_id}
             )
         for eid in a.evidence_ids or []:
-            evidence_rows.append({"evidence_id": eid})
+            evidence_rows[(eid, owner_id)] = {
+                "evidence_id": eid,
+                "owner_id": owner_id,
+            }
             for cid in a.concept_ids or []:
-                supported_by.append({"concept_id": cid, "evidence_id": eid})
+                if cid in concept_by_id:
+                    supported_by.append(
+                        {"concept_id": cid, "evidence_id": eid, "owner_id": owner_id}
+                    )
 
     try:
         async with _get_driver().session() as session:
             for rows, stmt in (
-                (concept_rows, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id}) SET c.name = r.name, c.domain = r.domain, c.definition = r.definition"),
-                (article_rows, "UNWIND $rows AS r MERGE (a:KnowledgeArticle {article_id: r.article_id}) SET a.title = r.title"),
-                (evidence_rows, "UNWIND $rows AS r MERGE (e:Evidence {evidence_id: r.evidence_id})"),
+                (list(concept_rows.values()), "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id, owner_id: r.owner_id}) SET c.name = r.name, c.domain = r.domain, c.definition = r.definition"),
+                (list(article_rows.values()), "UNWIND $rows AS r MERGE (a:KnowledgeArticle {article_id: r.article_id, owner_id: r.owner_id}) SET a.title = r.title"),
+                (list(evidence_rows.values()), "UNWIND $rows AS r MERGE (e:Evidence {evidence_id: r.evidence_id, owner_id: r.owner_id})"),
             ):
                 for i in range(0, len(rows), batch_size):
                     await session.run(stmt, rows=rows[i : i + batch_size])
             for rows, stmt in (
-                (described_by, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id}) MERGE (a:KnowledgeArticle {article_id: r.article_id}) MERGE (c)-[:DESCRIBED_BY]->(a)"),
-                (supported_by, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id}) MERGE (e:Evidence {evidence_id: r.evidence_id}) MERGE (c)-[:SUPPORTED_BY]->(e)"),
+                (described_by, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id, owner_id: r.owner_id}) MERGE (a:KnowledgeArticle {article_id: r.article_id, owner_id: r.owner_id}) MERGE (c)-[:DESCRIBED_BY]->(a)"),
+                (supported_by, "UNWIND $rows AS r MERGE (c:Concept {concept_id: r.concept_id, owner_id: r.owner_id}) MERGE (e:Evidence {evidence_id: r.evidence_id, owner_id: r.owner_id}) MERGE (c)-[:SUPPORTED_BY]->(e)"),
             ):
                 for i in range(0, len(rows), batch_size):
                     await session.run(stmt, rows=rows[i : i + batch_size])
@@ -364,15 +380,90 @@ def _autogen_model_client(model_config):
     return OpenAIChatCompletionClient(**kwargs)
 
 
+_NEG_VERDICT_EN = (
+    "NOT APPROVED",
+    "NOT_APPROVED",
+    "NOTAPPROVED",
+    # 真实审查者用过 "CHANGES REQUESTED（不能输出 APPROVED）"：
+    # 只匹配 APPROVED 会把它算成通过，必须先命中这里的否定式。
+    "CHANGES REQUESTED",
+    "CHANGE REQUESTED",
+    "CHANGES_REQUESTED",
+    "REQUEST CHANGES",
+    "NEEDS REVISION",
+    "NOT READY",
+    "CANNOT APPROVE",
+    "CANNOT OUTPUT APPROVED",
+    "DO NOT APPROVE",
+    "REJECT",
+    "REVISE",
+)
+_NEG_VERDICT_ZH = (
+    "不予通过",
+    "不通过",
+    "未通过",
+    "不批准",
+    "不可批准",
+    "不建议通过",
+    "拒绝",
+    "驳回",
+    "暂不通过",
+    "暂不 APPROVED",
+    "暂不APPROVED",
+    "不能输出 APPROVED",
+    "不能输出APPROVED",
+    "不能通过",
+    "需修订",
+    "需补充",
+    "待修订",
+    "待补充",
+)
+
+
+def _is_negative_verdict(segment: str) -> bool:
+    upper = segment.upper()
+    return any(k in upper for k in _NEG_VERDICT_EN) or any(
+        k in segment for k in _NEG_VERDICT_ZH
+    )
+
+
+def _is_positive_verdict(segment: str) -> bool:
+    return "APPROVED" in segment.upper() or "通过" in segment or "批准" in segment
+
+
 def _review_accepted(review_text: str) -> bool:
-    """审查结论判定：APPROVED 或肯定性"通过"；"不予通过/不通过/REJECT"视为拒绝。"""
-    text = review_text or ""
-    upper = text.upper()
-    if "APPROVED" in upper:
-        return True
-    if "REJECT" in upper or "不予通过" in text or "不通过" in text:
+    """审查结论判定：先看"结论/判定"行，再退到最后一行，最后才全文兜底。
+
+    两次踩坑：
+    1. 先判 "APPROVED" 再判否定词，导致 "NOT APPROVED" 被算通过；
+    2. 否定词全文扫描，正文里的 "暂不包含/暂不做项" 会把
+       "## 结论：APPROVED" 误判为拒绝。
+    结论必须由结论句决定，正文只作为没有结论句时的兜底。
+    """
+    text = str(review_text or "")
+    cleaned = (
+        text.replace("无需修订", "")
+        .replace("无需补充", "")
+        .replace("暂不做", "")
+        .replace("暂不包含", "")
+    )
+    lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
+    verdict_lines: list[str] = []
+    for line in lines:
+        upper = line.upper()
+        if "结论" in line or "判定" in line or "CONCLUSION" in upper:
+            verdict_lines.append(line)
+            break
+    if not verdict_lines and lines:
+        verdict_lines.append(lines[-1])
+    for segment in verdict_lines:
+        if _is_negative_verdict(segment):
+            return False
+        if _is_positive_verdict(segment):
+            return True
+    if _is_negative_verdict(cleaned):
         return False
-    return "通过" in text
+    return _is_positive_verdict(cleaned)
 
 
 def _usage_from_autogen_messages(messages: list) -> dict:
@@ -400,16 +491,47 @@ def _transcript_from_autogen_messages(messages: list) -> list[dict]:
 
 
 def _autogen_termination(rounds_limit: int):
-    """群聊终止条件：只有审查者的 APPROVED 才算通过。
+    """群聊终止条件：审查者给出**肯定式**通过才结束。
+
+    不能直接用 TextMentionTermination("APPROVED")：它只做子串匹配，
+    审查者说 "NOT APPROVED / 暂不 APPROVED / REVISE" 时也会命中，
+    群聊在第一轮就终止，并且与 _review_accepted 一起把否定结论算成通过。
+    这里复用同一套判定逻辑，保证"终止"和"验收"口径一致。
 
     不限来源时，规划者正文里只要出现 APPROVED（模板化输出、模型复述要求都
-    可能带上），群聊会在第一个发言后就结束：rounds=0、缺审查意见，
-    accepted 因为拿不到审查者文本而被算成 False —— 有方案却被判"没通过"。
+    可能带上），群聊会在第一个发言后就结束：rounds=0、缺审查意见。
     """
-    from autogen_agentchat.conditions import MaxMessageTermination, TextMentionTermination
+    from autogen_agentchat.base import TerminationCondition
+    from autogen_agentchat.conditions import MaxMessageTermination
+    from autogen_agentchat.messages import StopMessage
 
-    approve = TextMentionTermination("APPROVED", sources=[_AUTOGEN_REVIEWER])
-    return approve | MaxMessageTermination(max_messages=2 * rounds_limit + 2)
+    class _ReviewerApprovedTermination(TerminationCondition):
+        def __init__(self) -> None:
+            self._terminated = False
+
+        @property
+        def terminated(self) -> bool:
+            return self._terminated
+
+        async def __call__(self, messages) -> StopMessage | None:
+            for message in messages:
+                if getattr(message, "source", "") != _AUTOGEN_REVIEWER:
+                    continue
+                content = getattr(message, "content", "")
+                if isinstance(content, str) and _review_accepted(content):
+                    self._terminated = True
+                    return StopMessage(
+                        content="审查者确认通过",
+                        source="_ReviewerApprovedTermination",
+                    )
+            return None
+
+        async def reset(self) -> None:
+            self._terminated = False
+
+    return _ReviewerApprovedTermination() | MaxMessageTermination(
+        max_messages=2 * rounds_limit + 2
+    )
 
 
 async def _plan_with_autogen(
@@ -422,8 +544,8 @@ async def _plan_with_autogen(
 ) -> dict:
     """真实 AutoGen AgentChat：规划者/审查者 RoundRobin 群聊讨论。
 
-    终止条件：审查者输出 APPROVED（TextMentionTermination）或达到最大轮次
-    上限（MaxMessageTermination，规划者+审查者各一条记一轮）。
+    终止条件：审查者给出肯定式通过（复用 ``_review_accepted``）或达到最大
+    轮次上限（MaxMessageTermination，规划者+审查者各一条记一轮）。
     ``client_factory`` 只为测试注入可回放的模型客户端，生产路径不传。
     """
     from autogen_agentchat.agents import AssistantAgent

@@ -225,6 +225,30 @@ async def resolve_registered_agent_config(db) -> ModelConfig | None:
     return primary
 
 
+async def resolve_agent_config_by_id(db, agent_id: str) -> ModelConfig | None:
+    """按 Agent id 解析"它自己"注册的模型配置；取不到时返回 None 由调用方回退。
+
+    令牌里带 agent_id 却仍用"第一个注册的模型"，等于给低成本 Agent 开了
+    借用最贵模型的通道（成本与模型策略越权）。这里按 id 精确取，并把其余
+    Agent 作为故障转移候选。
+    """
+    if not agent_id:
+        return None
+
+    from app.models.agent import Agent
+
+    agent = await db.get(Agent, agent_id)
+    if agent is None or not (agent.model or "").strip():
+        return None
+    config = resolve_model_config(agent)
+    if config is None:
+        return None
+    config.fallbacks = [
+        c for c in await _registered_agent_configs(db) if c.agent_id != str(agent.id)
+    ]
+    return config
+
+
 async def resolve_first_agent_config(db) -> ModelConfig:
     """解析意图解析用的模型配置。
 

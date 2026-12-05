@@ -332,7 +332,9 @@ def _wait_job(namespace: str, name: str, timeout: int) -> None:
     raise ReleaseError(f"迁移 Job {name} 在 {timeout}s 内未完成")
 
 
-def deploy(namespace: str, overlay: str, timeout: int = 600) -> dict[str, Any]:
+def deploy(
+    namespace: str, overlay: str, timeout: int = 600, baseline_out: str = ""
+) -> dict[str, Any]:
     """发布：记录基线 → apply → 等数据平面 → 重投迁移 Job → 等迁移 → 等滚动。
 
     顺序不是随意排的：
@@ -340,8 +342,19 @@ def deploy(namespace: str, overlay: str, timeout: int = 600) -> dict[str, Any]:
        （spec 不可变）；
     2. 迁移 Job 要等数据平面就绪后**再重投一次**，否则它会在数据库还没起来时
        把 backoffLimit 烧光，之后任何等待都等不到 complete。
+
+    基线必须在 apply 之前落盘：apply/迁移/滚动任一步失败都会抛异常，
+    如果等函数成功返回后再写，失败时回滚步骤就拿不到基线。
     """
     baseline = snapshot_deployments(namespace)
+    if baseline_out:
+        snap = Path(baseline_out)
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap.write_text(
+            json.dumps({"baseline": baseline}, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        print(f"回滚基线已写入: {snap}")
     kubectl("delete", "job", "iacp-migrate", "-n", namespace, "--ignore-not-found")
     kubectl("apply", "-k", overlay)
     waited = _wait_data_plane(namespace, timeout)
@@ -420,7 +433,9 @@ def main(argv: list[str]) -> int:
 
     try:
         if args.action == "deploy":
-            result: dict[str, Any] = deploy(args.namespace, args.overlay, args.timeout)
+            result: dict[str, Any] = deploy(
+                args.namespace, args.overlay, args.timeout, args.baseline_out
+            )
         elif args.action == "snapshot":
             result = {"baseline": snapshot_deployments(args.namespace)}
         else:

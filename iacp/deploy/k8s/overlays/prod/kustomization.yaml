@@ -30,20 +30,82 @@ images:
     newTag: REPLACE_WITH_GIT_SHA
 
 patches:
-  # Neo4j 在生产一律用托管实例：社区版没有因果集群，集群内起再多副本也只是
-  # 多个互不同步的库。base 里 NEO4J_URI 指向集群内 Service，这里必须改成托管
-  # 地址（Aura 形如 neo4j+s://<instance>.databases.neo4j.io），并把
-  # NEO4J_MANAGED 置 true——前置校验会拒绝"声明托管、地址却指向集群内"的组合。
+  # Neo4j 是**只读知识图投影**，不是主链路硬依赖：
+  #   意图解析 → DAG 编排 → 多智能体执行 → 自愈 → RAG/LLMWiki 都不经过图。
+  # 因此生产默认落到"关闭"态（NEO4J_ENABLED=false，URI 留空），
+  # 预检把它降为 info 而不是阻断项；关闭态下同步 Worker 空转，
+  # 图写入在入图前直接 soft-skip，不会进入断路器失败统计。
+  #
+  # 需要图能力时改用 overlays/prod-managed-graph（托管实例），或
+  # overlays/local（集群内只读投影）。社区版没有因果集群，集群内起多副本
+  # 只会得到几个互不同步的库，不能当成高可用。
   - target:
       kind: ConfigMap
       name: iacp-config
     patch: |-
       - op: replace
+        path: /data/NEO4J_ENABLED
+        value: "false"
+      - op: replace
         path: /data/NEO4J_MANAGED
-        value: "true"
+        value: "false"
       - op: replace
         path: /data/NEO4J_URI
-        value: REPLACE_WITH_MANAGED_NEO4J_URI
+        value: ""
+      # 生产不部署 infra-dev：Redis/Kafka 必须是托管实例。这里保留占位符，
+      # 由 deploy-k8s.yml 用仓库 Secrets 替换；缺失时 preflight 直接阻断，
+      # 而不是让 API 连到不存在的 redis/kafka Service 后 CrashLoop。
+      - op: replace
+        path: /data/REDIS_URL
+        value: REPLACE_WITH_REDIS_URL
+      - op: replace
+        path: /data/KAFKA_BOOTSTRAP_SERVERS
+        value: REPLACE_WITH_KAFKA_BOOTSTRAP_SERVERS
+      - op: replace
+        path: /data/KAFKA_SECURITY_PROTOCOL
+        value: REPLACE_WITH_KAFKA_SECURITY_PROTOCOL
+      # 域名和 CORS 同源：避免 HTTPS 页面被浏览器按 CORS 拦掉
+      - op: replace
+        path: /data/CORS_ORIGINS
+        value: https://REPLACE_WITH_PROD_DOMAIN
+  # 生产 Ingress 必须启用 TLS；证书 Secret 由部署方提前创建（cert-manager 或手工）。
+  # ssl-redirect 让 80 端口只做跳转，避免 HttpOnly+Secure Cookie 走明文。
+  - target:
+      kind: Ingress
+      name: iacp
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: REPLACE_WITH_PROD_DOMAIN
+      - op: add
+        path: /spec/tls
+        value:
+          - hosts:
+              - REPLACE_WITH_PROD_DOMAIN
+            secretName: iacp-tls
+      - op: add
+        path: /metadata/annotations/nginx.ingress.kubernetes.io~1ssl-redirect
+        value: "true"
+  # 共享上传卷声明 RWX，但 base 不写 storageClassName（本地/云端不同）。
+  # 生产必须显式指定支持 RWX 的存储类（NAS/EFS/Filestore/CephFS）；
+  # 留占位符是为了让 preflight 的 no_placeholders 在 apply 前直接拦住，
+  # 而不是等 PVC 永远 Pending 才回头查。
+  - target:
+      kind: PersistentVolumeClaim
+      name: iacp-uploads
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: REPLACE_WITH_RWX_STORAGE_CLASS
+  # 备份卷同样要求 RWX：CronJob 会被调度到任意节点，未来也可能把备份 Job
+  # 拆成多个并行任务；用 RWO 云盘时换个节点就挂不上，现象是 Job 一直 Pending。
+  - target:
+      kind: PersistentVolumeClaim
+      name: iacp-backups
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: REPLACE_WITH_RWX_STORAGE_CLASS
   # 私有仓库拉取凭据：目标集群里先创建同名 Secret
   #   kubectl create secret docker-registry regcred -n iacp \
   #     --docker-server=ghcr.io --docker-username=<user> --docker-password=<token>

@@ -151,6 +151,24 @@ async def _enforce_rate_limit(agent_id: str) -> None:
         raise HTTPException(status_code=503, detail="模型调用限流服务暂不可用，请稍后重试")
 
 
+async def _resolve_proxy_config(db, agent_id: str):
+    """令牌里的 agent_id 决定用哪套模型配置；取不到才回退默认配置。
+
+    只校验 type 就按"第一个注册的模型"调用，会让任一被攻破的低成本 Agent
+    借用后端最贵的模型，绕过"便宜 Agent 配便宜模型"的成本策略。
+    """
+    if agent_id:
+        try:
+            from app.core.llm_client import resolve_agent_config_by_id
+
+            bound = await resolve_agent_config_by_id(db, agent_id)
+        except Exception:  # noqa: BLE001 - 取不到就按默认配置继续
+            bound = None
+        if bound is not None:
+            return bound
+    return await resolve_registered_agent_config(db)
+
+
 @router.post("/chat")
 async def agent_chat(
     data: ChatRequest,
@@ -164,7 +182,7 @@ async def agent_chat(
     if agent_id:
         await _enforce_rate_limit(agent_id)
 
-    config = await resolve_registered_agent_config(db)
+    config = await _resolve_proxy_config(db, agent_id)
     if config is None:
         raise HTTPException(status_code=503, detail="后端尚未注册可用的模型配置")
 
@@ -219,7 +237,7 @@ async def agent_chat_completions(
     if agent_id:
         await _enforce_rate_limit(agent_id)
 
-    config = await resolve_registered_agent_config(db)
+    config = await _resolve_proxy_config(db, agent_id)
     if config is None:
         raise HTTPException(status_code=503, detail="后端尚未注册可用的模型配置")
 

@@ -37,9 +37,13 @@ async def verify_audit_chain(
 async def purge_audit_logs(
     days: int = Query(..., ge=1, le=3650),
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(require_permission("audit:read")),
+    user: dict = Depends(require_permission("audit:purge")),
 ):
-    """按保留期清理审计日志（仅从链头截断），并刷新校验锚点。"""
+    """按保留期清理审计日志（仅从链头截断），并刷新校验锚点。
+
+    清空是不可逆操作，不能复用 audit:read：审计员可以看日志，但不应能
+    在发现异常后把证据删掉。该权限只授予 admin（或显式授予的自定义角色）。
+    """
     from app.core import audit
     from app.services import audit_chain
 

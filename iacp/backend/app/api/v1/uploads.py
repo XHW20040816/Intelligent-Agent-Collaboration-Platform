@@ -342,11 +342,22 @@ async def complete_upload(session_id: str, request: Request, db: AsyncSession = 
 
 @router.post("/{session_id}/abort")
 async def abort_upload(session_id: str, request: Request, db: AsyncSession = Depends(get_db)):
+    from app.core.redis_client import acquire_lock, release_lock
+
     user = require_user(request)
-    session = await _get_owned_session(db, session_id, user)
-    if session.status == "completed":
-        raise HTTPException(status_code=409, detail="会话已完成，不能放弃")
-    session.status = "aborted"
-    await db.commit()
-    await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
-    return {"id": session_id, "status": "aborted"}
+    # 与 complete 共用同一把会话锁：否则 abort 可以在 complete 已经拼装、
+    # 即将建项目的窗口里把状态改成 aborted，最后出现"已放弃但项目已创建"。
+    lock_key = f"upload:complete:{session_id}"
+    lock_token = await acquire_lock(lock_key, ttl_seconds=60, retry_times=1)
+    if lock_token is None:
+        raise HTTPException(status_code=409, detail="该上传会话正在完成中，请稍后再试")
+    try:
+        session = await _get_owned_session(db, session_id, user)
+        if session.status == "completed":
+            raise HTTPException(status_code=409, detail="会话已完成，不能放弃")
+        session.status = "aborted"
+        await db.commit()
+        await asyncio.to_thread(shutil.rmtree, _chunks_dir(session.id), True)
+        return {"id": session_id, "status": "aborted"}
+    finally:
+        await release_lock(lock_key, lock_token)

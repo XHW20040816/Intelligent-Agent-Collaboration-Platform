@@ -19,6 +19,11 @@ if os.environ.get("TEST_DATABASE_URL"):
 if os.environ.get("TEST_REDIS_URL"):
     os.environ["REDIS_URL"] = os.environ["TEST_REDIS_URL"]
 
+# 测试不依赖外网：HuggingFace 模型加载只走本地缓存。否则网络不可用时，
+# SentenceTransformer 的元数据检查会无限挂起（模型已在本地 HF 缓存）。
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
 from app.config import settings
 
 

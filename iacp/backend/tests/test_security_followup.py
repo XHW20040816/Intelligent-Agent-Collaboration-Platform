@@ -106,18 +106,21 @@ def test_knowledge_organize_has_quota():
     assert "submit_organize_limit" in _src("config.py")
 
 
-# ── 中危 7：refresh 轮换宽限 ───────────────────────────────────────
+# ── 中危 7：refresh 重放检测 ───────────────────────────────────────
 
-def test_refresh_rotation_has_bounded_grace():
+def test_refresh_rotation_detects_reuse():
     service = _src("services/auth_service.py")
-    assert "refresh_rotation_grace_seconds" in service
     assert "rotated_at" in service
-    assert '"refresh_token": ""' in service, "宽限分支不得覆盖 refresh Cookie"
+    assert "检测到 refresh token 重放" in service
     model = _src("models/refresh_token.py")
     assert "rotated_at = Column(DateTime, nullable=True)" in model
-    assert "refresh_rotation_grace_seconds" in _src("config.py")
-    # 强制撤销不得留宽限
+    # 重放时撤销该用户全部活跃 refresh token，同时覆盖旧 token 本身
+    assert "RefreshToken.user_id == user.id" in service
+    assert "RefreshToken.revoked.is_(False)" in service
     assert ".values(revoked=True, rotated_at=None)" in service
+    # 兼容旧部署保留配置键，但不再有宽限分支
+    assert "refresh_rotation_grace_seconds" in _src("config.py")
+    assert '"refresh_token": ""' not in service
 
 
 # ── 中危 8：测试库隔离 ─────────────────────────────────────────────
@@ -155,6 +158,20 @@ def test_chunk_upload_streams_body():
     assert "async for piece in request.stream():" in src
     assert "body = await request.body()" not in src
     assert "received_bytes > limit" in src
+
+
+def test_multi_file_upload_rejects_protected_dirs():
+    projects = _src("api/v1/projects.py")
+    assert "_check_archive_member(f.filename)" in projects
+    assert '"node_modules"' in projects
+
+
+def test_typecheck_never_executes_project_local_tsc():
+    sandbox = _src("core/sandbox.py")
+    assert 'shutil.which("tsc")' in sandbox
+    # 只允许全局 tsc，不能再拼 node_modules/.bin 或 node_modules/typescript
+    assert 'node_modules" / "typescript' not in sandbox
+    assert 'node_modules" / ".bin' not in sandbox
 
 
 def test_origin_guard_no_host_trust_in_production():

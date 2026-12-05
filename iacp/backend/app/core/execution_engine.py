@@ -24,6 +24,7 @@ from app.core.ioa_protocol import Performative, create_envelope, validate_envelo
 from app.core.knowledge_base import ingest_evidence
 from app.core.llm_client import (
     chat_completion_with_config,
+    resolve_agent_config_by_id,
     resolve_first_agent_config,
     resolve_model_config,
     resolve_registered_agent_config,
@@ -1713,8 +1714,18 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
     # Agent 进程、HTTP 传输和日志里都不会出现 api_key。未注册模型时保持原
     # 行为（Agent 读取本地 .env），兼容纯本地开发。
     _pro_llm_proxy: dict | None = None
+    _llm_agent_id = subtask.agent_id or (agent.id if agent else "")
     try:
-        _cfg = await resolve_registered_agent_config(db)
+        # 与代理侧保持同一口径：优先用执行该子任务的 Agent 自己的模型配置，
+        # 取不到才回退到默认（第一个可用）配置；否则下发给 Agent 的 model 名
+        # 与代理实际调用的模型会不一致。
+        _cfg = (
+            await resolve_agent_config_by_id(db, _llm_agent_id)
+            if _llm_agent_id
+            else None
+        )
+        if _cfg is None:
+            _cfg = await resolve_registered_agent_config(db)
     except Exception as exc:  # noqa: BLE001 - 未注册模型时由 Agent 本地配置兜底
         logger.warning(f"[LLM] 解析前端注册模型配置失败: {exc}")
         _cfg = None
@@ -1724,7 +1735,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         _pro_llm_proxy = {
             "token": create_agent_llm_token(
                 subtask.task_id,
-                subtask.agent_id or (agent.id if agent else ""),
+                _llm_agent_id,
                 settings.agent_llm_proxy_token_ttl,
             ),
             "model": _cfg.model,

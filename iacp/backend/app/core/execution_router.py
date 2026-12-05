@@ -61,6 +61,7 @@ def enqueue_pro_command(
 
     payload = {
         "task_id": task.id,
+        "owner_id": task.owner_id,
         "execution_id": task.execution_id,
         "runtime_profile": RUNTIME_PRO,
         "engine_version": task.engine_version or ENGINE_VERSIONS[RUNTIME_PRO],

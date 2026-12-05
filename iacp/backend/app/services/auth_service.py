@@ -466,13 +466,13 @@ async def recover_login(
 
 
 async def refresh(db: AsyncSession, refresh_token_str: str) -> dict:
-    """刷新 access_token。
+    """刷新 access_token，并检测 refresh 令牌重放。
 
-    轮换带短宽限：正常轮换产生的旧 token 在 ``refresh_rotation_grace_seconds``
-    秒内仍可换取一个新 access_token，但**不**再轮换 refresh token、也不覆盖
-    浏览器 Cookie。这样双标签页同时过期时，输掉的那一方不会收到 401 并被
-    前端清掉登录态；修改密码/注销/管理员重置的强制撤销不写 rotated_at，
-    因此不存在宽限窗口。
+    正常轮换会把旧 token 标记为 revoked 并写 rotated_at。之后任何再次使用
+    这个旧 token 的请求都视为重放（可能是攻击者拿到了旧值），撤销该用户
+    全部活跃 refresh token，强制所有会话重新登录。不做"宽限窗口内仍可换
+    access"的兼容：那会让被窃取的旧 token 在窗口内继续续命，而双标签页
+    的体验问题应由前端串行刷新解决，不应牺牲令牌轮换的安全语义。
     """
     try:
         payload = decode_token(refresh_token_str)
@@ -498,21 +498,23 @@ async def refresh(db: AsyncSession, refresh_token_str: str) -> dict:
     if user.status == "disabled":
         raise HTTPException(status_code=403, detail="账户已被禁用")
 
-    grace = settings.refresh_rotation_grace_seconds
-    elapsed = _seconds_since(rt.rotated_at) if grace > 0 else None
-    if rt.revoked and elapsed is not None and 0 <= elapsed <= grace:
-        user_out = UserOut.model_validate(user).model_copy(
-            update={"permissions": permissions_for_role(user.role)}
-        )
-        return {
-            "user": user_out,
-            "access_token": create_access_token(user.id, user.role, user.username),
-            # 空串让 auth 层不覆盖 refresh Cookie：浏览器里已是新 token
-            "refresh_token": "",
-            "token_type": "bearer",
-        }
-
     if rt.revoked:
+        if rt.rotated_at is not None:
+            # 正常轮换后的旧 token 被再次使用 = 重放。撤销该用户全部活跃
+            # refresh token，让被窃取的旧链无法继续续期；代价是所有会话
+            # 需要重新登录，这是检测到凭证泄露时的预期行为。
+            await db.execute(
+                update(RefreshToken)
+                .where(
+                    RefreshToken.user_id == user.id,
+                    RefreshToken.revoked.is_(False),
+                )
+                .values(revoked=True, rotated_at=None)
+            )
+            await db.commit()
+            logger.warning(
+                f"[Auth] 检测到 refresh token 重放，已撤销 user={user.id} 的全部会话"
+            )
         raise HTTPException(status_code=401, detail="Token 已被撤销")
     if _is_expired(rt.expires_at):
         raise HTTPException(status_code=401, detail="Token 已过期")

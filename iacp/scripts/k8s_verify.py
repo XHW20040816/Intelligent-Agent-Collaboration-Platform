@@ -78,8 +78,11 @@ def kubectl_json(*args: str) -> dict[str, Any]:
         raise ClusterError(f"kubectl {' '.join(args)} 返回不是 JSON: {exc}") from exc
 
 
-def check(name: str, ok: bool, detail: str) -> dict[str, Any]:
-    return {"name": name, "ok": bool(ok), "detail": detail}
+def check(
+    name: str, ok: bool, detail: str, severity: str = "error"
+) -> dict[str, Any]:
+    """一条断言。severity=info 表示只记录不阻断（例如生产默认关闭图投影）。"""
+    return {"name": name, "ok": bool(ok), "detail": detail, "severity": severity}
 
 
 def wait_workloads(namespace: str, timeout: int, required: tuple[str, ...] = APP_WORKLOADS):
@@ -275,6 +278,95 @@ def check_instance_identity(namespace: str) -> dict[str, Any]:
     )
 
 
+def check_encryption_key_consistency(namespace: str) -> dict[str, Any]:
+    """多副本必须共用同一个 ENCRYPTION_KEY。
+
+    该密钥用于加密 Agent API Key；不同副本密钥不一致时，A 副本写入的密文
+    在 B 副本解密会失败，表现为"随机 500 / 模型配置丢失"，且只在多副本路由到
+    另一台时出现。这里读取各工作负载**实际注入**的密钥指纹做一致性比对，
+    不改应用、不泄露明文。
+    """
+    try:
+        deployments = kubectl_json("get", "deployments", "-n", namespace).get("items", [])
+    except ClusterError as exc:
+        return check(
+            "encryption_key_consistent",
+            False,
+            f"读取 Deployments 失败（RBAC 受限则跳过）: {str(exc)[:160]}",
+            severity="info",
+        )
+    targets: list[str] = []
+    for deploy in deployments:
+        name = (deploy.get("metadata") or {}).get("name", "")
+        if name not in APP_WORKLOADS:
+            continue
+        template = ((deploy.get("spec") or {}).get("template") or {}).get("spec") or {}
+        for container in template.get("containers") or []:
+            for env in container.get("env") or []:
+                ref = (env.get("valueFrom") or {}).get("secretKeyRef") or {}
+                if env.get("name") == "ENCRYPTION_KEY" and ref.get("key") == "ENCRYPTION_KEY":
+                    targets.append(name)
+                    break
+    if not targets:
+        return check(
+            "encryption_key_consistent", False, "没有工作负载引用 ENCRYPTION_KEY", severity="info"
+        )
+
+    fingerprints: dict[str, str] = {}
+    for name in sorted(set(targets)):
+        try:
+            pods = kubectl_json(
+                "get", "pods", "-n", namespace, "-l", f"app={name}"
+            ).get("items", [])
+        except ClusterError as exc:
+            return check(
+                "encryption_key_consistent",
+                False,
+                f"读取 {name} Pod 失败（RBAC 受限则跳过）: {str(exc)[:160]}",
+                severity="info",
+            )
+        ready = [
+            p
+            for p in pods
+            if (p.get("status") or {}).get("phase") == "Running"
+            and all(c.get("ready") for c in (p.get("status") or {}).get("containerStatuses") or [])
+        ]
+        if not ready:
+            return check(
+                "encryption_key_consistent", False, f"{name} 没有就绪 Pod", severity="info"
+            )
+        pod = ready[0]["metadata"]["name"]
+        proc = kubectl(
+            "exec",
+            "-n",
+            namespace,
+            pod,
+            "--",
+            "sh",
+            "-c",
+            'printf %s "$ENCRYPTION_KEY" | sha256sum | cut -c1-12',
+            check=False,
+        )
+        if proc.returncode != 0:
+            return check(
+                "encryption_key_consistent",
+                False,
+                f"无法读取 {name}/{pod} 的密钥指纹（RBAC 受限则跳过）: "
+                f"{proc.stderr.strip()[:160]}",
+                severity="info",
+            )
+        fingerprints[name] = proc.stdout.strip().splitlines()[-1].strip()
+
+    unique = set(fingerprints.values())
+    return check(
+        "encryption_key_consistent",
+        len(unique) == 1,
+        "各副本密钥指纹: "
+        + ", ".join(f"{k}={v}" for k, v in sorted(fingerprints.items()))
+        + ("（一致）" if len(unique) == 1 else "（不一致，密文无法跨副本解密）"),
+    )
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Kubernetes 部署验证")
     parser.add_argument("--namespace", default="iacp")
@@ -285,6 +377,11 @@ def main(argv: list[str]) -> int:
         "--skip-instance-check",
         action="store_true",
         help="跳过 kubectl exec 的实例标识校验（受限 RBAC 环境）",
+    )
+    parser.add_argument(
+        "--skip-encryption-check",
+        action="store_true",
+        help="跳过 ENCRYPTION_KEY 跨副本一致性校验（受限 RBAC 环境）",
     )
     args = parser.parse_args(argv[1:])
 
@@ -312,13 +409,20 @@ def main(argv: list[str]) -> int:
         checks.append(check_grace_period(args.namespace))
         if not args.skip_instance_check:
             checks.append(check_instance_identity(args.namespace))
+        if not args.skip_encryption_check:
+            checks.append(check_encryption_key_consistency(args.namespace))
     except ClusterError as exc:
         print(f"验证中断: {exc}")
         return 2
 
-    failed = [c for c in checks if not c["ok"]]
+    failed = [
+        c for c in checks if not c["ok"] and c.get("severity", "error") == "error"
+    ]
     for item in checks:
-        mark = "PASS" if item["ok"] else "FAIL"
+        if item.get("severity") == "info":
+            mark = "INFO"
+        else:
+            mark = "PASS" if item["ok"] else "FAIL"
         print(f"[{mark}] {item['name']}: {item['detail']}")
 
     evidence = {

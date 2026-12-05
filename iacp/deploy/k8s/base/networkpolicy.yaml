@@ -1,9 +1,15 @@
-# 数据面网络隔离：只允许平台自身的业务 Pod 访问数据库/缓存/消息/图库与 Agent。
+# 数据面网络隔离：只允许平台自身的业务 Pod 访问数据库/缓存/消息/图库与 Agent，
+# 并收紧 API 的入站来源。
 #
 # 设计取舍：
-# - 只收紧数据面（PostgreSQL/Redis/Kafka/Neo4j/Agent）的入站，不收紧 API/Web 的
-#   入站——它们需要被集群外的 Ingress Controller / 负载均衡访问，而不同环境的
-#   控制器命名空间不同，硬编码会误伤。
+# - 数据面（PostgreSQL/Redis/Kafka/Neo4j/Agent）只放行平台自身业务 Pod；
+# - API 只放行 Ingress Controller 与集群内 Agent，其余来源一律拒绝：后端在
+#   TRUST_PROXY_HEADERS=true 时信任 X-Real-IP / X-Forwarded-For，若任意 Pod
+#   都能直连 Service，就能伪造请求头绕过登录限流与 IP 封禁。把"谁能进来"
+#   收敛到网络层之后，代理头的信任范围才真正成立。
+# - Ingress Controller 的命名空间按最常见的 ingress-nginx 写；如果你的控制器
+#   部署在别的命名空间（或用了别的 controller），改下方 namespaceSelector 的
+#   标签值，否则外网流量会被一起拒掉（现象是页面能开、接口全超时）。
 # - 不配置 egress 默认拒绝，避免 DNS/镜像仓库等依赖被误阻断；如需更严格的
 #   出站管控，请按实际集群的 DNS 与出口地址另行添加。
 apiVersion: networking.k8s.io/v1
@@ -111,3 +117,44 @@ spec:
           port: 8004
         - protocol: TCP
           port: 8005
+---
+# API 入站收敛：只允许 Ingress Controller 与集群内 Agent 访问 iacp-api:8000。
+#
+# 为什么不连 Web 一起收紧：前端只出静态资源，API 由 Ingress 按 /api、/health
+# 前缀直接分流到 iacp-api，前端 Pod 不反向代理后端，因此不需要额外放行。
+#
+# Agents 必须放行：launch_agents.py 用 PLATFORM_URL=http://iacp-api:8000/api/v1
+# 注册与心跳；漏掉这条会让 5 个 Agent 全部注册失败，表现为"Agent 不可用、
+# 任务静默降级为 LLM 兜底"，而不是明显的连接错误。
+#
+# kubelet 探针来自节点网络命名空间，主流 CNI（Calico/Cilium/Terway）对
+# 节点→Pod 的健康检查有内建放行；如果所用 CNI 严格按策略拦截，需要把
+# 节点网段加进 from，否则所有副本会因探针失败被反复重启。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iacp-api-ingress
+  namespace: iacp
+spec:
+  podSelector:
+    matchLabels:
+      app: iacp-api
+  policyTypes:
+    - Ingress
+  ingress:
+    # 1) Ingress Controller：集群外流量的唯一入口
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8000
+    # 2) Agent 注册/心跳/模型代理回连
+    - from:
+        - podSelector:
+            matchLabels:
+              app: iacp-agents
+      ports:
+        - protocol: TCP
+          port: 8000
