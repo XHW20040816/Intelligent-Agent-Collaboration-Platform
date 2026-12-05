@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import uuid
 
 from loguru import logger
@@ -238,6 +239,38 @@ async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: a
                 await _process_stream_message(r, stream, group, msg_id, fields, handler, topic)
 
 
+async def _assert_brokers_resolvable(consumer, topic: str) -> None:
+    """入组后校验元数据里的 broker 主机名能不能解析。
+
+    broker 的 advertised 地址一变（单副本时的 ``kafka-0.kafka`` 换成三副本的
+    headless 域名），长期运行的客户端会一直用缓存里的旧地址：aiokafka 只在
+    日志里刷 ``Unable connect to node with id 0: Name or service not known``，
+    ``getmany`` 照常返回空批、位点永不提交。心跳照写、readiness 通过、消费组
+    却一条消息都不动——和"启动时连不上"是同一类假活，只是发生在运行期。
+
+    这里解析失败就抛出，交给外层指数退避重连：重建 consumer 会从
+    bootstrap 重新拉元数据，地址随之刷新，不必人工重启 Pod。
+    """
+    cluster = getattr(getattr(consumer, "_client", None), "cluster", None)
+    brokers = getattr(cluster, "brokers", None)
+    if not callable(brokers):
+        return
+    loop = asyncio.get_running_loop()
+    bad: list[str] = []
+    for meta in brokers().values():
+        host = getattr(meta, "host", None)
+        if not host:
+            continue
+        try:
+            await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            bad.append(f"{host}: {exc}")
+    if bad:
+        raise EventBusUnavailable(
+            f"Kafka 元数据不可用（{topic}），broker 地址无法解析: {'; '.join(bad[:3])}"
+        )
+
+
 async def _kafka_consume(topic: str, group: str, consumer_id: str, handler, stop: asyncio.Event):
     from aiokafka import AIOKafkaConsumer
 
@@ -251,9 +284,12 @@ async def _kafka_consume(topic: str, group: str, consumer_id: str, handler, stop
         **_kafka_security_kwargs(),
     )
     await consumer.start()
-    consumer_health.mark(topic, True)
-    logger.info(f"[Bus] Kafka 已入组（topic={topic}，group={group}，consumer={consumer_id}）")
     try:
+        await _assert_brokers_resolvable(consumer, topic)
+        consumer_health.mark(topic, True)
+        logger.info(
+            f"[Bus] Kafka 已入组（topic={topic}，group={group}，consumer={consumer_id}）"
+        )
         while not stop.is_set():
             batch = await consumer.getmany(timeout_ms=int(settings.pro_worker_poll_seconds * 1000))
             for tp, messages in batch.items():

@@ -321,7 +321,14 @@ def scenario_hpa(namespace: str, target: str, timeout: int) -> list[dict[str, An
 # ── 场景 3：Kafka 积压消费与重平衡 ──────────────────────────────────
 
 
-def _kafka_exec(args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+def _kafka_exec(
+    args: list[str], stdin: str | None = None, pod: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """在某个 broker Pod 里执行 Kafka 命令行。
+
+    ``pod`` 可指定：做故障切换时不能借用被删掉的那个 broker 当跳板，
+    否则杀 broker 的瞬间命令行工具也跟着消失，断言会变成"连不上"而不是"降级可用"。
+    """
     return run(
         [
             "kubectl",
@@ -329,7 +336,7 @@ def _kafka_exec(args: list[str], stdin: str | None = None) -> subprocess.Complet
             "-i",
             "-n",
             _NS,
-            KAFKA_POD,
+            pod or KAFKA_POD,
             "--",
             f"{KAFKA_BIN}/{args[0]}",
             *args[1:],
@@ -339,6 +346,9 @@ def _kafka_exec(args: list[str], stdin: str | None = None) -> subprocess.Complet
 
 
 def _ensure_topic(topic: str) -> subprocess.CompletedProcess[str]:
+    # 副本数跟着 broker 数量走：三副本集群上建 RF=1 的主题，等于把后面要验证
+    # 的容错能力提前关掉了（写进去只有一份，杀 broker 也看不出差别）。
+    replication = min(3, max(1, len(_brokers()))) if _brokers() else 1
     return _kafka_exec(
         [
             "kafka-topics.sh",
@@ -351,13 +361,23 @@ def _ensure_topic(topic: str) -> subprocess.CompletedProcess[str]:
             "--partitions",
             "3",
             "--replication-factor",
-            "1",
+            str(replication),
         ]
     )
 
 
-def _produce(topic: str, count: int, prefix: str) -> subprocess.CompletedProcess[str]:
-    """灌消息：内容只需是合法信封，消费端解析失败也会提交位点，LAG 照样归零。"""
+def _produce(
+    topic: str,
+    count: int,
+    prefix: str,
+    acks: str | None = None,
+    pod: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """灌消息：内容只需是合法信封，消费端解析失败也会提交位点，LAG 照样归零。
+
+    ``acks="all"`` 用于多副本场景：只写 leader（默认 acks=1）时，broker 挂掉
+    会丢消息，但生产者照样返回成功，"降级仍可写"就成了假结论。
+    """
     lines = []
     for i in range(count):
         envelope = {
@@ -371,6 +391,9 @@ def _produce(topic: str, count: int, prefix: str) -> subprocess.CompletedProcess
             "payload": {"task_id": f"runtime-verify-{prefix}-{i}", "probe": True},
         }
         lines.append(json.dumps(envelope, ensure_ascii=False))
+    extra: list[str] = []
+    if acks:
+        extra = ["--producer-property", f"acks={acks}"]
     return _kafka_exec(
         [
             "kafka-console-producer.sh",
@@ -378,8 +401,10 @@ def _produce(topic: str, count: int, prefix: str) -> subprocess.CompletedProcess
             "localhost:9092",
             "--topic",
             topic,
+            *extra,
         ],
         stdin="\n".join(lines) + "\n",
+        pod=pod,
     )
 
 
@@ -650,18 +675,285 @@ def scenario_kafka(namespace: str, topic: str, group: str, timeout: int) -> list
     return checks
 
 
+# ── 场景 4：多副本与 broker 故障切换 ────────────────────────────────
+
+
+def _brokers() -> list[int]:
+    """当前注册到集群的 broker id 列表。"""
+    proc = _kafka_exec(
+        ["kafka-broker-api-versions.sh", "--bootstrap-server", "localhost:9092"]
+    )
+    ids = {int(m) for m in re.findall(r"\(id: (\d+)", proc.stdout)}
+    return sorted(ids)
+
+
+def _field(line: str, name: str) -> str:
+    match = re.search(rf"{name}: ([^\s\t]+)", line)
+    return match.group(1) if match else ""
+
+
+def _describe_topic(topic: str, pod: str | None = None) -> list[dict[str, Any]]:
+    """解析 `kafka-topics --describe`：每个分区一条（leader、副本、ISR）。"""
+    proc = _kafka_exec(
+        [
+            "kafka-topics.sh",
+            "--bootstrap-server",
+            "localhost:9092",
+            "--describe",
+            "--topic",
+            topic,
+        ],
+        pod=pod,
+    )
+    rows: list[dict[str, Any]] = []
+    for line in proc.stdout.splitlines():
+        if "Partition:" not in line:
+            continue
+        partition = _field(line, "Partition")
+        if not partition.isdigit():
+            continue
+        replicas = _field(line, "Replicas").split(",")
+        isr = _field(line, "Isr").split(",")
+        leader = _field(line, "Leader")
+        rows.append(
+            {
+                "partition": int(partition),
+                "leader": int(leader) if leader.lstrip("-").isdigit() else -1,
+                "replicas": [int(x) for x in replicas if x.lstrip("-").isdigit()],
+                "isr": [int(x) for x in isr if x.lstrip("-").isdigit()],
+            }
+        )
+    return sorted(rows, key=lambda r: r["partition"])
+
+
+def _consume(
+    topic: str, count: int, timeout_ms: int = 30000, pod: str | None = None
+) -> int:
+    """从头读消息，返回读到的条数。"""
+    proc = _kafka_exec(
+        [
+            "kafka-console-consumer.sh",
+            "--bootstrap-server",
+            "localhost:9092",
+            "--topic",
+            topic,
+            "--from-beginning",
+            "--max-messages",
+            str(count),
+            "--timeout-ms",
+            str(timeout_ms),
+        ],
+        pod=pod,
+    )
+    return len([line for line in proc.stdout.splitlines() if line.strip()])
+
+
+def _under_replicated(pod: str | None = None) -> list[str]:
+    proc = _kafka_exec(
+        [
+            "kafka-topics.sh",
+            "--bootstrap-server",
+            "localhost:9092",
+            "--describe",
+            "--under-replicated-partitions",
+        ],
+        pod=pod,
+    )
+    return [line.strip() for line in proc.stdout.splitlines() if "Partition:" in line]
+
+
+def scenario_kafka_ha(namespace: str, topic: str, timeout: int) -> list[dict[str, Any]]:
+    """杀一个 broker：断言 leader 迁移、降级仍可读写、恢复后 ISR 归位。
+
+    这个场景证明的是"三副本真的在同步"，而不是"清单里写了 replicas: 3"：
+    副本没同步时 ISR 会一直小于 3，杀 broker 后分区直接不可用；副本同步了但
+    NetworkPolicy 没放行 9093，三个 broker 会一起选不出 leader，Pod 却都是 Ready。
+    """
+    checks: list[dict[str, Any]] = []
+    brokers = _brokers()
+    checks.append(
+        check("kafka_three_brokers", len(brokers) == 3, f"已注册 broker id={brokers}")
+    )
+    if len(brokers) != 3:
+        return checks
+
+    # 每次从干净主题开始：残留消息会让"读回多少条"这个断言失去意义
+    _kafka_exec(
+        ["kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--delete", "--topic", topic]
+    )
+    deadline = time.time() + 60
+    while time.time() < deadline and _describe_topic(topic):
+        time.sleep(3)
+    created = _kafka_exec(
+        [
+            "kafka-topics.sh",
+            "--bootstrap-server",
+            "localhost:9092",
+            "--create",
+            "--topic",
+            topic,
+            "--partitions",
+            "3",
+            "--replication-factor",
+            "3",
+        ]
+    )
+    checks.append(
+        check(
+            "kafka_topic_rf3_created",
+            created.returncode == 0,
+            (created.stdout or created.stderr).strip()[:200],
+        )
+    )
+
+    deadline = time.time() + timeout
+    rows: list[dict[str, Any]] = []
+    while time.time() < deadline:
+        rows = _describe_topic(topic)
+        if rows and all(len(r["isr"]) == 3 for r in rows):
+            break
+        time.sleep(5)
+    checks.append(
+        check(
+            "kafka_isr_full",
+            bool(rows) and all(len(r["isr"]) == 3 for r in rows),
+            "; ".join(
+                f"p{r['partition']} leader={r['leader']} replicas={r['replicas']} isr={r['isr']}"
+                for r in rows
+            )
+            or "主题没有分区信息",
+        )
+    )
+    if not rows or not all(len(r["isr"]) == 3 for r in rows):
+        return checks
+
+    # 挑一个真的在带分区的 broker：删掉 leader 才能观察到选主
+    victim = rows[0]["leader"]
+    led_before = {r["partition"] for r in rows if r["leader"] == victim}
+    checks.append(
+        check(
+            "kafka_victim_has_leadership",
+            bool(led_before),
+            f"选中 broker {victim}，它负责分区 {sorted(led_before)}",
+        )
+    )
+    if not led_before:
+        return checks
+
+    # 后续所有命令行都从"不会被删的 broker"上跑：借被删的那个当跳板时，
+    # exec 会随着 Pod 消失而失败，看起来像"集群不可用"，其实是测量方式错了。
+    runner = next((f"kafka-{b}" for b in brokers if b != victim), f"kafka-{victim}")
+
+    deleted = run(["kubectl", "delete", "pod", f"kafka-{victim}", "-n", namespace])
+    checks.append(
+        check(
+            "kafka_broker_killed",
+            deleted.returncode == 0,
+            f"删除 kafka-{victim}: {(deleted.stdout or deleted.stderr).strip()[:160]}",
+        )
+    )
+
+    deadline = time.time() + timeout
+    after: list[dict[str, Any]] = []
+    while time.time() < deadline:
+        after = _describe_topic(topic, pod=runner)
+        by_partition = {r["partition"]: r for r in after}
+        if all(
+            by_partition.get(p) and by_partition[p]["leader"] != victim for p in led_before
+        ):
+            break
+        time.sleep(5)
+    by_partition = {r["partition"]: r for r in after}
+    migrated = {
+        p: by_partition[p]["leader"] for p in led_before if p in by_partition
+    }
+    checks.append(
+        check(
+            "kafka_leader_failover",
+            bool(migrated) and all(v != victim for v in migrated.values()),
+            f"broker {victim} 挂掉后，原分区 {sorted(led_before)} 的新 leader={migrated}",
+        )
+    )
+
+    # acks=all + min.insync.replicas=2：只剩 2 个副本时写入仍然成功，如果副本
+    # 压根没同步（ISR<2），这一步会失败——这正是"三副本形同虚设"的表现。
+    produced = _produce(topic, 120, "ha", acks="all", pod=runner)
+    checks.append(
+        check(
+            "kafka_writes_with_broker_down",
+            produced.returncode == 0,
+            f"acks=all 写入 120 条: {(produced.stdout or produced.stderr).strip()[:160] or '成功'}",
+        )
+    )
+    got = _consume(topic, 120, timeout_ms=60000, pod=runner)
+    checks.append(
+        check(
+            "kafka_reads_with_broker_down",
+            got >= 120,
+            f"降级期间从最早位点读回 {got}/120 条",
+        )
+    )
+
+    recovered = run(
+        [
+            "kubectl",
+            "wait",
+            "--for=condition=ready",
+            f"pod/kafka-{victim}",
+            "-n",
+            namespace,
+            f"--timeout={timeout}s",
+        ]
+    )
+    checks.append(
+        check(
+            "kafka_broker_recovered",
+            recovered.returncode == 0,
+            f"kafka-{victim} 重新 Ready: {(recovered.stdout or recovered.stderr).strip()[:160]}",
+        )
+    )
+
+    deadline = time.time() + timeout
+    restored: list[dict[str, Any]] = []
+    while time.time() < deadline:
+        restored = _describe_topic(topic, pod=runner)
+        if restored and all(len(r["isr"]) == 3 for r in restored):
+            break
+        time.sleep(5)
+    checks.append(
+        check(
+            "kafka_isr_restored",
+            bool(restored) and all(len(r["isr"]) == 3 for r in restored),
+            "; ".join(f"p{r['partition']} isr={r['isr']}" for r in restored)
+            or "主题没有分区信息",
+        )
+    )
+    under = _under_replicated(pod=runner)
+    checks.append(
+        check(
+            "kafka_no_under_replicated",
+            not under,
+            f"欠副本分区 {len(under)} 个" + (f": {under[:3]}" if under else ""),
+        )
+    )
+    return checks
+
+
 _NS = "iacp"
 
 
 def main(argv: list[str]) -> int:
     global _NS
     parser = argparse.ArgumentParser(description="集群运行时验证")
-    parser.add_argument("scenario", choices=["rollback", "hpa", "kafka", "all"])
+    parser.add_argument(
+        "scenario", choices=["rollback", "hpa", "kafka", "kafka-ha", "all"]
+    )
     parser.add_argument("--namespace", default="iacp")
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--hpa-target", default="iacp-api")
     parser.add_argument("--kafka-topic", default="iacp.execution.requested")
     parser.add_argument("--kafka-group", default="iacp-pro")
+    parser.add_argument("--kafka-ha-topic", default="iacp.ha.check")
     parser.add_argument("--json-out", default="")
     args = parser.parse_args(argv[1:])
     _NS = args.namespace
@@ -677,6 +969,10 @@ def main(argv: list[str]) -> int:
                 scenario_kafka(
                     args.namespace, args.kafka_topic, args.kafka_group, args.timeout
                 )
+            )
+        if args.scenario in {"kafka-ha", "all"}:
+            checks.extend(
+                scenario_kafka_ha(args.namespace, args.kafka_ha_topic, args.timeout)
             )
     except (ClusterError, ReleaseError) as exc:
         print(f"验证中断: {exc}")

@@ -89,3 +89,43 @@ async def test_consume_reconnects_when_loop_exits_without_stop(monkeypatch):
     await asyncio.wait_for(task, timeout=5)
 
     assert calls >= 2
+
+
+class _Meta:
+    def __init__(self, host: str) -> None:
+        self.host = host
+
+
+class _FakeConsumer:
+    """只提供 _assert_brokers_resolvable 需要的形状（broker 元数据）。"""
+
+    def __init__(self, hosts: list[str]) -> None:
+        self._client = type(
+            "Client",
+            (),
+            {"cluster": type("Cluster", (), {"brokers": lambda _self: {
+                0: _Meta(hosts[0]),
+                **{i + 1: _Meta(h) for i, h in enumerate(hosts[1:])},
+            }})()},
+        )()
+
+
+@pytest.mark.asyncio
+async def test_unresolvable_broker_address_triggers_reconnect():
+    """broker 地址解析不了时必须抛错重连，而不是"入组了但一条都消费不到"。
+
+    实测场景：单副本时 advertised.listeners 是 kafka-0.kafka，改成三副本的
+    headless 域名后，已经运行中的客户端仍用缓存里的旧地址。aiokafka 只在日志
+    里刷 "Unable connect to node with id 0"，getmany 一直返回空批，位点不提交，
+    心跳仍报 consumers=2/2。这里把它变成可重连的显式失败。
+    """
+    consumer = _FakeConsumer(["kafka-0.kafka-headless.invalid", "localhost"])
+    with pytest.raises(bus.EventBusUnavailable) as exc:
+        await bus._assert_brokers_resolvable(consumer, "topic-x")
+    assert "无法解析" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_resolvable_brokers_pass_preflight():
+    consumer = _FakeConsumer(["localhost", "127.0.0.1"])
+    await bus._assert_brokers_resolvable(consumer, "topic-x")
