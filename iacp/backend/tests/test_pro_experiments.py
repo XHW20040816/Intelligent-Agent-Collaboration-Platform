@@ -211,6 +211,68 @@ async def test_plan_with_review_real_autogen_backend(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_autogen_planner_approval_does_not_end_groupchat():
+    """规划者输出里带 APPROVED 不能终止群聊——只有审查者的发言能。
+
+    这是探针在集群里跑出来的真实缺陷：终止条件不限定来源时，规划者的模板化
+    正文（"……APPROVED"）会在第一条消息后就结束 RoundRobin 群聊，结果是
+    rounds=0、审查意见为空、accepted=False，看起来像"方案没通过审查"，
+    实际是审查者根本没被叫到。既有用例都把 _plan_with_autogen 打桩，
+    所以没暴露。
+    """
+    autogen_ext_replay = pytest.importorskip("autogen_ext.models.replay")
+    from autogen_core.models import CreateResult, RequestUsage
+
+    from app.pro import extensions
+
+    def reply(text: str) -> object:
+        return CreateResult(
+            finish_reason="stop",
+            content=text,
+            usage=RequestUsage(prompt_tokens=8, completion_tokens=8),
+            cached=False,
+        )
+
+    client = autogen_ext_replay.ReplayChatCompletionClient(
+        [
+            # 规划者的正文里带 APPROVED——这正是触发缺陷的输入
+            reply("阶段一：确认输入\n阶段二：执行\n阶段三：归档\nAPPROVED"),
+            # 审查者给出通过结论
+            reply("审查结论：结构与完整性满足要求，无阻塞问题。APPROVED"),
+        ]
+    )
+    result = await extensions._plan_with_autogen(
+        "验证群聊链路",
+        "背景",
+        _FakeModelConfig(),
+        rounds_limit=2,
+        budget_chars=2000,
+        client_factory=lambda _config: client,
+    )
+    assert result["backend"] == "autogen-agentchat"
+    assert result["rounds"] >= 1, "审查者必须真的发过言"
+    assert result["accepted"] is True, "审查者说了 APPROVED 就该判通过"
+    assert result["model_calls"] >= 2, "规划者+审查者各至少一次模型调用"
+    assert [t["source"] for t in result["transcript"]].count("iacp_reviewer") >= 1
+
+
+@pytest.mark.asyncio
+async def test_autogen_builtin_termination_only_listens_to_reviewer():
+    """终止条件必须显式限定来源；这条断言防止有人把 sources 删掉。"""
+    pytest.importorskip("autogen_agentchat")
+    from app.pro import extensions
+
+    termination = extensions._autogen_termination(2)
+    parts = list(getattr(termination, "_conditions", (termination,)))
+    text_conditions = [p for p in parts if type(p).__name__ == "TextMentionTermination"]
+    assert text_conditions, "终止条件里必须保留 APPROVED 文本判定"
+    assert all(
+        list(getattr(cond, "_sources", []) or []) == [extensions._AUTOGEN_REVIEWER]
+        for cond in text_conditions
+    ), "APPROVED 只应在审查者发言里生效"
+
+
+@pytest.mark.asyncio
 async def test_plan_with_review_disabled_falls_back_builtin(monkeypatch):
     from app.pro import extensions
 
