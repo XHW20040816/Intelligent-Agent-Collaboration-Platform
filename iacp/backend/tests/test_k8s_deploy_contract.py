@@ -93,8 +93,8 @@ def test_prod_overlay_uses_registry_and_pull_secret():
     images = {item["name"]: item for item in kustomization["images"]}
     assert images["iacp-backend"]["newName"].startswith("registry.")
     # 私有仓库必须注入 imagePullSecrets，否则 Pod 卡在 ImagePullBackOff
-    patch = kustomization["patches"][0]["patch"]
-    assert "imagePullSecrets" in patch and "regcred" in patch
+    patches = " ".join(str(item.get("patch", "")) for item in kustomization["patches"])
+    assert "imagePullSecrets" in patches and "regcred" in patches
 
 
 def test_local_overlay_adapts_to_kind_constraints():
@@ -399,3 +399,74 @@ def test_bad_release_uses_actual_container_name():
     assert 'jsonpath={.spec.template.spec.containers[0].name}' in script
     assert "f\"{container}={repo}:{BAD_TAG}\"" in script, "镜像要按容器名替换"
     assert 'rollback_exercised' in script, "坏版本没生效时要显式判失败，不能静默放行回滚断言"
+
+
+# ─── 弹性：缩容窗口与节点容量 ──────────────────────────────────────────
+
+
+def test_hpa_declares_scale_down_window():
+    """缩容窗口必须在清单里显式声明，并且验证脚本读的是同一个值。
+
+    吃默认值 300s 的问题是没人对它负责：改大改小都不会有人发现，而它决定了
+    压测结束后多久回收副本（成本）与流量抖动时会不会反复横跳（稳定性）。
+    "验证脚本自己写死一个 300"同样不行——清单改了、验证不跟着改，两边就漂了。
+    """
+    docs = [d for d in load_docs(BASE / "hpa.yaml") if d.get("kind") == "HorizontalPodAutoscaler"]
+    assert docs, "hpa.yaml 里没有 HPA"
+    for doc in docs:
+        behavior = doc["spec"].get("behavior") or {}
+        scale_down = behavior.get("scaleDown") or {}
+        assert scale_down.get("stabilizationWindowSeconds", 0) >= 60, (
+            f"HPA/{doc['metadata']['name']} 未声明缩容稳定窗口"
+        )
+        assert (behavior.get("scaleUp") or {}).get("stabilizationWindowSeconds") == 0, (
+            "扩容应当立即生效：积压上来时等一个稳定窗口只会让人排队"
+        )
+
+    verify = (DEPLOY.parent.parent / "scripts" / "k8s_runtime_verify.py").read_text(encoding="utf-8")
+    assert "stabilizationWindowSeconds" in verify, "验证脚本必须从 HPA 读取窗口，而不是写死"
+    assert "hpa_scale_down" in verify, "只有扩容断言等于只验了一半"
+
+
+def test_cluster_preflight_runs_before_deploy():
+    """云端差异必须在 apply 之前判掉，而不是 10 分钟后报"等 postgres 超时"。"""
+    deploy_wf = (WORKFLOWS / "deploy-k8s.yml").read_text(encoding="utf-8")
+    assert "k8s_cluster_preflight.py" in deploy_wf
+    assert deploy_wf.index("k8s_cluster_preflight.py") < deploy_wf.index(
+        "k8s_release.py deploy"
+    ), "体检必须在发布之前"
+    runtime_wf = (WORKFLOWS / "k8s-runtime.yml").read_text(encoding="utf-8")
+    assert "k8s_cluster_preflight.py" in runtime_wf, (
+        "体检脚本必须有一处真跑过（kind 上），否则它只是没执行过的 YAML 旁边的一段代码"
+    )
+    remote = (DEPLOY.parent.parent / "scripts" / "k8s_remote_release.py").read_text(encoding="utf-8")
+    assert "cluster_preflight" in remote, "凭据驱动的演练也必须走同一份体检"
+
+
+def test_neo4j_managed_mode_is_expressed_in_prod():
+    """托管 Neo4j 是生产形态：声明了托管，地址就不能还指向集群内 Service。"""
+    cm = find_doc(OVERLAYS / "prod" / "kustomization.yaml", "Kustomization")
+    patch_text = yaml.dump(cm, allow_unicode=True)
+    assert "NEO4J_MANAGED" in patch_text and "NEO4J_URI" in patch_text, (
+        "prod overlay 必须覆盖 Neo4j 形态：社区版没有因果集群，生产只能托管"
+    )
+    assert any("NEO4J_MANAGED" in str(doc) for doc in load_docs(BASE / "configmap.yaml"))
+
+
+def test_neo4j_rebuild_uses_runtime_writer():
+    """重建不能另写一套 Cypher：重建路径与运行路径一分叉，重建就等于造假。"""
+    source = (DEPLOY.parent.parent / "scripts" / "neo4j_rebuild.py").read_text(encoding="utf-8")
+    assert "sync_ontology_event" in source
+    assert "MERGE (" not in source, "重建脚本不应自带 MERGE 语句"
+
+
+def test_node_scale_job_uses_multinode_kind():
+    """节点级扩容要真多节点：单节点集群里没有"补一个节点"这回事。"""
+    runtime_wf = (WORKFLOWS / "k8s-runtime.yml").read_text(encoding="utf-8")
+    assert "node-scale" in runtime_wf
+    assert "k8s_node_scale.py" in runtime_wf
+    kind_config = yaml.safe_load((DEPLOY / "test" / "kind-multinode.yaml").read_text(encoding="utf-8"))
+    workers = [n for n in kind_config["nodes"] if n.get("role") == "worker"]
+    assert len(workers) >= 2, "至少两个 worker 才能验证容量不足与扩容后分散"
+    script = (DEPLOY.parent.parent / "scripts" / "k8s_node_scale.py").read_text(encoding="utf-8")
+    assert "Insufficient" in script, "必须断言 Pending 的原因是容量不足，而不是别的"

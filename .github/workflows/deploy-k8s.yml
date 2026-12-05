@@ -111,6 +111,18 @@ jobs:
           echo "--- 渲染出的镜像 ---"
           kustomize build . | grep -E "^\s+image:" | sort -u
 
+      - name: 发布前集群体检
+        working-directory: iacp
+        run: |
+          # 云端集群与 kind 的差异不会以"环境错"出现，而是伪装成业务错：
+          # 没默认 StorageClass → PVC 一直 Pending；缺 regcred → 全员
+          # ImagePullBackOff；清单里 REPLACE_WITH_* 没换 → 拉一个不存在的镜像。
+          # 这些都在 apply 之前判掉，避免 10 分钟后收一句"等 postgres 超时"。
+          python scripts/k8s_cluster_preflight.py \
+            --overlay "deploy/k8s/overlays/${OVERLAY}" \
+            --namespace "$NAMESPACE" \
+            --json-out "../k8s-evidence/cluster-preflight.json"
+
       - name: 发布（记录回滚基线）
         working-directory: iacp
         run: |

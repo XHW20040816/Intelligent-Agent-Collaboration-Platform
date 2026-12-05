@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-12-05T07:17:31.797547+00:00",
+  "passed": 5,
+  "total": 5,
+  "ok": true,
+  "checks": [
+    {
+      "name": "worker_nodes",
+      "ok": true,
+      "detail": "可调度 worker 2 个: ['iacp-sched-worker', 'iacp-sched-worker2']"
+    },
+    {
+      "name": "capacity_bottleneck",
+      "ok": true,
+      "detail": "单节点可分配 24000m，每 Pod 请求 14400m：Running=1 Pending=1；Pending 原因=Unschedulable: 0/3 nodes are available: 1 Insufficient cpu, 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 1 node(s) were unschedulable. preemption: 0/3 nodes are available: 1 No preemption victims found for incoming pod, 2 Preemption is not helpful for scheduling."
+    },
+    {
+      "name": "reschedule_after_capacity",
+      "ok": true,
+      "detail": "放开 iacp-sched-worker2 后 5s 内 2 个副本全部 Running（上限 180s）"
+    },
+    {
+      "name": "spread_across_nodes",
+      "ok": true,
+      "detail": "副本落在节点 ['iacp-sched-worker', 'iacp-sched-worker2']（应各占一个：单节点装不下两个）"
+    },
+    {
+      "name": "no_pod_on_control_plane",
+      "ok": true,
+      "detail": "两个副本只落在 worker 上（iacp-sched-worker / iacp-sched-worker2）"
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 {
-  "checked_at": "2026-12-04T22:47:38.175200+00:00",
+  "checked_at": "2026-12-05T07:15:43.687106+00:00",
   "namespace": "iacp",
   "scenario": "hpa",
-  "passed": 3,
+  "passed": 5,
   "failed": 0,
   "checks": [
     {
@@ -19,6 +19,16 @@
       "name": "hpa_scaling_active",
       "ok": true,
       "detail": "ScalingActive=True"
+    },
+    {
+      "name": "hpa_scaledown_window_declared",
+      "ok": true,
+      "detail": "HPA spec.behavior.scaleDown.stabilizationWindowSeconds=300（本次等待按 300s 执行）"
+    },
+    {
+      "name": "hpa_scale_down",
+      "ok": true,
+      "detail": "2 → 1 副本，撤压后 407s 回收（稳定窗口 300s，理论最早 300s，留 20% 采样余量）"
     }
   ]
 }

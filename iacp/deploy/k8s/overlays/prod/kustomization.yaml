@@ -30,6 +30,20 @@ images:
     newTag: REPLACE_WITH_GIT_SHA
 
 patches:
+  # Neo4j 在生产一律用托管实例：社区版没有因果集群，集群内起再多副本也只是
+  # 多个互不同步的库。base 里 NEO4J_URI 指向集群内 Service，这里必须改成托管
+  # 地址（Aura 形如 neo4j+s://<instance>.databases.neo4j.io），并把
+  # NEO4J_MANAGED 置 true——前置校验会拒绝"声明托管、地址却指向集群内"的组合。
+  - target:
+      kind: ConfigMap
+      name: iacp-config
+    patch: |-
+      - op: replace
+        path: /data/NEO4J_MANAGED
+        value: "true"
+      - op: replace
+        path: /data/NEO4J_URI
+        value: REPLACE_WITH_MANAGED_NEO4J_URI
   # 私有仓库拉取凭据：目标集群里先创建同名 Secret
   #   kubectl create secret docker-registry regcred -n iacp \
   #     --docker-server=ghcr.io --docker-username=<user> --docker-password=<token>

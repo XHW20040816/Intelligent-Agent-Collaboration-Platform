@@ -164,6 +164,9 @@ class Settings(BaseSettings):
     # AutoGen/CrewAI 等扩展子流程的单次超时（秒），超时降级内置实现
     pro_extension_timeout_seconds: int = 120
     neo4j_enabled: bool = False
+    # true = 图库由托管服务（Aura / 企业版集群）提供，集群内不再部署 StatefulSet。
+    # 社区版没有因果集群，多副本只能靠外部托管，这个开关决定清单与配置是否自洽。
+    neo4j_managed: bool = False
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_user: str = "neo4j"
     neo4j_password: str = ""
