@@ -636,3 +636,23 @@ def test_runtime_verify_has_orchestrator_scenario():
         encoding="utf-8"
     )
     assert "编排器端到端" in workflow, "CI 步骤名要写明覆盖编排器链路"
+
+
+def test_orchestrator_probe_waits_for_agent_registration():
+    """全新集群 Agent 靠心跳自注册，探针必须等，不能查一次就判失败。
+
+    本地集群 Agent 早已注册，所以这个竞态只在 CI 全新集群暴露过：
+    agents=[] 导致意图解析拿不到模型配置，探针 2/6 直接失败。
+    """
+    probe = (Path(__file__).resolve().parents[2] / "scripts/orchestrator_e2e_probe.py").read_text(
+        encoding="utf-8"
+    )
+    assert "AGENT_REGISTER_WAIT_SECONDS" in probe, "必须有 Agent 注册等待窗口"
+    assert "await asyncio.sleep(AGENT_REGISTER_POLL_SECONDS)" in probe, "必须轮询等待心跳"
+    assert "while True:" in probe
+    # 没等到 Agent 就提前退出，避免级联无意义失败
+    assert "if not agent:" in probe and "return 1" in probe
+    runtime = (Path(__file__).resolve().parents[2] / "scripts/k8s_runtime_verify.py").read_text(
+        encoding="utf-8"
+    )
+    assert "PROBE_AGENT_WAIT_SECONDS" in runtime, "CI 要把等待窗口传进 Pod"

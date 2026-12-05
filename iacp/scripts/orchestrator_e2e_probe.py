@@ -38,6 +38,9 @@ import httpx
 PLATFORM = os.environ.get("PLATFORM_URL", "http://127.0.0.1:8000/api/v1")
 WAIT_SECONDS = int(os.environ.get("PROBE_WAIT_SECONDS", "360"))
 POLL_SECONDS = float(os.environ.get("PROBE_POLL_SECONDS", "5"))
+# 全新集群里 Agent 靠 30s 心跳自注册，等待窗口要覆盖多个心跳周期
+AGENT_REGISTER_WAIT_SECONDS = int(os.environ.get("PROBE_AGENT_WAIT_SECONDS", "180"))
+AGENT_REGISTER_POLL_SECONDS = float(os.environ.get("PROBE_AGENT_POLL_SECONDS", "5"))
 
 USERNAME = os.environ.get("PROBE_ADMIN_USERNAME", "e2e_orchestrator_admin")
 PASSWORD = os.environ.get("PROBE_ADMIN_PASSWORD", "E2eProbe2026x")
@@ -145,20 +148,30 @@ class Probe:
         这是此前链表都没起来的真正闸门：未经审批的 Agent 不会被任何任务匹配到，
         即使 endpoint 已经注册好。
         """
-        resp = await client.get("/agents", headers=headers, params={"page_size": 100})
-        body = resp.json() if resp.status_code == 200 else {}
-        items = body.get("items") if isinstance(body, dict) else body
-        if not isinstance(items, list):
-            items = []
-        target = next(
-            (a for a in items if a.get("type") == agent_type and a.get("endpoint")),
-            None,
-        )
+        # Agent 自注册靠 30s 心跳，全新集群里 Pod 刚起时 /agents 还是空的。
+        # 本地集群早就注册好，所以这个竞态只在 CI 全新集群暴露过一次。
+        wait_deadline = time.monotonic() + AGENT_REGISTER_WAIT_SECONDS
+        target = None
+        items: list = []
+        while True:
+            resp = await client.get("/agents", headers=headers, params={"page_size": 100})
+            body = resp.json() if resp.status_code == 200 else {}
+            items = body.get("items") if isinstance(body, dict) else body
+            if not isinstance(items, list):
+                items = []
+            target = next(
+                (a for a in items if a.get("type") == agent_type and a.get("endpoint")),
+                None,
+            )
+            if target is not None or time.monotonic() >= wait_deadline:
+                break
+            await asyncio.sleep(AGENT_REGISTER_POLL_SECONDS)
         if target is None:
             self.check(
                 f"{agent_type}_registered",
                 False,
-                f"未找到带 endpoint 的 {agent_type}；agents={[a.get('name') for a in items][:6]}",
+                f"等待 {AGENT_REGISTER_WAIT_SECONDS}s 后仍未找到带 endpoint 的 "
+                f"{agent_type}；agents={[a.get('name') for a in items][:6]}",
             )
             return {}
         before = target.get("status")
@@ -413,7 +426,11 @@ async def main() -> int:
             print(json.dumps(p.report(), ensure_ascii=False, indent=2))
             return 1
 
-        await p.approve_agents(client, headers, "doc_agent")
+        agent = await p.approve_agents(client, headers, "doc_agent")
+        if not agent:
+            # 没 Agent 就别再建意图/任务了，否则级联一堆无意义失败
+            print(json.dumps(p.report(), ensure_ascii=False, indent=2))
+            return 1
 
         intent = await p.create_intent(client, headers)
         if not intent.get("id"):
