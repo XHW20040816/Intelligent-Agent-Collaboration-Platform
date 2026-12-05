@@ -578,3 +578,16 @@ def test_openai_compat_endpoint_is_routed():
         "Agent 侧的 base_url 拼的是 {PLATFORM_URL}/llm/v1，路径对不上就是 404"
     )
     assert "/llm/chat" in paths, "原有简化端点要继续可用"
+
+
+def test_proxy_token_ttl_covers_crewai_four_stages():
+    """Agent 侧的模型代理令牌要撑得过四阶段流水线。
+
+    Doc Agent 的 CrewAI 是提纲→正文→审查→修订四次串行模型调用；令牌中途失效
+    只表现为"流水线失败、回退单次调用"，外部看任务照样 completed。默认 900s
+    对长文档偏紧，所以在清单里显式给 1800s —— 这条断言防的是有人把配置删了
+    又退回默认值，而且删了不会有任何报错。
+    """
+    cm = find_doc(BASE / "configmap.yaml", "ConfigMap", "iacp-config")
+    ttl = int((cm.get("data") or {}).get("AGENT_LLM_PROXY_TOKEN_TTL", "0"))
+    assert ttl >= 1800, f"AGENT_LLM_PROXY_TOKEN_TTL={ttl}，撑不过四阶段文档流水线"
