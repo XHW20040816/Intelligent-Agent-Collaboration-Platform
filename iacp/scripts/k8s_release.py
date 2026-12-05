@@ -14,6 +14,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -79,6 +80,148 @@ def current_images(namespace: str) -> dict[str, str]:
         if len(parts) == 2:
             images[parts[0].strip()] = parts[1].strip()
     return images
+
+
+def _normalize_ref(ref: str) -> str:
+    """把 docker.io/library/postgres:16-alpine 收敛成 postgres:16-alpine 便于比较。"""
+    ref = ref.strip()
+    for prefix in ("docker.io/", "index.docker.io/"):
+        if ref.startswith(prefix):
+            ref = ref[len(prefix) :]
+    if ref.startswith("library/"):
+        ref = ref[len("library/") :]
+    return ref
+
+
+def required_images(overlay: str) -> list[str]:
+    """从 kustomize 渲染结果里取全部镜像引用。
+
+    发布脚本真正需要的是"渲染后会被拉取的镜像"，而不是仓库里 grep 到的字符串：
+    overlay 可能改写 tag，patch 可能塞进 sidecar。直接读渲染结果是唯一可靠的来源。
+    """
+    for cmd in (["kustomize", "build", overlay], ["kubectl", "kustomize", overlay]):
+        if not shutil.which(cmd[0]):
+            continue
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if proc.returncode != 0:
+            continue
+        images: set[str] = set()
+        for line in proc.stdout.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("image:"):
+                images.add(stripped.split(":", 1)[1].strip().strip("'\""))
+        return sorted(images)
+    raise ReleaseError("kustomize 不可用，无法确定本次发布需要哪些镜像")
+
+
+def kind_node_for_context(context: str) -> str:
+    """kind-<name> 上下文对应的节点容器名；非 kind 上下文返回空串。"""
+    if not context.startswith("kind-"):
+        return ""
+    return f"{context[len('kind-') :]}-control-plane"
+
+
+def _node_image_refs(node: str) -> set[str]:
+    """节点 containerd 里已有镜像的 tag 集合。"""
+    proc = subprocess.run(
+        ["docker", "exec", node, "crictl", "images", "-o", "json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise ReleaseError(f"读取节点 {node} 镜像失败: {proc.stderr.strip()[:200]}")
+    try:
+        payload = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise ReleaseError(f"解析节点镜像清单失败: {exc}") from exc
+    refs: set[str] = set()
+    for item in payload.get("images") or []:
+        for tag in item.get("repoTags") or []:
+            refs.add(_normalize_ref(tag))
+    return refs
+
+
+def _load_image_into_kind(node: str, image: str) -> bool:
+    """把本机 docker 里的镜像塞进 kind 节点（等价于 kind load，但不依赖 PATH）。"""
+    inspect = subprocess.run(
+        ["docker", "image", "inspect", image],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if inspect.returncode != 0:
+        return False
+    with tempfile.NamedTemporaryFile(suffix=".tar", delete=False) as handle:
+        tar_path = Path(handle.name)
+    try:
+        save = subprocess.run(
+            ["docker", "save", "-o", str(tar_path), image],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if save.returncode != 0:
+            return False
+        with tar_path.open("rb") as stream:
+            load = subprocess.run(
+                ["docker", "exec", "-i", node, "ctr", "-n", "k8s.io", "images", "import", "-"],
+                stdin=stream,
+                capture_output=True,
+            )
+        return load.returncode == 0
+    finally:
+        tar_path.unlink(missing_ok=True)
+
+
+def preflight_images(
+    overlay: str, context: str = "", preload: bool = True, node: str = ""
+) -> dict[str, Any]:
+    """发布前确认镜像在节点上可用，缺的从本机 docker 预载。
+
+    为什么需要这一步：空集群上如果节点连不上 registry（离线环境、代理挂了），
+    发布不会立刻报错，而是每个 Pod 卡在 ImagePullBackOff，最后以
+    "等待 postgres 就绪超时 600s" 的形式失败——错误信息指向数据库，
+    真实原因却是镜像拉不下来。演练必须在这里立刻给出可区分的结论。
+    """
+    required = required_images(overlay)
+    target = node or kind_node_for_context(context or kubectl("config", "current-context").strip())
+    if not target:
+        return {
+            "kind_node": "",
+            "required": required,
+            "missing_before": [],
+            "loaded": [],
+            "missing_after": [],
+            "skipped": True,
+            "reason": "非 kind 集群，镜像由集群侧 registry 负责，跳过预载",
+        }
+
+    missing_before = [i for i in required if _normalize_ref(i) not in _node_image_refs(target)]
+    loaded: list[str] = []
+    if preload:
+        for image in missing_before:
+            if _load_image_into_kind(target, image):
+                loaded.append(image)
+    remaining = [i for i in required if _normalize_ref(i) not in _node_image_refs(target)]
+    return {
+        "kind_node": target,
+        "required": required,
+        "missing_before": missing_before,
+        "loaded": loaded,
+        "missing_after": remaining,
+        "skipped": False,
+        "reason": "",
+    }
 
 
 def wait_rollout(namespace: str, names: list[str] | None, timeout: int) -> None:

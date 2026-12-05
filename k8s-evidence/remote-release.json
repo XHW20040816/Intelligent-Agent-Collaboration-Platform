@@ -1,0 +1,109 @@
+{
+  "namespace": "iacp",
+  "overlay": "deploy/k8s/overlays/local",
+  "context": "kind-iacp-remote",
+  "server": "https://127.0.0.1:60050",
+  "images": {
+    "kind_node": "iacp-remote-control-plane",
+    "required": [
+      "apache/kafka:3.7.0",
+      "iacp-agents:local",
+      "iacp-backend:local",
+      "neo4j:5-community",
+      "postgres:16-alpine",
+      "redis:7-alpine"
+    ],
+    "missing_before": [],
+    "loaded": [],
+    "missing_after": [],
+    "skipped": false,
+    "reason": ""
+  },
+  "deployed_images": {
+    "flash-worker": "iacp-backend:local",
+    "iacp-agents": "iacp-agents:local",
+    "iacp-api": "iacp-backend:local",
+    "iacp-web": "iacp-web:local",
+    "iacp-websocket": "iacp-backend:local",
+    "knowledge-worker": "iacp-backend:local",
+    "neo4j-sync-worker": "iacp-backend:local",
+    "notification-worker": "iacp-backend:local",
+    "outbox-relay": "iacp-backend:local",
+    "pro-worker": "iacp-backend:local",
+    "redis": "redis:7-alpine"
+  },
+  "rollback": {
+    "undone": [
+      "iacp-api"
+    ],
+    "skipped": [],
+    "mismatched": {},
+    "images": {
+      "flash-worker": "iacp-backend:local",
+      "iacp-agents": "iacp-agents:local",
+      "iacp-api": "iacp-backend:local",
+      "iacp-web": "iacp-web:local",
+      "iacp-websocket": "iacp-backend:local",
+      "knowledge-worker": "iacp-backend:local",
+      "neo4j-sync-worker": "iacp-backend:local",
+      "notification-worker": "iacp-backend:local",
+      "outbox-relay": "iacp-backend:local",
+      "pro-worker": "iacp-backend:local",
+      "redis": "redis:7-alpine"
+    }
+  },
+  "passed": 10,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "credential_loaded",
+      "ok": true,
+      "detail": "凭据来源: base64 环境变量 KUBE_CONFIG_B64"
+    },
+    {
+      "name": "kubeconfig_isolated",
+      "ok": true,
+      "detail": "KUBECONFIG 指向独立文件，不落 ~/.kube/config: C:\\Users\\34513\\AppData\\Local\\Temp\\iacp-kubeconfig-eaixaeg9\\config"
+    },
+    {
+      "name": "cluster_reachable",
+      "ok": true,
+      "detail": "context=kind-iacp-remote server=https://127.0.0.1:60050"
+    },
+    {
+      "name": "namespace_ready",
+      "ok": true,
+      "detail": "命名空间 iacp 可用"
+    },
+    {
+      "name": "images_available",
+      "ok": true,
+      "detail": "节点 iacp-remote-control-plane：需要 6 个，本次预载 0 个（无），仍缺 0 个（无）"
+    },
+    {
+      "name": "deploy_completed",
+      "ok": true,
+      "detail": "发布完成，镜像: {\"flash-worker\": \"iacp-backend:local\", \"iacp-agents\": \"iacp-agents:local\", \"iacp-api\": \"iacp-backend:local\", \"iacp-web\": \"iacp-web:local\", \"iacp-websocket\": \"iacp-backend:local\", \"knowledge-worker\": \"iacp-backend:local\", \"neo4j-sync-worker\": \"iacp-backend:local\", \"notification-worker\": \"iacp-backend:local\", \"outbox-relay\": \"iacp-backend:local\", \"pro-worker\": \"iacp-backend:local\", \"redis\": \"redis:7"
+    },
+    {
+      "name": "cluster_verify_passed",
+      "ok": true,
+      "detail": "k8s_verify.py 退出码 0；全部 13 项断言通过"
+    },
+    {
+      "name": "bad_release_failed",
+      "ok": true,
+      "detail": "发布失败且原因为拉镜像: Waiting for deployment \"iacp-api\" rollout to finish: 1 old replicas are pending termination...（{\"waiting\":{\"message\":\"failed to pull and unpack image \\\"docker.io/library/iacp-）"
+    },
+    {
+      "name": "rollback_restored",
+      "ok": true,
+      "detail": "回滚结果: undone=['iacp-api'] 不一致={}"
+    },
+    {
+      "name": "rollback_images_match",
+      "ok": true,
+      "detail": "回滚后镜像: {\"flash-worker\": \"iacp-backend:local\", \"iacp-agents\": \"iacp-agents:local\", \"iacp-api\": \"iacp-backend:local\", \"iacp-web\": \"iacp-web:local\", \"iacp-websocket\": \"iacp-backend:local\", \"knowledge-worker\": \"iacp-backend:local\", \"neo4j-sync-worker\": \"iacp-backend:local\", \"notification-worker\": \"iacp-backend:local\", \"outbox-relay\": \"iacp-backend:local\", \"pro-worker\": \"iacp-backend:local\", \"redis\": \"redis:7"
+    }
+  ]
+}
