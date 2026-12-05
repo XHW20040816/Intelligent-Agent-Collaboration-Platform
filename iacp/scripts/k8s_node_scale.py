@@ -39,6 +39,10 @@ DEPLOY = "capacity-probe"
 # 于是"镜像拿不到"这个变量被彻底移除，Pending 只可能来自容量。
 IMAGE = "registry.k8s.io/pause:3.10"
 
+# worker 从"能 get 到"到"Ready 可调度"通常 10~60s（CNI 起得慢就更久）。
+# 这是等待上限，不是断言阈值：等到了就立刻往下走。
+READY_WAIT = 180
+
 
 def _cpu_milli(value: str) -> int:
     if not value:
@@ -89,16 +93,40 @@ def _pending_reason(pod: dict[str, Any]) -> str:
     return ""
 
 
+def _node_states() -> list[str]:
+    """打印每个节点的 Ready 状态，用于"为什么 worker 是 0 个"这种读数。"""
+    states = []
+    for node in kubectl_json("get", "nodes").get("items", []):
+        conditions = {
+            c.get("type"): c.get("status")
+            for c in ((node.get("status") or {}).get("conditions") or [])
+        }
+        states.append(f"{node['metadata']['name']}:Ready={conditions.get('Ready')}")
+    return states
+
+
 def scenario(timeout: int) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
 
+    # kind 建完集群 kubectl 立刻就能 get nodes，但 kubelet 此时往往还没 Ready
+    # （CNI 还在起）。本地手跑时我先等过这一步，CI 上没有——于是"可调度 worker
+    # 0 个"，判定本身没错，是问得太早。这里显式等，并把等待时间写进读数，
+    # 否则下次看到的还是"0 个"这种看不出原因的结论。
+    ready_deadline = time.time() + min(READY_WAIT, timeout)
+    started = time.time()
     workers = _workers()
+    while len(workers) < 2 and time.time() < ready_deadline:
+        time.sleep(5)
+        workers = _workers()
+    waited = int(time.time() - started)
     checks.append(
         check(
             "worker_nodes",
             len(workers) >= 2,
             f"可调度 worker {len(workers)} 个: "
-            f"{[n['metadata']['name'] for n in workers]}",
+            f"{[n['metadata']['name'] for n in workers]}"
+            f"（等待 {waited}s）"
+            + ("" if len(workers) >= 2 else f"；节点状态 {_node_states()}"),
         )
     )
     if len(workers) < 2:
