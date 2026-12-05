@@ -27,9 +27,16 @@ data:
   PRO_LANGGRAPH_ENABLED: "true"
   # 7.2 Pro 模型统一：profile=pro 的模型调用经 LangChain，依赖缺失时回落原版封装
   PRO_LANGCHAIN_ENABLED: "true"
-  PRO_AUTOGEN_ENABLED: "false"
-  PRO_CREWAI_ENABLED: "false"
-  PRO_PLAN_REVIEW_ENABLED: "false"
+  # AutoGen / CrewAI 是真实执行路径，不是"装了包就算实现"：这里开启开关，
+  # 但真正调用还要求「前端 Agents 页注册过 model/api_key」——没有凭据时
+  # plan_with_review / generate_document 会明确回落内置流程，并在返回值里
+  # 标注 backend=builtin-debate / builtin-pipeline，不谎报使用了框架。
+  # 关闭它们只会让三个真实实现变成死代码，所以默认开启，由凭据做闸门。
+  PRO_AUTOGEN_ENABLED: "true"
+  PRO_CREWAI_ENABLED: "true"
+  # 规划/审查节点：开启后 Pro 任务在 build_or_load_plan 阶段真的跑一次
+  # 规划者/审查者讨论（AutoGen 群聊或内置流程），结论写入 Checkpoint。
+  PRO_PLAN_REVIEW_ENABLED: "true"
   PRO_REPAIR_MAX_ROUNDS: "2"
   PRO_EXTENSION_TIMEOUT_SECONDS: "120"
   NEO4J_ENABLED: "true"

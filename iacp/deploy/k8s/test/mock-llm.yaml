@@ -1,0 +1,205 @@
+# 仅用于验证：一个最小 OpenAI 兼容模型服务。
+#
+# 用途：LangChain / AutoGen / CrewAI 这三条真实执行链路都需要一个可调用的
+# 模型端点。验证时不希望消耗真实厂商额度、也不希望把真实密钥写进仓库，所以
+# 起一个只回固定内容的本地端点，让框架真的发 HTTP、真的解析响应、真的驱动
+# 自己的状态机。**它不是被测对象**：被测的是框架有没有真的跑起来。
+#
+# 不要 apply 到生产集群：文件名在 test/ 目录下，base/overlays 都不引用它，
+# 只有 .github/workflows/k8s-runtime.yml 与本地验证脚本会显式 apply。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mock-llm-script
+  namespace: iacp
+  labels:
+    app.kubernetes.io/part-of: iacp
+    iacp.io/role: test-fixture
+data:
+  server.py: |
+    """最小 OpenAI 兼容服务：/v1/chat/completions + /healthz。"""
+    import json
+    import os
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    MODEL = os.environ.get("MOCK_MODEL", "mock-chat")
+
+    OUTLINE = """# 验证文档提纲
+    ## 1. 背景
+    ## 2. 设计
+    ## 3. 结论
+    """
+
+    BODY = """# 验证文档
+
+    ## 1. 背景
+    本文档由 CrewAI 四阶段流水线生成，用于验证执行链路。
+
+    ## 2. 设计
+    提纲 → 正文 → 审查 → 修订。
+
+    ## 3. 结论
+    链路可用。
+    """
+
+    REVIEW = "审查结论：结构与完整性满足要求，无阻塞问题。APPROVED"
+
+    PLAN = """阶段一：确认输入与环境
+    阶段二：执行核心步骤
+    阶段三：校验产物并归档
+    APPROVED"""
+
+
+    def _compose(text: str) -> str:
+        t = text or ""
+        if "提纲" in t:
+            return OUTLINE
+        if "审查" in t or "审查者" in t or "缺口" in t:
+            return REVIEW
+        if "文档" in t or "正文" in t:
+            return BODY
+        if "方案" in t or "规划" in t or "拆解" in t:
+            return PLAN
+        return "OK"
+
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):
+            print("[mock-llm] " + (fmt % args), flush=True)
+
+        def _send(self, code: int, payload: dict) -> None:
+            raw = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path.rstrip("/") in ("/healthz", "/v1/models"):
+                if self.path.rstrip("/") == "/v1/models":
+                    self._send(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
+                else:
+                    self._send(200, {"status": "ok"})
+                return
+            self._send(404, {"error": {"message": "not found"}})
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            try:
+                body = json.loads(raw or b"{}")
+            except json.JSONDecodeError:
+                body = {}
+            if not self.path.rstrip("/").endswith("/chat/completions"):
+                self._send(404, {"error": {"message": "not found"}})
+                return
+            parts = []
+            for msg in body.get("messages") or []:
+                content = msg.get("content")
+                if isinstance(content, str):
+                    parts.append(content)
+                elif isinstance(content, list):
+                    parts.extend(
+                        blk.get("text", "") for blk in content if isinstance(blk, dict)
+                    )
+            text = _compose("\n".join(parts))
+            self._send(
+                200,
+                {
+                    "id": "chatcmpl-mock",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": body.get("model") or MODEL,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": text},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {
+                        "prompt_tokens": 32,
+                        "completion_tokens": 32,
+                        "total_tokens": 64,
+                    },
+                },
+            )
+
+
+    if __name__ == "__main__":
+        port = int(os.environ.get("PORT", "8000"))
+        ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-llm
+  namespace: iacp
+  labels:
+    app: mock-llm
+    app.kubernetes.io/part-of: iacp
+    iacp.io/role: test-fixture
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-llm
+  template:
+    metadata:
+      labels:
+        app: mock-llm
+        iacp.io/role: test-fixture
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: mock-llm
+          # 复用后端镜像：里面已经有 python，且各验证作业都会先 load 这个镜像，
+          # 不额外引入一个需要拉取的公共镜像。
+          image: iacp-backend:local
+          imagePullPolicy: IfNotPresent
+          command: ["python", "/app/server.py"]
+          env:
+            - name: MOCK_MODEL
+              value: mock-chat
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          volumeMounts:
+            - name: script
+              mountPath: /app/server.py
+              subPath: server.py
+      volumes:
+        - name: script
+          configMap:
+            name: mock-llm-script
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-llm
+  namespace: iacp
+  labels:
+    app: mock-llm
+    iacp.io/role: test-fixture
+spec:
+  selector:
+    app: mock-llm
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000

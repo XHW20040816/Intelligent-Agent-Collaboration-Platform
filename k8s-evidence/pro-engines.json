@@ -1,0 +1,79 @@
+{
+  "generated_at": "2026-12-05T00:35:18",
+  "instance": "iacp-api-5777c78d8c-5m6m9",
+  "total": 14,
+  "passed": 14,
+  "ok": true,
+  "checks": [
+    {
+      "name": "config_langgraph",
+      "ok": true,
+      "detail": "PRO_LANGGRAPH_ENABLED=True"
+    },
+    {
+      "name": "config_langchain",
+      "ok": true,
+      "detail": "PRO_LANGCHAIN_ENABLED=True"
+    },
+    {
+      "name": "config_autogen",
+      "ok": true,
+      "detail": "PRO_AUTOGEN_ENABLED=True"
+    },
+    {
+      "name": "config_crewai",
+      "ok": true,
+      "detail": "PRO_CREWAI_ENABLED=True"
+    },
+    {
+      "name": "config_plan_review",
+      "ok": true,
+      "detail": "PRO_PLAN_REVIEW_ENABLED=True"
+    },
+    {
+      "name": "config_neo4j",
+      "ok": true,
+      "detail": "NEO4J_ENABLED=True uri=bolt://neo4j:7687"
+    },
+    {
+      "name": "probe_model_registered",
+      "ok": true,
+      "detail": "agent=e3314069 base_url=http://mock-llm:8000/v1 model=mock-chat"
+    },
+    {
+      "name": "model_config_resolved",
+      "ok": true,
+      "detail": "model=mock-chat base_url=http://mock-llm:8000/v1 fmt=openai_chat"
+    },
+    {
+      "name": "langchain_chatopenai",
+      "ok": true,
+      "detail": "backend=langchain-chatopenai text='OK'"
+    },
+    {
+      "name": "autogen_groupchat",
+      "ok": true,
+      "detail": "backend=autogen-agentchat rounds=1 model_calls=2 accepted=True transcript=3 degraded=- 耗时=0.2s"
+    },
+    {
+      "name": "crewai_document",
+      "ok": true,
+      "detail": "pipeline=crewai crewai_enabled=True stages=4 chars=36 degraded=- 耗时=0.4s"
+    },
+    {
+      "name": "langgraph_execution",
+      "ok": true,
+      "detail": "task=5ab0e0bc graph_backend=langgraph 终态=completed done=True state_version=1 图节点数=10 返回值={\"status\": \"completed\", \"backend\": \"langgraph\"}"
+    },
+    {
+      "name": "neo4j_write",
+      "ok": true,
+      "detail": "status=ok 节点 4→5 关系数=1 concept=probe:engines:e18b705c"
+    },
+    {
+      "name": "kafka_bus_backend",
+      "ok": true,
+      "detail": "bus_mode=kafka"
+    }
+  ]
+}
