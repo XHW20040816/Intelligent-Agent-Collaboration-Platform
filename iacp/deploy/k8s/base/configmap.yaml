@@ -37,6 +37,11 @@ data:
   # 规划/审查节点：开启后 Pro 任务在 build_or_load_plan 阶段真的跑一次
   # 规划者/审查者讨论（AutoGen 群聊或内置流程），结论写入 Checkpoint。
   PRO_PLAN_REVIEW_ENABLED: "true"
+  # Agent 侧的模型代理令牌有效期。Doc Agent 的 CrewAI 是四阶段串行
+  # （提纲→正文→审查→修订），每阶段一次模型调用；默认 900s 对长文档偏紧，
+  # 令牌在第三、四阶段过期只会表现为"流水线失败、回退单次调用"——功能看着
+  # 还在，多阶段白跑。给到 1800s，与 PRO_EXTENSION_TIMEOUT_SECONDS 的量级匹配。
+  AGENT_LLM_PROXY_TOKEN_TTL: "1800"
   PRO_REPAIR_MAX_ROUNDS: "2"
   PRO_EXTENSION_TIMEOUT_SECONDS: "120"
   NEO4J_ENABLED: "true"
