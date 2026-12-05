@@ -591,3 +591,48 @@ def test_proxy_token_ttl_covers_crewai_four_stages():
     cm = find_doc(BASE / "configmap.yaml", "ConfigMap", "iacp-config")
     ttl = int((cm.get("data") or {}).get("AGENT_LLM_PROXY_TOKEN_TTL", "0"))
     assert ttl >= 1800, f"AGENT_LLM_PROXY_TOKEN_TTL={ttl}，撑不过四阶段文档流水线"
+
+
+@pytest.mark.parametrize("worker_name", ["flash-worker", "pro-worker"])
+def test_dispatching_workers_receive_all_dispatch_secrets(worker_name: str):
+    """Worker 自己就是编排器：缺任何一把钥匙都不会启动失败，只会静默降级。
+
+    真实故障现场：pro-worker 没注入 ENCRYPTION_KEY / JWT_SECRET_KEY /
+    AGENT_TOKEN，于是注册模型的 api_key 解不开、/task 请求不带令牌拿到 401，
+    引擎把 401 当"Agent 不可用"转 LLM 兜底 —— 任务仍显示 completed，
+    但 CrewAI 一次都没跑。这个坑只有在清单里把钥匙钉死才不会再踩。
+    """
+    doc = find_doc(BASE / "workers.yaml", "Deployment", worker_name)
+    env = {
+        item["name"]: item
+        for item in container_of(doc).get("env", [])
+        if isinstance(item, dict) and "name" in item
+    }
+    for key in ("JWT_SECRET_KEY", "ENCRYPTION_KEY", "AGENT_TOKEN", "AGENT_TASK_TOKEN"):
+        assert key in env, f"{worker_name} 缺少 {key}，派单/模型代理会静默降级"
+        ref = (env[key].get("valueFrom") or {}).get("secretKeyRef") or {}
+        assert ref.get("name") == "iacp-secrets" and ref.get("key") == key
+
+
+def test_mock_llm_fixture_can_drive_intent_and_count_calls():
+    """端到端验证的夹具要能回合法规划 JSON，并暴露阶段调用计数。"""
+    text = (DEPLOY / "test/mock-llm.yaml").read_text(encoding="utf-8")
+    assert "意图解析引擎" in text, "意图解析要拿可 json.loads 的规划，散文会让意图 failed"
+    assert '"chat_completions": n' in text, "没有 /stats 就无法断言四阶段真的调了模型"
+    # 分支顺序决定四个阶段拿到的是各自文本还是全被"提纲"抢走
+    assert text.index('if "修订" in t') < text.index('if "审查" in t') < text.index(
+        'if "提纲" in t'
+    ), "mock-llm 的阶段分支顺序错会让四阶段全返回提纲"
+
+
+def test_runtime_verify_has_orchestrator_scenario():
+    """端到端派发必须进 all，否则 CI 仍只证明 Agent 入口能跑。"""
+    script = (Path(__file__).resolve().parents[2] / "scripts/k8s_runtime_verify.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"orchestrator", "all"' in script
+    assert "if args.scenario in {\"orchestrator\", \"all\"}:" in script
+    workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/k8s-runtime.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "编排器端到端" in workflow, "CI 步骤名要写明覆盖编排器链路"

@@ -986,11 +986,111 @@ def scenario_kafka_ha(namespace: str, topic: str, timeout: int) -> list[dict[str
 _NS = "iacp"
 
 
+def scenario_orchestrator(namespace: str, timeout: int) -> list[dict[str, Any]]:
+    """在真集群里跑一次完整派发：建用户→建意图→建 pro 任务→派单→回写。
+
+    此前「调用链是否真实」的所有证据都停在 Agent 入口：直接 POST /task 或
+    在容器里调 _maybe_crewai_document。数据库里 intents/messages 都是空的，
+    编排器本身从没派过单。这个场景补的就是它。
+
+    与别的场景不同，这里把探针脚本经 stdin 塞进 API Pod 执行：探针需要 import
+    后端自己的 JWT/DB 模块才能按平台规则签令牌，这些东西不该复制到验证脚本里。
+    """
+    root = Path(__file__).resolve().parent
+    fixture = root.parent / "deploy" / "k8s" / "test" / "mock-llm.yaml"
+    probe = root / "orchestrator_e2e_probe.py"
+    checks: list[dict[str, Any]] = []
+
+    applied = run(["kubectl", "apply", "-f", str(fixture)])
+    checks.append(
+        check(
+            "orchestrator.fixture_applied",
+            applied.returncode == 0,
+            (applied.stdout or applied.stderr).strip()[:200],
+        )
+    )
+    if applied.returncode != 0:
+        return checks
+
+    ready = run(
+        [
+            "kubectl", "rollout", "status", "deployment/mock-llm",
+            "-n", namespace, "--timeout=120s",
+        ]
+    )
+    checks.append(
+        check(
+            "orchestrator.fixture_ready",
+            ready.returncode == 0,
+            (ready.stdout or ready.stderr).strip()[-160:],
+        )
+    )
+    if ready.returncode != 0:
+        return checks
+
+    pod = kubectl(
+        "get", "pod", "-n", namespace, "-l", "app=iacp-api",
+        "-o", "jsonpath={.items[0].metadata.name}",
+    ).stdout.strip()
+    checks.append(check("orchestrator.api_pod_found", bool(pod), pod or "未找到 API Pod"))
+    if not pod:
+        return checks
+
+    executed = run(
+        [
+            "kubectl", "exec", "-i", "-n", namespace, pod, "--",
+            "env", f"PROBE_WAIT_SECONDS={timeout}", "python", "-",
+        ],
+        stdin=probe.read_text(encoding="utf-8"),
+    )
+    output = executed.stdout
+    try:
+        payload = json.loads(output[output.index("{") :])
+    except (ValueError, json.JSONDecodeError) as exc:
+        checks.append(
+            check(
+                "orchestrator.probe_report",
+                False,
+                f"解析探针输出失败: {exc}; rc={executed.returncode} "
+                f"stderr={(executed.stderr or '')[-200:]}",
+            )
+        )
+        return checks
+
+    for item in payload.get("checks", []):
+        checks.append(
+            check(
+                f"orchestrator.{item['name']}",
+                item.get("ok", False),
+                str(item.get("detail", ""))[:500],
+            )
+        )
+    checks.append(
+        check(
+            "orchestrator.probe_exit",
+            executed.returncode == 0 and bool(payload.get("ok")),
+            f"rc={executed.returncode} ok={payload.get('ok')} "
+            f"passed={payload.get('passed')}/{payload.get('total')}",
+        )
+    )
+    # 证据里要能回链到具体任务/消息，光看 PASS 无法复查。
+    checks.append(
+        check(
+            "orchestrator.state",
+            True,
+            json.dumps(payload.get("state", {}), ensure_ascii=False)[:800],
+            severity="info",
+        )
+    )
+    return checks
+
+
 def main(argv: list[str]) -> int:
     global _NS
     parser = argparse.ArgumentParser(description="集群运行时验证")
     parser.add_argument(
-        "scenario", choices=["rollback", "hpa", "kafka", "kafka-ha", "all"]
+        "scenario",
+        choices=["rollback", "hpa", "kafka", "kafka-ha", "orchestrator", "all"],
     )
     parser.add_argument("--namespace", default="iacp")
     parser.add_argument("--timeout", type=int, default=240)
@@ -1031,6 +1131,8 @@ def main(argv: list[str]) -> int:
             checks.extend(
                 scenario_kafka_ha(args.namespace, args.kafka_ha_topic, args.timeout)
             )
+        if args.scenario in {"orchestrator", "all"}:
+            checks.extend(scenario_orchestrator(args.namespace, args.timeout))
     except (ClusterError, ReleaseError) as exc:
         print(f"验证中断: {exc}")
         return 2

@@ -136,7 +136,10 @@ jobs:
           kubectl exec -n "$NAMESPACE" "$POD" -- \
             sh -c 'cd /app && python -m pytest tests/test_pro_experiments.py -k autogen -q -p no:cacheprovider'
 
-      - name: 运行时验证（回滚 / HPA / Kafka / 多副本）
+      # all 现在也包含 orchestrator 场景：在 Pod 内跑完整派发探针，
+      # 判据是 messages 双向落库 + 子任务完成 + 四阶段模型调用计数，
+      # 不再只是"Agent 入口单独能跑"。
+      - name: 运行时验证（回滚 / HPA / Kafka / 多副本 / 编排器端到端）
         working-directory: iacp
         run: |
           python scripts/k8s_runtime_verify.py all \

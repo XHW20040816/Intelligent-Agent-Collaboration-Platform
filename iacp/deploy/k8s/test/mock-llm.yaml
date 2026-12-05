@@ -20,9 +20,16 @@ data:
     """最小 OpenAI 兼容服务：/v1/chat/completions + /healthz。"""
     import json
     import os
+    import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     MODEL = os.environ.get("MOCK_MODEL", "mock-chat")
+
+    # 调用计数不是给业务看的，是给端到端验证用的：CrewAI 四阶段各发一次
+    # chat/completions，探针在 start 前后读这个差值，就能把"链路真的执行了"
+    # 从日志文案变成可断言的数字。
+    _counter_lock = threading.Lock()
+    _call_count = 0
 
     OUTLINE = """# 验证文档提纲
     ## 1. 背景
@@ -33,12 +40,19 @@ data:
     BODY = """# 验证文档
 
     ## 1. 背景
-    本文档由 CrewAI 四阶段流水线生成，用于验证执行链路。
+    本文档由 CrewAI 四阶段流水线生成：提纲 → 正文 → 审查 → 修订。
+    它存在的意义不是内容好看，而是证明这条链路真的在跑：每一次阶段切换
+    都是一次真实的 chat/completions 往返。
 
     ## 2. 设计
-    提纲 → 正文 → 审查 → 修订。
+    提纲阶段产出章节骨架，正文阶段按骨架填充，审查阶段给出修改意见，
+    修订阶段合并意见输出最终 Markdown。
 
-    ## 3. 结论
+    ## 3. 失败时的表现
+    模型不可达、令牌过期或代理拒绝，都会表现为流水线回退到单轮生成，
+    编排器侧只能看到"产出变短"，因此阶段日志必须留痕。
+
+    ## 4. 结论
     链路可用。
     """
 
@@ -49,14 +63,46 @@ data:
     阶段三：校验产物并归档
     APPROVED"""
 
+    # 意图解析分支：编排器端到端验证需要真实走通 parse_intent（它会 json.loads
+    # 模型输出），只回散文会让意图永远落在 failed。这里给一份**单节点 doc_agent**
+    # 的合法规划，让 DAG 只有一条文档子任务 —— 被测的是"建单→派单→执行→回写"，
+    # 不是模型规划得多好。
+    INTENT_JSON = (
+        '{"intent_type":"doc_generation",'
+        '"target_description":"为平台文档生成接口写一份说明文档",'
+        '"requirements":["说明接口输入输出","面向接口调用方"],'
+        '"constraints":{"language":"markdown","framework":""},'
+        '"project_spec":{"language":"markdown","framework":"",'
+        '"entry_points":["docs/api.md"],"file_tree":["docs/api.md"]},'
+        '"subtasks":[{"node_id":"1","agent_type":"doc_agent",'
+        '"description":"编写 /api/v1/pro/documents/generate 接口说明文档",'
+        '"dependencies":[],"files":["docs/api.md"]}],'
+        '"confidence":0.93,'
+        '"semantic_context":{"domain":"api_design",'
+        '"terms":{"IACP":"智能体协作平台"},"constraints":[],"confidence":0.9}}'
+    )
+
 
     def _compose(text: str) -> str:
         t = text or ""
-        if "提纲" in t:
-            return OUTLINE
-        if "审查" in t or "审查者" in t or "缺口" in t:
+        # 必须排在最前：意图提示词里同时含有"文档""审查"等词，先匹配会被抢走
+        if "意图解析引擎" in t:
+            return INTENT_JSON
+        # 四阶段流水线的提示词互相包含关键词，分支顺序决定它是不是在"演"：
+        #   阶段4 修订 → 描述里带"审查意见"，必须先于审查判定；
+        #   阶段3 审查 → 只带"审查"；
+        #   阶段1 提纲 → 只带"提纲"；
+        #   阶段2 正文 → 同时带"提纲"（上一阶段产物）与"正文"。
+        # 之前"提纲"排第一，阶段 2/3/4 的提示词里都嵌着上一步的提纲，
+        # 于是四个阶段全返回提纲，最终文档只有 35 字符——链路是真的，
+        # 但产物短到平台自己的质量校验都判它不合格。
+        if "修订" in t:
+            return BODY
+        if "审查" in t:
             return REVIEW
-        if "文档" in t or "正文" in t:
+        if "提纲" in t and "正文" not in t:
+            return OUTLINE
+        if "正文" in t or "文档" in t:
             return BODY
         if "方案" in t or "规划" in t or "拆解" in t:
             return PLAN
@@ -78,6 +124,11 @@ data:
             self.wfile.write(raw)
 
         def do_GET(self):
+            if self.path.rstrip("/") == "/stats":
+                with _counter_lock:
+                    n = _call_count
+                self._send(200, {"chat_completions": n})
+                return
             if self.path.rstrip("/") in ("/healthz", "/v1/models"):
                 if self.path.rstrip("/") == "/v1/models":
                     self._send(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
@@ -96,6 +147,9 @@ data:
             if not self.path.rstrip("/").endswith("/chat/completions"):
                 self._send(404, {"error": {"message": "not found"}})
                 return
+            global _call_count
+            with _counter_lock:
+                _call_count += 1
             parts = []
             for msg in body.get("messages") or []:
                 content = msg.get("content")
