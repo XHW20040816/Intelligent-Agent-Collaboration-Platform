@@ -1,0 +1,75 @@
+{
+  "generated_at": "2026-12-05T07:18:54.404114+00:00",
+  "overlay": "deploy/k8s/overlays/prod",
+  "namespace": "iacp",
+  "passed": 8,
+  "total": 13,
+  "ok": false,
+  "checks": [
+    {
+      "name": "api_reachable",
+      "ok": true,
+      "detail": "API Server v1.31.0"
+    },
+    {
+      "name": "cluster_identified",
+      "ok": true,
+      "detail": "节点数 1，平台标记 未识别（自建/未打标签）"
+    },
+    {
+      "name": "no_placeholders",
+      "ok": false,
+      "detail": "未替换的占位符 35 处: ['ConfigMap/iacp-config:REPLACE_WITH', 'ConfigMap/iacp-config:example.com', 'Deployment/flash-worker:REPLACE_WITH', 'Deployment/flash-worker:registry.example.com']"
+    },
+    {
+      "name": "ingress_domain",
+      "ok": false,
+      "detail": "Ingress host=['iacp.example.com']"
+    },
+    {
+      "name": "capacity_sufficient",
+      "ok": true,
+      "detail": "可调度节点 1 个，可分配 24.0 核 / 15 GiB；清单 requests 合计 3.9 核 / 5 GiB"
+    },
+    {
+      "name": "single_pod_fits_node",
+      "ok": true,
+      "detail": "最大单 Pod requests 500m，单节点最大可分配 24000m"
+    },
+    {
+      "name": "default_storage_class",
+      "ok": true,
+      "detail": "默认 StorageClass=['standard']，清单声明的访问模式=['ReadWriteMany', 'ReadWriteOnce']"
+    },
+    {
+      "name": "rwx_supported",
+      "ok": false,
+      "detail": "清单声明了 ReadWriteMany：默认 StorageClass 未必支持，云端需确认（EFS/CephFS/Filestore）"
+    },
+    {
+      "name": "image_pull_secret",
+      "ok": false,
+      "detail": "清单引用 ['regcred']，命名空间里缺失 ['regcred']"
+    },
+    {
+      "name": "app_secret_keys",
+      "ok": true,
+      "detail": "iacp-secrets 有 9 个键，缺 无"
+    },
+    {
+      "name": "neo4j_mode_consistent",
+      "ok": false,
+      "detail": "托管模式 uri=REPLACE_WITH_MANAGED_NEO4J_URI host=REPLACE_WITH_MANAGED_NEO4J_URI 加密=False；托管地址必须带 +s（TLS），且不能指向集群内 Service"
+    },
+    {
+      "name": "migrate_job_not_stuck",
+      "ok": true,
+      "detail": "无残留 Job"
+    },
+    {
+      "name": "cluster_dns",
+      "ok": true,
+      "detail": "CoreDNS ready 2/2"
+    }
+  ]
+}

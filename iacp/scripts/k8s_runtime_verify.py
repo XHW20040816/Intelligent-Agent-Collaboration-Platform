@@ -211,8 +211,19 @@ def _ensure_loadgen(namespace: str, replicas: int, target_url: str) -> None:
     )
 
 
-def scenario_hpa(namespace: str, target: str, timeout: int) -> list[dict[str, Any]]:
-    """把 HPA 从钉死的 1/1 放开，压 CPU，观察副本数是否真的被拉起来。"""
+def scenario_hpa(
+    namespace: str,
+    target: str,
+    timeout: int,
+    scaledown_window: int | None = None,
+) -> list[dict[str, Any]]:
+    """把 HPA 从钉死的 1/1 放开，压 CPU 看扩容，撤压看缩容。
+
+    缩容这一段以前没验：只断言"副本涨上去了"，等于只验了 HPA 的一半。
+    缩容窗口不是可选项——它决定压测结束后多久才回收副本，是成本与抖动的
+    取舍。这里从 HPA 自己的 `spec.behavior.scaleDown` 读出窗口值并断言
+    "实际回收时间不早于该窗口"，改清单就等于改验收标准，两边不会漂。
+    """
     top = run(["kubectl", "top", "pods", "-n", namespace, "--no-headers"])
     checks = [
         check(
@@ -229,6 +240,10 @@ def scenario_hpa(namespace: str, target: str, timeout: int) -> list[dict[str, An
         "minReplicas": hpa["spec"].get("minReplicas", 1),
         "maxReplicas": hpa["spec"].get("maxReplicas", 1),
     }
+    declared_window = (
+        (hpa.get("spec", {}).get("behavior") or {}).get("scaleDown") or {}
+    ).get("stabilizationWindowSeconds")
+    window = int(scaledown_window if scaledown_window is not None else (declared_window or 300))
     original_replicas = kubectl_json("get", f"deployment/{target}", "-n", namespace)[
         "spec"
     ].get("replicas", 1)
@@ -293,6 +308,35 @@ def scenario_hpa(namespace: str, target: str, timeout: int) -> list[dict[str, An
                 "hpa_scaling_active",
                 conditions.get("ScalingActive") == "True",
                 f"ScalingActive={conditions.get('ScalingActive')}",
+            )
+        )
+        checks.append(
+            check(
+                "hpa_scaledown_window_declared",
+                isinstance(declared_window, int) and declared_window > 0,
+                f"HPA spec.behavior.scaleDown.stabilizationWindowSeconds="
+                f"{declared_window}（本次等待按 {window}s 执行）",
+            )
+        )
+
+        # ── 缩容：撤压后必须等满稳定窗口才回收，早于窗口就是配置没生效 ──
+        run(["kubectl", "delete", "deployment", LOADGEN, "-n", namespace, "--ignore-not-found"])
+        started = time.time()
+        final = peak
+        deadline = started + window + 240  # 窗口 + 至少一轮策略周期
+        while time.time() < deadline:
+            data = kubectl_json("get", f"deployment/{target}", "-n", namespace)
+            final = int(data.get("spec", {}).get("replicas") or 0)
+            if final <= 1:
+                break
+            time.sleep(10)
+        elapsed = int(time.time() - started)
+        checks.append(
+            check(
+                "hpa_scale_down",
+                final <= 1 and elapsed >= window * 0.8,
+                f"{peak} → {final} 副本，撤压后 {elapsed}s 回收（稳定窗口 {window}s，"
+                f"理论最早 {window}s，留 20% 采样余量）",
             )
         )
     finally:
@@ -951,6 +995,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--namespace", default="iacp")
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--hpa-target", default="iacp-api")
+    parser.add_argument(
+        "--hpa-scaledown-window",
+        type=int,
+        default=None,
+        help="缩容等待窗口（秒）；默认读 HPA spec.behavior.scaleDown，仅排障时可缩短",
+    )
     parser.add_argument("--kafka-topic", default="iacp.execution.requested")
     parser.add_argument("--kafka-group", default="iacp-pro")
     parser.add_argument("--kafka-ha-topic", default="iacp.ha.check")
@@ -963,7 +1013,14 @@ def main(argv: list[str]) -> int:
         if args.scenario in {"rollback", "all"}:
             checks.extend(scenario_rollback(args.namespace, args.timeout))
         if args.scenario in {"hpa", "all"}:
-            checks.extend(scenario_hpa(args.namespace, args.hpa_target, args.timeout))
+            checks.extend(
+                scenario_hpa(
+                    args.namespace,
+                    args.hpa_target,
+                    args.timeout,
+                    scaledown_window=args.hpa_scaledown_window,
+                )
+            )
         if args.scenario in {"kafka", "all"}:
             checks.extend(
                 scenario_kafka(

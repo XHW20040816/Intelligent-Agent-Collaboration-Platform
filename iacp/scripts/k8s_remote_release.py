@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from k8s_cluster_preflight import scenario as cluster_preflight
 from k8s_release import (
     ReleaseError,
     current_images,
@@ -246,6 +247,34 @@ def main(argv: list[str]) -> int:
         created = _ensure_namespace(args.namespace)
         checks.append(
             check("namespace_ready", created, f"命名空间 {args.namespace} 可用")
+        )
+
+        # 集群体检：默认 StorageClass、容量、镜像凭据、占位符、Neo4j 形态。
+        # 这些差异在云端不会以"环境错"报出来，而是让 PVC 一直 Pending、
+        # Pod 全员 ImagePullBackOff——所以在 apply 之前先问清楚。
+        try:
+            pre_checks = cluster_preflight(args.overlay, args.namespace)
+        except Exception as exc:  # noqa: BLE001 - 体检失败本身要进证据
+            pre_checks = [
+                check(
+                    "cluster_preflight",
+                    False,
+                    f"体检无法执行: {type(exc).__name__}: {exc}",
+                )
+            ]
+        evidence["cluster_preflight"] = pre_checks
+        pre_failed = [c for c in pre_checks if not c["ok"]]
+        checks.append(
+            check(
+                "cluster_preflight",
+                not pre_failed,
+                f"{len(pre_checks) - len(pre_failed)}/{len(pre_checks)} 项通过"
+                + (
+                    ""
+                    if not pre_failed
+                    else "；不通过: " + ", ".join(c["name"] for c in pre_failed)
+                ),
+            )
         )
 
         # 镜像必须在节点上可用：否则后面只会看到"等 postgres 超时"，把环境问题

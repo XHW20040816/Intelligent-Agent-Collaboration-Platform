@@ -1,4 +1,12 @@
-# Worker 弹性伸缩：按 CPU 与队列/事件积压（需 Prometheus Adapter 提供自定义指标）。
+# Worker 弹性伸缩：按 CPU（生产可再加队列/事件积压的自定义指标）。
+#
+# behavior 必须显式声明，不能吃默认值：
+#   - 缩容默认有 300s 稳定窗口，这个值决定了"压测结束后多久才回收副本"，
+#     属于容量成本与抖动容忍度的取舍，藏在默认值里等于没人负责；
+#   - 扩容保持 0 秒窗口 + 100%/60s（selectPolicy: Max 取最激进策略），
+#     积压上来要立刻加人，宁可多开一会儿也不要排队。
+# 缩容窗口被 k8s_runtime_verify 直接读取并断言（等待时长不得小于该值），
+# 改这里就等于改验证标准，两边不会漂。
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -11,6 +19,24 @@ spec:
     name: flash-worker
   minReplicas: 2
   maxReplicas: 10
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Min
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 60
   metrics:
     - type: Resource
       resource:
@@ -31,6 +57,24 @@ spec:
     name: pro-worker
   minReplicas: 2
   maxReplicas: 8
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Min
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 60
   metrics:
     - type: Resource
       resource:
@@ -51,6 +95,24 @@ spec:
     name: iacp-api
   minReplicas: 2
   maxReplicas: 6
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      selectPolicy: Max
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+        - type: Pods
+          value: 4
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      selectPolicy: Min
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 60
   metrics:
     - type: Resource
       resource:

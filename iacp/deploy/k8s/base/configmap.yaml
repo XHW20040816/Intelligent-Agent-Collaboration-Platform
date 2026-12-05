@@ -40,6 +40,10 @@ data:
   PRO_REPAIR_MAX_ROUNDS: "2"
   PRO_EXTENSION_TIMEOUT_SECONDS: "120"
   NEO4J_ENABLED: "true"
+  # 社区版单副本：图是派生索引，丢了靠 scripts/neo4j_rebuild.py 从事件重建。
+  # 需要多副本/因果集群时改用 components/neo4j-managed（托管 Aura/企业版），
+  # 那时 NEO4J_MANAGED 置 true，集群内不再部署 neo4j StatefulSet。
+  NEO4J_MANAGED: "false"
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USER: neo4j
   CORS_ORIGINS: https://iacp.example.com

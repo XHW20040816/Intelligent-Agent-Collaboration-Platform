@@ -3,6 +3,63 @@
   "overlay": "deploy/k8s/overlays/local",
   "context": "kind-iacp-remote",
   "server": "https://127.0.0.1:60050",
+  "cluster_preflight": [
+    {
+      "name": "api_reachable",
+      "ok": true,
+      "detail": "API Server v1.31.0"
+    },
+    {
+      "name": "cluster_identified",
+      "ok": true,
+      "detail": "节点数 1，平台标记 未识别（自建/未打标签）"
+    },
+    {
+      "name": "no_placeholders",
+      "ok": true,
+      "detail": "清单里没有未替换的占位符"
+    },
+    {
+      "name": "ingress_domain",
+      "ok": true,
+      "detail": "Ingress host=['iacp.example.com']（非 prod overlay，允许占位域名）"
+    },
+    {
+      "name": "capacity_sufficient",
+      "ok": true,
+      "detail": "可调度节点 1 个，可分配 24.0 核 / 15 GiB；清单 requests 合计 2.6 核 / 5 GiB"
+    },
+    {
+      "name": "single_pod_fits_node",
+      "ok": true,
+      "detail": "最大单 Pod requests 500m，单节点最大可分配 24000m"
+    },
+    {
+      "name": "default_storage_class",
+      "ok": true,
+      "detail": "默认 StorageClass=['standard']，清单声明的访问模式=['ReadWriteOnce']"
+    },
+    {
+      "name": "app_secret_keys",
+      "ok": true,
+      "detail": "iacp-secrets 有 9 个键，缺 无"
+    },
+    {
+      "name": "neo4j_mode_consistent",
+      "ok": true,
+      "detail": "自管模式 uri=bolt://neo4j:7687 集群内有 neo4j StatefulSet=True；社区版单副本，丢失后靠 scripts/neo4j_rebuild.py 重建"
+    },
+    {
+      "name": "migrate_job_not_stuck",
+      "ok": true,
+      "detail": "无残留 Job"
+    },
+    {
+      "name": "cluster_dns",
+      "ok": true,
+      "detail": "CoreDNS ready 2/2"
+    }
+  ],
   "images": {
     "kind_node": "iacp-remote-control-plane",
     "required": [
@@ -52,7 +109,7 @@
       "redis": "redis:7-alpine"
     }
   },
-  "passed": 10,
+  "passed": 11,
   "failed": 0,
   "checks": [
     {
@@ -63,7 +120,7 @@
     {
       "name": "kubeconfig_isolated",
       "ok": true,
-      "detail": "KUBECONFIG 指向独立文件，不落 ~/.kube/config: C:\\Users\\34513\\AppData\\Local\\Temp\\iacp-kubeconfig-eaixaeg9\\config"
+      "detail": "KUBECONFIG 指向独立文件，不落 ~/.kube/config: C:\\Users\\34513\\AppData\\Local\\Temp\\iacp-kubeconfig-ro2jvz2j\\config"
     },
     {
       "name": "cluster_reachable",
@@ -74,6 +131,11 @@
       "name": "namespace_ready",
       "ok": true,
       "detail": "命名空间 iacp 可用"
+    },
+    {
+      "name": "cluster_preflight",
+      "ok": true,
+      "detail": "11/11 项通过"
     },
     {
       "name": "images_available",

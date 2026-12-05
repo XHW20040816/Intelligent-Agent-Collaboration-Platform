@@ -1,0 +1,451 @@
+"""凭据到手前的一次性体检：把"云端集群和本地 kind 不一样"的地方先问清楚。
+
+远端演练（k8s_remote_release.py）暴露过一个模式：环境差异不会以"环境错"
+的形式报出来，而是伪装成业务错——镜像拉不到写成"等 postgres 超时"，
+`set image` 用错容器名写成"回滚成功"。云端集群的差异只会更多：没有默认
+StorageClass、镜像仓库要凭据、节点容量不够、NetworkPolicy 插件不生效、
+Neo4j 托管地址还是占位符。
+
+本脚本在 apply 之前跑一遍，把这类问题变成一条条具名断言，而不是 10 分钟后
+一句超时。只读，不改集群（渲染清单用 `kubectl create --dry-run=client`）。
+
+用法：
+    python iacp/scripts/k8s_cluster_preflight.py --overlay deploy/k8s/overlays/prod \
+        --namespace iacp --json-out ../k8s-evidence/cluster-preflight.json
+
+退出码：0 全部通过（允许 warn）；1 有 fail；2 环境不可用（无 kubectl / 连不上集群）。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from k8s_verify import ClusterError, check, kubectl_json
+
+# 应用启动必需、只能由部署方提供的 Secret 键（其余有默认值）
+REQUIRED_SECRET_KEYS = ("JWT_SECRET_KEY", "ENCRYPTION_KEY", "POSTGRES_PASSWORD")
+PLACEHOLDER_PATTERNS = ("REPLACE_WITH", "registry.example.com", "example.com")
+
+
+def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
+
+
+def render(overlay: str) -> str:
+    """用 kustomize 渲染目标 overlay；失败即"清单本身不可发布"。"""
+    errors: list[str] = []
+    for cmd in (["kustomize", "build", overlay], ["kubectl", "kustomize", overlay]):
+        try:
+            proc = _run(cmd)
+        except FileNotFoundError:
+            errors.append(f"{cmd[0]} 未安装")
+            continue
+        if proc.returncode == 0:
+            return proc.stdout
+        errors.append(proc.stderr.strip()[:200])
+    raise ClusterError(f"kustomize 渲染失败: {overlay}（{' / '.join(errors)}）")
+
+
+def objects(manifest: str) -> list[dict[str, Any]]:
+    """把渲染结果转成对象列表（dry-run，不落集群）。"""
+    proc = subprocess.run(
+        ["kubectl", "create", "--dry-run=client", "-f", "-", "-o", "json"],
+        input=manifest,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        raise ClusterError(f"清单无法解析: {proc.stderr.strip()[:300]}")
+    # 多文档输入时 kubectl 会连续输出多个 JSON 对象（不是一个 List），
+    # json.loads 会报 "Extra data"——按流式逐段解码。
+    text = proc.stdout
+    decoder = json.JSONDecoder()
+    result: list[dict[str, Any]] = []
+    index = 0
+    while index < len(text):
+        while index < len(text) and text[index] in " \r\n\t":
+            index += 1
+        if index >= len(text):
+            break
+        obj, index = decoder.raw_decode(text, index)
+        if obj.get("kind") == "List":
+            result.extend(obj.get("items") or [])
+        else:
+            result.append(obj)
+    return result
+
+
+def _cpu_milli(value: str) -> int:
+    if not value:
+        return 0
+    if value.endswith("m"):
+        return int(float(value[:-1]))
+    return int(float(value) * 1000)
+
+
+def _mem_mib(value: str) -> int:
+    if not value:
+        return 0
+    units = {"Ki": 1 / 1024, "Mi": 1, "Gi": 1024, "Ti": 1024 * 1024}
+    for suffix, factor in units.items():
+        if value.endswith(suffix):
+            return int(float(value[: -len(suffix)]) * factor)
+    return int(int(value) / (1024 * 1024))
+
+
+def _pod_template(obj: dict) -> dict | None:
+    kind = obj.get("kind")
+    if kind in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+        return (obj.get("spec") or {}).get("template") or {}
+    return None
+
+
+def _workload_requests(objs: list[dict]) -> tuple[int, int]:
+    """渲染清单里所有 Pod 的 requests 总量（cpu 毫核 / 内存 MiB）。"""
+    cpu = mem = 0
+    for obj in objs:
+        template = _pod_template(obj)
+        if not template:
+            continue
+        replicas = (obj.get("spec") or {}).get("replicas", 1) or 1
+        if obj.get("kind") == "DaemonSet":
+            replicas = 1
+        for container in (template.get("spec") or {}).get("containers", []) or []:
+            requests = (container.get("resources") or {}).get("requests") or {}
+            cpu += _cpu_milli(requests.get("cpu", "")) * replicas
+            mem += _mem_mib(requests.get("memory", "")) * replicas
+    return cpu, mem
+
+
+def _capacity() -> tuple[int, int, list[str]]:
+    nodes = kubectl_json("get", "nodes")
+    cpu = mem = 0
+    names: list[str] = []
+    for node in nodes.get("items", []):
+        spec = node.get("spec") or {}
+        if spec.get("unschedulable"):
+            continue
+        status = node.get("status") or {}
+        conditions = {c.get("type"): c.get("status") for c in status.get("conditions", [])}
+        if conditions.get("Ready") != "True":
+            continue
+        allocatable = status.get("allocatable") or {}
+        cpu += _cpu_milli(allocatable.get("cpu", ""))
+        mem += _mem_mib(allocatable.get("memory", ""))
+        names.append((node.get("metadata") or {}).get("name", "?"))
+    return cpu, mem, names
+
+
+def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
+    checks: list[dict[str, Any]] = []
+
+    version = kubectl_json("version")
+    server = (version.get("serverVersion") or {}).get("gitVersion", "?")
+    checks.append(check("api_reachable", True, f"API Server {server}"))
+
+    nodes = kubectl_json("get", "nodes")
+    providers = sorted(
+        {
+            label.split("/")[0]
+            for node in nodes.get("items", [])
+            for label in ((node.get("metadata") or {}).get("labels") or {})
+            if label.split("/")[0] in ("eks", "gke", "aks", "k3s", "minikube")
+            or label.startswith("kind.x-k8s.io/")
+        }
+    )
+    # 平台标记只用于说明"这次跑在哪"，不做门禁：自建集群可能什么标签都没有，
+    # 真正该门禁的是"有没有可调度节点"。
+    checks.append(
+        check(
+            "cluster_identified",
+            len(nodes.get("items", [])) > 0,
+            f"节点数 {len(nodes.get('items', []))}，平台标记 {providers or '未识别（自建/未打标签）'}",
+        )
+    )
+
+    manifest = render(overlay)
+    objs = objects(manifest)
+
+    # 1. 占位符：把"忘了改就上线"变成硬失败
+    #    镜像名、环境变量、ConfigMap/Secret 里的占位符会让服务起不来或连错地方；
+    #    Ingress 的 host 属于域名问题，单独判（本地 overlay 用 example.com 是正常的）。
+    placeholders: list[str] = []
+    for obj in objs:
+        if obj.get("kind") == "Ingress":
+            continue
+        text = json.dumps(obj, ensure_ascii=False)
+        for pattern in PLACEHOLDER_PATTERNS:
+            if pattern in text:
+                name = (obj.get("metadata") or {}).get("name", "?")
+                placeholders.append(f"{obj.get('kind')}/{name}:{pattern}")
+    checks.append(
+        check(
+            "no_placeholders",
+            not placeholders,
+            "清单里没有未替换的占位符"
+            if not placeholders
+            else f"未替换的占位符 {len(placeholders)} 处: {placeholders[:4]}",
+        )
+    )
+
+    ingress_hosts = sorted(
+        {
+            host
+            for obj in objs
+            if obj.get("kind") == "Ingress"
+            for rule in (((obj.get("spec") or {}).get("rules")) or [])
+            if (host := rule.get("host"))
+        }
+    )
+    prod_overlay = "prod" in overlay
+    domain_ready = bool(ingress_hosts) and "example.com" not in " ".join(ingress_hosts)
+    checks.append(
+        check(
+            "ingress_domain",
+            domain_ready or not prod_overlay,
+            f"Ingress host={ingress_hosts or '未声明'}"
+            + ("" if prod_overlay else "（非 prod overlay，允许占位域名）"),
+        )
+    )
+
+    # 2. 容量：requests 超过可分配量时，Pod 会一直 Pending，报错却像"镜像问题"
+    need_cpu, need_mem = _workload_requests(objs)
+    have_cpu, have_mem, node_names = _capacity()
+    checks.append(
+        check(
+            "capacity_sufficient",
+            have_cpu >= need_cpu and have_mem >= need_mem,
+            f"可调度节点 {len(node_names)} 个，可分配 {have_cpu/1000:.1f} 核 / "
+            f"{have_mem//1024} GiB；清单 requests 合计 {need_cpu/1000:.1f} 核 / "
+            f"{need_mem//1024} GiB",
+        )
+    )
+    # 单节点装不下任何一个副本时，多副本只会变成多份 Pending
+    biggest = 0
+    for obj in objs:
+        template = _pod_template(obj)
+        if not template:
+            continue
+        pod_cpu = sum(
+            _cpu_milli(((c.get("resources") or {}).get("requests") or {}).get("cpu", ""))
+            for c in (template.get("spec") or {}).get("containers", []) or []
+        )
+        biggest = max(biggest, pod_cpu)
+    per_node = max((_cpu_milli((n.get("status") or {}).get("allocatable", {}).get("cpu", ""))
+                    for n in nodes.get("items", [])), default=0)
+    checks.append(
+        check(
+            "single_pod_fits_node",
+            per_node >= biggest,
+            f"最大单 Pod requests {biggest}m，单节点最大可分配 {per_node}m",
+        )
+    )
+
+    # 3. 存储：没有默认 StorageClass，PVC 会永远 Pending
+    scs = kubectl_json("get", "storageclass").get("items", [])
+    default_sc = [
+        (sc.get("metadata") or {}).get("name")
+        for sc in scs
+        if ((sc.get("metadata") or {}).get("annotations") or {}).get(
+            "storageclass.kubernetes.io/is-default-class"
+        )
+        == "true"
+    ]
+    pvc_modes = sorted(
+        {
+            mode
+            for obj in objs
+            if obj.get("kind") == "PersistentVolumeClaim"
+            for mode in (obj.get("spec") or {}).get("accessModes", [])
+        }
+    )
+    checks.append(
+        check(
+            "default_storage_class",
+            bool(default_sc),
+            f"默认 StorageClass={default_sc or '无'}，清单声明的访问模式={pvc_modes or '无 PVC'}",
+        )
+    )
+    rwx = [m for m in pvc_modes if m == "ReadWriteMany"]
+    if rwx:
+        checks.append(
+            check(
+                "rwx_supported",
+                any(
+                    (sc.get("metadata") or {}).get("name") in default_sc
+                    and "ReadWriteMany"
+                    in json.dumps(sc, ensure_ascii=False)
+                    for sc in scs
+                ),
+                "清单声明了 ReadWriteMany：默认 StorageClass 未必支持，"
+                "云端需确认（EFS/CephFS/Filestore）",
+            )
+        )
+
+    # 4. 镜像凭据：私有仓库没 Secret 就是全员 ImagePullBackOff
+    pull_secrets = sorted(
+        {
+            secret.get("name")
+            for obj in objs
+            for template in [_pod_template(obj)]
+            if template
+            for secret in ((template.get("spec") or {}).get("imagePullSecrets") or [])
+            if secret.get("name")
+        }
+    )
+    if pull_secrets:
+        existing = {
+            (item.get("metadata") or {}).get("name")
+            for item in kubectl_json("get", "secrets", "-n", namespace).get("items", [])
+        }
+        missing = [s for s in pull_secrets if s not in existing]
+        checks.append(
+            check(
+                "image_pull_secret",
+                not missing,
+                f"清单引用 {pull_secrets}，命名空间里缺失 {missing or '无'}",
+            )
+        )
+
+    # 5. 应用 Secret：只检查键是否存在，不读值
+    try:
+        keys = set(
+            (kubectl_json("get", "secret", "iacp-secrets", "-n", namespace).get("data") or {})
+        )
+    except ClusterError:
+        keys = set()
+    missing_keys = [k for k in REQUIRED_SECRET_KEYS if k not in keys]
+    checks.append(
+        check(
+            "app_secret_keys",
+            not missing_keys,
+            f"iacp-secrets 有 {len(keys)} 个键，缺 {missing_keys or '无'}"
+            + (
+                ""
+                if not missing_keys
+                else "（kubectl create secret generic iacp-secrets -n "
+                f"{namespace} --from-env-file=.env.k8s）"
+            ),
+        )
+    )
+
+    # 6. Neo4j 形态：声明托管却指向集群内 Service 是最容易漏的一种
+    configmap = next(
+        (o for o in objs if o.get("kind") == "ConfigMap"
+         and (o.get("metadata") or {}).get("name") == "iacp-config"),
+        None,
+    )
+    data = (configmap or {}).get("data") or {}
+    enabled = str(data.get("NEO4J_ENABLED", "false")).lower() == "true"
+    managed = str(data.get("NEO4J_MANAGED", "false")).lower() == "true"
+    uri = str(data.get("NEO4J_URI", ""))
+    host = re.sub(r"^\w+\+?\w*://", "", uri).split(":")[0].split("/")[0]
+    has_infra = any(
+        o.get("kind") == "StatefulSet"
+        and (o.get("metadata") or {}).get("name") == "neo4j"
+        for o in objs
+    )
+    if not enabled:
+        neo_ok, neo_detail = True, "NEO4J_ENABLED=false，图投影关闭（主链路不依赖）"
+    elif managed:
+        secure = uri.startswith(("neo4j+s://", "neo4j+ssc://", "bolt+s://"))
+        neo_ok = secure and host != "neo4j"
+        neo_detail = (
+            f"托管模式 uri={uri} host={host} 加密={secure}；"
+            "托管地址必须带 +s（TLS），且不能指向集群内 Service"
+        )
+    else:
+        neo_ok = has_infra and host == "neo4j"
+        neo_detail = (
+            f"自管模式 uri={uri} 集群内有 neo4j StatefulSet={has_infra}；"
+            "社区版单副本，丢失后靠 scripts/neo4j_rebuild.py 重建"
+        )
+    checks.append(check("neo4j_mode_consistent", neo_ok, neo_detail))
+
+    # 7. 残留的失败迁移 Job 会让 apply 直接拒绝（Job 不可变）
+    try:
+        job = kubectl_json("get", "job", "iacp-migrate", "-n", namespace)
+        failed = any(
+            c.get("type") == "Failed" and c.get("status") == "True"
+            for c in ((job.get("status") or {}).get("conditions") or [])
+        )
+        checks.append(
+            check(
+                "migrate_job_not_stuck",
+                not failed,
+                "无残留 Job"
+                if not failed
+                else "iacp-migrate 处于 Failed：Job 不可变，apply 会被拒绝，"
+                f"先 kubectl delete job iacp-migrate -n {namespace}",
+            )
+        )
+    except ClusterError:
+        checks.append(check("migrate_job_not_stuck", True, "命名空间内暂无迁移 Job"))
+
+    # 8. 集群 DNS：CoreDNS 不健康时所有 Service 名解析都会超时
+    try:
+        coredns = kubectl_json("get", "deploy", "coredns", "-n", "kube-system")
+        ready = (coredns.get("status") or {}).get("readyReplicas", 0)
+        want = (coredns.get("spec") or {}).get("replicas", 1)
+        checks.append(
+            check("cluster_dns", ready >= want, f"CoreDNS ready {ready}/{want}")
+        )
+    except ClusterError:
+        checks.append(check("cluster_dns", True, "未发现 coredns Deployment（跳过）"))
+
+    return checks
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="发布前集群体检")
+    parser.add_argument("--overlay", default="deploy/k8s/overlays/prod")
+    parser.add_argument("--namespace", default="iacp")
+    parser.add_argument("--json-out", default="")
+    args = parser.parse_args(argv[1:])
+
+    checks: list[dict[str, Any]] = []
+    try:
+        checks = scenario(args.overlay, args.namespace)
+    except ClusterError as exc:
+        print(f"[preflight] 环境不可用: {exc}", file=sys.stderr)
+        return 2
+
+    failed = [c for c in checks if not c["ok"]]
+    for item in checks:
+        print(("[PASS] " if item["ok"] else "[FAIL] ") + item["name"] + " | " + item["detail"])
+    print(f"\n{len(checks) - len(failed)}/{len(checks)} 通过")
+
+    if args.json_out:
+        out = Path(args.json_out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            json.dumps(
+                {
+                    "generated_at": datetime.now(timezone.utc).isoformat(),
+                    "overlay": args.overlay,
+                    "namespace": args.namespace,
+                    "passed": len(checks) - len(failed),
+                    "total": len(checks),
+                    "ok": not failed,
+                    "checks": checks,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

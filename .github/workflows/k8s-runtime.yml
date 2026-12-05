@@ -95,6 +95,16 @@ jobs:
           done
           kubectl top pods -n "$NAMESPACE" | head -5
 
+      - name: 发布前集群体检（云端演练同一份脚本）
+        working-directory: iacp
+        run: |
+          # 这条在 kind 上跑，证明的是"脚本本身可用"：云端拿到 KUBE_CONFIG_B64
+          # 之后走的是同一段代码，而不是一段从没执行过的 YAML。
+          python scripts/k8s_cluster_preflight.py \
+            --overlay deploy/k8s/overlays/local \
+            --namespace "$NAMESPACE" \
+            --json-out ../k8s-evidence/cluster-preflight.json
+
       - name: 部署（与生产同一份发布脚本）
         working-directory: iacp
         run: |
@@ -170,3 +180,50 @@ jobs:
           kubectl logs -n "$NAMESPACE" -l app=pro-worker --tail=100 --all-containers || true
           kubectl logs -n kube-system -l k8s-app=metrics-server --tail=50 || true
           df -h / || true
+
+  # 节点级扩容单独一个作业：它需要多节点拓扑，和上面的单节点作业互不干扰。
+  # cluster-autoscaler 本身是云厂商组件，这里验的是它依赖的调度契约——
+  # 容量不足时明确 Pending(Insufficient cpu)、容量出现后在时限内调度成功。
+  node-scale:
+    name: 节点级扩容（3 节点 kind）
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 创建 3 节点 kind 集群
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: iacp-sched
+          config: iacp/deploy/k8s/test/kind-multinode.yaml
+
+      - name: 预载探针镜像
+        run: |
+          docker pull alpine:latest
+          kind load docker-image alpine:latest --name iacp-sched
+          kubectl get nodes -o wide
+
+      - name: 容量不足 → 补节点 → 调度恢复
+        working-directory: iacp
+        run: |
+          python scripts/k8s_node_scale.py --json-out ../k8s-evidence/node-scale.json
+
+      - name: 归档证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-scale-evidence
+          path: k8s-evidence/node-scale.json
+          retention-days: 30
+
+      - name: 失败时收集现场
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -n node-scale-check -o wide || true
+          kubectl describe pods -n node-scale-check | tail -60 || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -30 || true
