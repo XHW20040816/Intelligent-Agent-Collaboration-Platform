@@ -250,14 +250,33 @@ async def _assert_brokers_resolvable(consumer, topic: str) -> None:
 
     这里解析失败就抛出，交给外层指数退避重连：重建 consumer 会从
     bootstrap 重新拉元数据，地址随之刷新，不必人工重启 Pod。
+
+    刻意不假设 ``cluster.brokers()`` 的返回类型：aiokafka 0.11 返回的是
+    ``set``，更早的版本是 ``dict``。第一版写成 ``brokers().values()``，在
+    bootstrap 成功、元数据到齐的那一刻抛 ``'set' object has no attribute
+    'values'``——连接明明是通的，却被自己的探针判成"总线不可用"，
+    消费者永远等不到 mark(alive)：Pod 一直 0/1，日志里只有重连警告。
+    这是"校验代码本身成了故障源"，所以下面按形状兼容，并且任何异常
+    都不许阻断消费。
     """
     cluster = getattr(getattr(consumer, "_client", None), "cluster", None)
     brokers = getattr(cluster, "brokers", None)
     if not callable(brokers):
         return
+    try:
+        raw = brokers()
+    except Exception:  # noqa: BLE001 - 元数据还没到齐时拿不到，交给下一轮重连
+        return
+    if isinstance(raw, dict):
+        metas = list(raw.values())
+    elif isinstance(raw, (set, list, tuple)):
+        metas = list(raw)
+    else:
+        return
+
     loop = asyncio.get_running_loop()
     bad: list[str] = []
-    for meta in brokers().values():
+    for meta in metas:
         host = getattr(meta, "host", None)
         if not host:
             continue
