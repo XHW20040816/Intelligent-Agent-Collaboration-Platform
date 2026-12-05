@@ -3,9 +3,21 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
+from app.api.v1.agents import _validate_llm_base_url
 from app.core.agent_race import RaceNoConsensus, run_race
 from app.core.agent_scheduler import rank_candidates, score_agent
+
+
+def test_llm_base_url_blocks_metadata_and_non_http():
+    with pytest.raises(HTTPException):
+        _validate_llm_base_url("http://169.254.169.254/latest/meta-data")
+    with pytest.raises(HTTPException):
+        _validate_llm_base_url("file:///etc/passwd")
+    # 公网厂商与本地 Ollama 都应放行
+    _validate_llm_base_url("https://api.deepseek.com")
+    _validate_llm_base_url("http://127.0.0.1:11434")
 
 
 def _agent(kid, status="online", heartbeat_age=5, capacity=1):

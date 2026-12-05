@@ -1055,15 +1055,14 @@ _TSC_ERR_RE = re.compile(
 )
 
 
-def _find_tsc(project_root: Path) -> list[str] | None:
-    """找一个可用的 tsc：优先项目本地，其次全局。找不到返回 None。"""
-    local = project_root / "node_modules" / "typescript" / "bin" / "tsc"
-    if local.is_file():
-        return ["node", str(local)]
-    local_cmd = project_root / "node_modules" / ".bin" / "tsc"
-    for candidate in (local_cmd, local_cmd.with_suffix(".cmd")):
-        if candidate.is_file():
-            return [str(candidate)]
+def _find_tsc() -> list[str] | None:
+    """只用全局 tsc；绝不执行项目目录里的 node_modules/.bin。
+
+    项目目录属于用户可写区：``node_modules/typescript/bin/tsc`` 或
+    ``.bin/tsc`` 都可以被上传内容替换成任意脚本，等于把用户输入当代码执行。
+    因此这里只接受镜像/宿主机预装的全局 ``tsc``；没有就跳过类型检查，
+    宁可少一个检查项，也不在用户可写目录里执行可执行文件。
+    """
     global_tsc = shutil.which("tsc")
     if global_tsc:
         return [global_tsc]
@@ -1106,7 +1105,7 @@ async def _typecheck_ts(
             "未安装依赖，没做类型检查",
         )
 
-    tsc = _find_tsc(project_root)
+    tsc = _find_tsc()
     if tsc is None:
         return (
             StageResult("typecheck", True, skipped="未找到 tsc，类型检查跳过"),

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db
+from app.api.deps import get_db, require_permission
 from app.models.skill import SkillConfig
 from app.schemas.skill import SkillConfigCreate, SkillConfigResponse, SkillConfigUpdate
 from app.services import skill_service
@@ -54,7 +54,12 @@ def _parse_skill_md(content: str) -> dict:
 
 
 @router.get("", response_model=list[SkillConfigResponse])
-async def list_skills(db: AsyncSession = Depends(get_db)):
+async def list_skills(
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("agent:manage")),
+):
+    # content/config 是技能管理数据，可能含模型参数或内部凭据；普通用户
+    # 只需要 /skills/triggers 的名字+简介，不应拿到全量正文。
     return await skill_service.list_skills(db)
 
 
@@ -85,7 +90,11 @@ async def list_skill_triggers(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{skill_id}", response_model=SkillConfigResponse)
-async def get_skill(skill_id: str, db: AsyncSession = Depends(get_db)):
+async def get_skill(
+    skill_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("agent:manage")),
+):
     skill = await skill_service.get_skill(db, skill_id)
     if skill is None:
         raise HTTPException(status_code=404, detail="技能配置不存在")

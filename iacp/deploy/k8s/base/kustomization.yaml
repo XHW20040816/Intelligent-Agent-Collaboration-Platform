@@ -16,6 +16,8 @@ resources:
   # 迁移 Job：随发布一起 apply，避免 API 因库未迁移而 CrashLoop。
   # 注意 Job 不可变，后续有新迁移时需先 `kubectl delete job iacp-migrate -n iacp`。
   - migrate-job.yaml
+  # 每日备份：数据库逻辑备份 + 上传产物归档，保留 7 天。
+  - backup.yaml
   # 演示集群需要本地中间件时由 overlays/local 追加 base/infra-dev 组件；
   # 生产 overlay 不引用它，天然只用托管 PostgreSQL / Redis / Kafka / Neo4j。
 

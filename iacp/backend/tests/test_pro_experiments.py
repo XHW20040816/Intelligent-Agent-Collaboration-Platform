@@ -35,7 +35,7 @@ def _fake_planning_model(fail_on_call: int | None = None):
     return call
 
 
-_DOC_OUTLINE = "# 提纲\n## 概述\n## 认证\n## 接口\n## 错误码\n## 示例\n## 功能简介\n## 使用步骤\n## 注意事项\n## 常见问题\n## 背景\n## 架构\n## 关键设计\n## 失败处理\n## 监控"
+_DOC_OUTLINE = "# 提纲\n## 概述\n## 认证\n## 接口\n## 错误码\n## 示例\n## 功能简介\n## 使用步骤\n## 注意事项\n## 常见问题\n## 背景\n## 架构\n## 关键设计\n## 失败处理\n## 监控\n## 适用范围\n## 快速判定\n## 常见故障\n## 恢复步骤\n## 升级路径"
 _DOC_FINAL = (
     "# 任务文档\n## 概述\n本服务提供统一能力，返回 code/message/data 结构，适用于全部任务场景。\n"
     "## 认证\n使用 Bearer Token 认证，未认证返回 401。\n"
@@ -51,6 +51,11 @@ _DOC_FINAL = (
     "## 关键设计\ndedup 与限流设计说明。\n"
     "## 失败处理\n失败重试与去重策略说明。\n"
     "## 监控\n推送成功率与延迟指标。\n"
+    "## 适用范围\n部署流水线失败的一线排查。\n"
+    "## 快速判定\n先看 Pod 事件与 Job 状态。\n"
+    "## 常见故障\n镜像拉取、迁移、探针、HPA 四类。\n"
+    "## 恢复步骤\n按故障类型逐项恢复并复验。\n"
+    "## 升级路径\n无法恢复时升级到平台值班。\n"
 )
 
 
@@ -152,7 +157,7 @@ async def test_document_experiment_mechanics(tmp_path: Path):
 
 def test_dataset_file_contract():
     ds = experiments.load_datasets()
-    assert ds["dataset_version"] == "exp-ds-v1"
+    assert ds["dataset_version"] == "exp-ds-v2"
     # 7.8：任务集必须包含多轮分歧空间提示
     assert len(ds["planning_tasks"]) >= 3
     assert all("divergence_hint" in t for t in ds["planning_tasks"])
@@ -257,19 +262,20 @@ async def test_autogen_planner_approval_does_not_end_groupchat():
 
 
 @pytest.mark.asyncio
-async def test_autogen_builtin_termination_only_listens_to_reviewer():
-    """终止条件必须显式限定来源；这条断言防止有人把 sources 删掉。"""
+async def test_autogen_termination_uses_affirmative_review_condition():
+    """终止条件不能再用子串匹配 APPROVED。
+
+    TextMentionTermination("APPROVED") 会把 "NOT APPROVED / 暂不 APPROVED"
+    也当成通过并提前终止群聊；现在必须走复用 _review_accepted 的自定义条件。
+    """
     pytest.importorskip("autogen_agentchat")
     from app.pro import extensions
 
     termination = extensions._autogen_termination(2)
     parts = list(getattr(termination, "_conditions", (termination,)))
-    text_conditions = [p for p in parts if type(p).__name__ == "TextMentionTermination"]
-    assert text_conditions, "终止条件里必须保留 APPROVED 文本判定"
-    assert all(
-        list(getattr(cond, "_sources", []) or []) == [extensions._AUTOGEN_REVIEWER]
-        for cond in text_conditions
-    ), "APPROVED 只应在审查者发言里生效"
+    names = {type(p).__name__ for p in parts}
+    assert "_ReviewerApprovedTermination" in names, "终止条件必须按肯定式审查结论判定"
+    assert "TextMentionTermination" not in names, "不能退回子串匹配式终止"
 
 
 @pytest.mark.asyncio

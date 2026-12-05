@@ -19,6 +19,7 @@
 """
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -35,12 +36,19 @@ HEADER = (
 def compile_lock(cwd: Path, output_name: str, *inputs: str, constraints: str = "") -> None:
     """生成 <output_name>.new → 加说明头 → 原子替换目标文件。"""
     tmp_name = f"{output_name}.new"
+    # 先把现有锁文件复制到 .new，供 `--reuse-hashes` 复用未变包的哈希。
+    # 否则每次升级少量包都要重新下载 torch/nvidia 等大包（网络不稳时
+    # 反复断流），而它们的版本并未变化，哈希完全可复用。
+    existing = cwd / output_name
+    if existing.exists():
+        shutil.copyfile(existing, cwd / tmp_name)
     cmd = [
         PY,
         "-m",
         "piptools",
         "compile",
         "--generate-hashes",
+        "--reuse-hashes",
         # torch 运行期依赖 setuptools；不加该参数会导致锁缺少 setuptools，
         # 进而使 --require-hashes 安装失败。
         "--allow-unsafe",

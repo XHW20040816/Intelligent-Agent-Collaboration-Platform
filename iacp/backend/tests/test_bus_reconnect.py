@@ -10,8 +10,18 @@ import asyncio
 
 import pytest
 
+from app.config import settings
 from app.core import consumer_health
 from app.pro import bus
+
+
+def test_event_signature_rejects_tampering(monkeypatch):
+    monkeypatch.setattr(settings, "event_signing_key", "test-signing-key")
+    envelope = bus.sign_envelope({"topic": "t", "payload": {"task_id": "a"}})
+    assert bus.verify_envelope(envelope)
+    envelope["payload"]["task_id"] = "b"
+    assert not bus.verify_envelope(envelope)
+    assert not bus.verify_envelope({"topic": "t", "payload": {}})
 
 
 @pytest.fixture(autouse=True)

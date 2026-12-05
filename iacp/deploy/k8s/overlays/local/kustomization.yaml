@@ -18,6 +18,8 @@ resources:
   - ../../base
   # 集群内 PostgreSQL / Redis / Kafka / Neo4j：本地没有托管中间件
   - ../../base/infra-dev
+  # HPA 场景的压测 Pod 需要直连 iacp-api；仅本地验证使用
+  - loadgen-networkpolicy.yaml
 
 images:
   - name: iacp-backend

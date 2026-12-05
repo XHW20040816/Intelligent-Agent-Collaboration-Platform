@@ -347,6 +347,8 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
+对照/消融实验（固定评测集 `exp-ds-v2`、四臂对比、判定器版本与重算说明）见 `docs/文档汇编/20_对照与消融实验.md`；结论按实测数字写，未观察到编排在规划通过率上优于直接调 AutoGen。
+
 测试规模：**72 个测试文件、579 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`docs/文档汇编/12_后端性能基线.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`docs/文档汇编/11_变异测试报告.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `docs/文档汇编/13_双执行面设计.md`。
 
 ### 前端组件测试（Vitest + Testing Library）

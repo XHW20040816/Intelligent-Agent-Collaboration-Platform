@@ -4,6 +4,7 @@ from fastapi import HTTPException, Request
 from loguru import logger
 from sqlalchemy import text
 
+from app.config import settings
 from app.core.redis_client import redis_health_check
 
 # 本模块内部使用（get_db / check_system_health）；外部引用方请直接从 app.db 导入
@@ -42,12 +43,21 @@ async def check_system_health() -> dict:
     except Exception as exc:  # pragma: no cover - 观测信息不该影响健康判定
         logger.debug(f"[Health] 读取并发占用失败: {exc}")
         concurrency = {}
+    # 图投影是可选的只读派生索引，三态如实上报：
+    # disabled（生产默认）/ in-cluster（社区版单副本）/ managed（托管实例）。
+    # 关闭态不参与就绪判定，避免"没买 Neo4j"被误判成服务不健康。
+    graph = (
+        "disabled"
+        if not settings.neo4j_enabled
+        else ("managed" if settings.neo4j_managed else "in-cluster")
+    )
     return {
         "status": "ok" if database_ok and redis_ok and storage_ok else "degraded",
         "database": "connected" if database_ok else "disconnected",
         "redis": redis_msg,
         "storage": storage,
         "concurrency": concurrency,
+        "graph": graph,
     }
 
 

@@ -81,6 +81,9 @@ spec:
                 secretKeyRef:
                   name: iacp-secrets
                   key: NEO4J_PASSWORD
+                  # 生产默认关闭图投影：缺这个键不应阻塞 API 启动。
+                  # 图开启时由 preflight 的 neo4j_secret 检查强制要求。
+                  optional: true
           # 就绪：依赖（DB/Redis/存储）不可用时 503，摘流量但不重启
           readinessProbe:
             httpGet:

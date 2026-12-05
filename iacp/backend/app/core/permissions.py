@@ -123,6 +123,10 @@ def _builtin_required_permission(path: str, method: str) -> str | None:
 
     if path.startswith("/api/v1/auth"):
         return None
+    # 审计清理是不可逆操作，必须高于读取权限；否则审计员可在发现异常后
+    # 用 audit:read 把证据删掉。
+    if path.rstrip("/") == "/api/v1/audit-logs/purge":
+        return "audit:purge"
     if path.startswith("/api/v1/users/me"):
         return None
     if path.startswith("/api/v1/users"):

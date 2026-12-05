@@ -40,8 +40,14 @@ interface OpenApiDocument {
 
 /** 与 backend/app/api/v1 路由逐项对应的离线回退列表。 */
 const FALLBACK_ENDPOINTS: EndpointItem[] = [
-  { method: 'GET', path: '/health', desc: '系统健康检查' },
-  { method: 'GET', path: '/api/v1/health', desc: 'API v1 健康检查' },
+  { method: 'GET', path: '/health', desc: '公开探活（整体状态 + 图投影三态）' },
+  { method: 'GET', path: '/health/ready', desc: '就绪探针（依赖不可用时 503）' },
+  { method: 'GET', path: '/api/v1/health', desc: 'API v1 公开探活' },
+  {
+    method: 'GET',
+    path: '/api/v1/system/health',
+    desc: '登录后系统健康明细（DB/Redis/存储/并发/图投影）',
+  },
   {
     method: 'POST',
     path: '/api/v1/auth/register',

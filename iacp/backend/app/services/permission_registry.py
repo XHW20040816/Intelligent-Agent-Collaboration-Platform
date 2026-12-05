@@ -28,6 +28,7 @@ BUILTIN_POINTS: list[dict] = [
     {"key": "knowledge:manage", "label": "知识库管理", "resource": "knowledge"},
     {"key": "config:manage", "label": "系统配置管理", "resource": "config"},
     {"key": "audit:read", "label": "审计日志查看", "resource": "audit"},
+    {"key": "audit:purge", "label": "审计日志清理", "resource": "audit"},
     {"key": "message:read", "label": "消息日志查看", "resource": "messages"},
     {"key": "intent:manage", "label": "意图示例管理", "resource": "intents"},
 ]
@@ -106,10 +107,20 @@ _PROTECTED_PREFIXES = (
 
 def _assert_rule_allowed(prefix: str, enabled: bool) -> None:
     normalized = (prefix or "").strip().rstrip("/")
+    if not normalized:
+        raise ValueError("路径前缀不能为空")
     for protected in _PROTECTED_PREFIXES:
-        if normalized == protected or normalized.startswith(protected + "/"):
+        # 既拦 protected 本身/其子路径，也拦 protected 的**前缀**：
+        # `/api/v1/agent` 会以 startswith 命中 `/api/v1/agents`，
+        # 只做 protected.startswith(normalized) 的反向检查才能堵住这类缩写绕过。
+        if (
+            normalized == protected
+            or normalized.startswith(protected + "/")
+            or protected.startswith(normalized)
+        ):
             raise ValueError(
-                f"路径 {prefix} 由内置权限规则保护，禁止用动态规则覆盖或禁用"
+                f"路径 {prefix} 与内置权限规则保护的 {protected} 重叠，"
+                "禁止用动态规则覆盖或禁用"
             )
     if not enabled:
         raise ValueError("禁止创建禁用状态的路径规则（会关闭该路径的权限保护）")
@@ -129,15 +140,16 @@ async def upsert_path_rule(
     row = (
         await db.execute(select(PathRule).where(PathRule.id == rule_id))
     ).scalars().first()
+    normalized_prefix = (prefix or "").strip().rstrip("/")
     if row is None:
         row = PathRule(
-            prefix=(prefix or "").strip(),
+            prefix=normalized_prefix,
             method_scope=method_scope,
             permission=(permission or "").strip(),
         )
         db.add(row)
     else:
-        row.prefix = (prefix or "").strip()
+        row.prefix = normalized_prefix
         row.method_scope = method_scope
         row.permission = (permission or "").strip()
     row.enabled = bool(enabled)
@@ -191,7 +203,9 @@ def dynamic_required_permission(path: str, method: str) -> tuple[bool, str | Non
     read_method = method.upper() in ("GET", "HEAD", "OPTIONS")
     best: dict | None = None
     for rule in _rules_cache:
-        if not path.startswith(rule["prefix"]):
+        prefix = (rule["prefix"] or "").rstrip("/")
+        # 路径边界匹配：`/api/v1/foo` 不应命中 `/api/v1/foobar`。
+        if not (path == prefix or path.startswith(prefix + "/")):
             continue
         scope = rule["method_scope"]
         if scope == "GET" and not read_method:

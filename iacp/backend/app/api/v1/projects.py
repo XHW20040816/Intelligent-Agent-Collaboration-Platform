@@ -301,6 +301,10 @@ async def upload_project(
                 content = await _read_upload_capped(f, MAX_UPLOAD_BYTES - uploaded_total)
                 await _scan_or_reject(f.filename, content)
                 uploaded_total += len(content)
+                # 多文件分支必须和单文件/zip 分支走同一套保留目录与扩展名校验；
+                # 只做 _safe_project_path 会让 node_modules/typescript/bin/tsc
+                # 这类可执行脚本落盘，后续 tsc 验证会把它当代码执行。
+                _check_archive_member(f.filename)
                 dest = _safe_project_path(project_dir, f.filename)
                 await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(dest.write_bytes, content)
@@ -719,6 +723,23 @@ async def transfer_project(
     ).scalars().first()
     if target is None or target.status != "active":
         raise HTTPException(status_code=400, detail="目标用户不存在或已被禁用")
+    # 有在途任务时不允许转交：Task.owner_id 是历史快照，转交瞬间正在跑的
+    # 任务仍会把产物写进项目目录，等它结束再移交，避免新旧 owner 交叉写入。
+    from app.models.task import Task as _Task
+
+    active = (
+        await db.execute(
+            select(_Task.id)
+            .join(Intent, Intent.id == _Task.intent_id)
+            .where(
+                Intent.project_id == project.id,
+                _Task.status.in_(("pending", "running")),
+            )
+            .limit(1)
+        )
+    ).scalars().first()
+    if active:
+        raise HTTPException(status_code=409, detail="项目有排队或执行中的任务，请先完成或取消后再转交")
     old_owner = project.owner_id
     project.owner_id = body.new_owner_id
     await db.commit()

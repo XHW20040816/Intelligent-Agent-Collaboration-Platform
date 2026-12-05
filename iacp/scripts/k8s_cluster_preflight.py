@@ -25,11 +25,21 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from k8s_verify import ClusterError, check, kubectl_json
 
 # 应用启动必需、只能由部署方提供的 Secret 键（其余有默认值）
-REQUIRED_SECRET_KEYS = ("JWT_SECRET_KEY", "ENCRYPTION_KEY", "POSTGRES_PASSWORD")
+# AGENT_* 由 API/Worker 引用；BOOTSTRAP_ADMIN_TOKEN 是生产空库首管入口。
+# NEO4J_PASSWORD 只在图开启时要求（见下方条件检查），关闭态不阻塞发布。
+REQUIRED_SECRET_KEYS = (
+    "JWT_SECRET_KEY",
+    "ENCRYPTION_KEY",
+    "POSTGRES_PASSWORD",
+    "BOOTSTRAP_ADMIN_TOKEN",
+    "AGENT_TOKEN",
+    "AGENT_TASK_TOKEN",
+)
 PLACEHOLDER_PATTERNS = ("REPLACE_WITH", "registry.example.com", "example.com")
 
 
@@ -181,10 +191,12 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
     #    Ingress 的 host 属于域名问题，单独判（本地 overlay 用 example.com 是正常的）。
     placeholders: list[str] = []
     for obj in objs:
-        if obj.get("kind") == "Ingress":
-            continue
         text = json.dumps(obj, ensure_ascii=False)
         for pattern in PLACEHOLDER_PATTERNS:
+            # 本地 overlay 的 Ingress 用 iacp.example.com 是刻意保留的演示域名，
+            # 但 REPLACE_WITH 是真正的未替换值，Ingress 也要拦住。
+            if obj.get("kind") == "Ingress" and pattern == "example.com":
+                continue
             if pattern in text:
                 name = (obj.get("metadata") or {}).get("name", "?")
                 placeholders.append(f"{obj.get('kind')}/{name}:{pattern}")
@@ -215,6 +227,36 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
             domain_ready or not prod_overlay,
             f"Ingress host={ingress_hosts or '未声明'}"
             + ("" if prod_overlay else "（非 prod overlay，允许占位域名）"),
+        )
+    )
+
+    # 生产 Ingress 必须挂 TLS Secret，否则 Secure Cookie 在 HTTP 下无法登录。
+    tls_secrets = sorted(
+        {
+            tls.get("secretName")
+            for obj in objs
+            if obj.get("kind") == "Ingress"
+            for tls in (((obj.get("spec") or {}).get("tls")) or [])
+            if tls.get("secretName")
+        }
+    )
+    missing_tls: list[str] = []
+    for secret_name in tls_secrets:
+        try:
+            kubectl_json("get", "secret", secret_name, "-n", namespace)
+        except ClusterError:
+            missing_tls.append(secret_name)
+    checks.append(
+        check(
+            "ingress_tls_secret",
+            not missing_tls if tls_secrets else not prod_overlay,
+            (
+                f"TLS Secret={tls_secrets}，缺 {missing_tls or '无'}"
+                if tls_secrets
+                else "Ingress 未声明 spec.tls"
+            )
+            + ("" if prod_overlay else "（非 prod overlay，不强制 TLS）"),
+            severity="error" if prod_overlay else "info",
         )
     )
 
@@ -278,17 +320,53 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
     )
     rwx = [m for m in pvc_modes if m == "ReadWriteMany"]
     if rwx:
+        # StorageClass 对象本身不声明 accessModes，只能按 provisioner 判断。
+        # 以前用 "ReadWriteMany" in sc_json 判定，会把合法的 EFS/CephFS 判失败。
+        rwx_provisioners = (
+            "efs.csi.aws.com",
+            "file.csi.azure.com",
+            "filestore.csi.storage.gke.io",
+            "nas.csi.alibabacloud.com",
+            "cephfs",
+            "nfs",
+        )
+        default_objs = [
+            sc for sc in scs if (sc.get("metadata") or {}).get("name") in default_sc
+        ]
+        rwx_ok = any(
+            any(key in ((sc.get("provisioner") or "") + json.dumps(sc, ensure_ascii=False))
+                for key in rwx_provisioners)
+            for sc in default_objs
+        )
         checks.append(
             check(
                 "rwx_supported",
-                any(
-                    (sc.get("metadata") or {}).get("name") in default_sc
-                    and "ReadWriteMany"
-                    in json.dumps(sc, ensure_ascii=False)
-                    for sc in scs
-                ),
-                "清单声明了 ReadWriteMany：默认 StorageClass 未必支持，"
-                "云端需确认（EFS/CephFS/Filestore）",
+                rwx_ok,
+                f"清单声明 ReadWriteMany；默认 StorageClass provisioner="
+                f"{[sc.get('provisioner') for sc in default_objs] or '无'}；"
+                "云端需为 NAS/EFS/Filestore/CephFS 等文件存储",
+            )
+        )
+        # prod 必须显式写 storageClassName：依赖默认 SC 时，一个 RWO 云盘
+        # 默认类会让共享卷永远 Pending，且现象伪装成"API 起不来"。
+        uploads = [
+            obj
+            for obj in objs
+            if obj.get("kind") == "PersistentVolumeClaim"
+            and "ReadWriteMany" in ((obj.get("spec") or {}).get("accessModes") or [])
+        ]
+        missing_sc = [
+            (obj.get("metadata") or {}).get("name", "?")
+            for obj in uploads
+            if not (obj.get("spec") or {}).get("storageClassName")
+        ]
+        checks.append(
+            check(
+                "pvc_storage_class_explicit",
+                not missing_sc or not prod_overlay,
+                f"RWX PVC {[(obj.get('metadata') or {}).get('name') for obj in uploads]} "
+                f"未显式 storageClassName: {missing_sc or '无'}"
+                + ("" if prod_overlay else "（非 prod overlay，允许用默认存储类）"),
             )
         )
 
@@ -338,6 +416,82 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
             ),
         )
     )
+    config_data: dict[str, Any] = {}
+    for obj in objs:
+        if (
+            obj.get("kind") == "ConfigMap"
+            and (obj.get("metadata") or {}).get("name") == "iacp-config"
+        ):
+            config_data = obj.get("data") or {}
+            break
+    redis_url = str(config_data.get("REDIS_URL") or "")
+    redis_has_auth = "@" in urlparse(redis_url).netloc if redis_url else False
+    kafka_protocol = str(config_data.get("KAFKA_SECURITY_PROTOCOL") or "").upper()
+    checks.append(
+        check(
+            "redis_auth",
+            redis_has_auth or not prod_overlay,
+            (
+                "REDIS_URL 含认证信息"
+                if redis_has_auth
+                else "REDIS_URL 未配置认证（生产应使用带 ACL/密码的托管 Redis）"
+            ),
+            severity="error" if prod_overlay else "info",
+        )
+    )
+    checks.append(
+        check(
+            "kafka_tls",
+            ("SSL" in kafka_protocol) or not prod_overlay,
+            (
+                f"KAFKA_SECURITY_PROTOCOL={kafka_protocol or '未设置'}"
+                + ("（应使用 SSL/SASL_SSL）" if "SSL" not in kafka_protocol else "")
+            ),
+            severity="error" if prod_overlay else "info",
+        )
+    )
+
+    # 启用 SASL 却没给账号密码，Kafka 客户端会在启动后反复重连，表象是"消息不发"。
+    sasl_enabled = "SASL" in kafka_protocol
+    sasl_missing = [
+        k for k in ("KAFKA_SASL_USERNAME", "KAFKA_SASL_PASSWORD") if k not in keys
+    ]
+    checks.append(
+        check(
+            "kafka_sasl",
+            (not sasl_enabled) or not sasl_missing,
+            (
+                "Kafka 未启用 SASL"
+                if not sasl_enabled
+                else "Kafka SASL 凭据已配置"
+                if not sasl_missing
+                else f"KAFKA_SECURITY_PROTOCOL={kafka_protocol} 但 iacp-secrets 缺 {sasl_missing}"
+            ),
+            severity="error" if sasl_enabled and prod_overlay else "info",
+        )
+    )
+
+    # NEO4J_PASSWORD 只在图开启时必需：prod 默认关闭图，不应该被它卡住。
+    neo4j_enabled = any(
+        obj.get("kind") == "ConfigMap"
+        and (obj.get("metadata") or {}).get("name") == "iacp-config"
+        and ((obj.get("data") or {}).get("NEO4J_ENABLED") == "true")
+        for obj in objs
+    )
+    checks.append(
+        check(
+            "neo4j_secret",
+            (not neo4j_enabled) or ("NEO4J_PASSWORD" in keys),
+            (
+                "图已开启，NEO4J_PASSWORD 已配置"
+                if neo4j_enabled and "NEO4J_PASSWORD" in keys
+                else "图已关闭，不要求 NEO4J_PASSWORD"
+                if not neo4j_enabled
+                else "图已开启但 iacp-secrets 缺 NEO4J_PASSWORD"
+            ),
+            severity="error" if neo4j_enabled else "info",
+        )
+    )
 
     # 6. Neo4j 形态：声明托管却指向集群内 Service 是最容易漏的一种
     configmap = next(
@@ -356,21 +510,31 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
         for o in objs
     )
     if not enabled:
-        neo_ok, neo_detail = True, "NEO4J_ENABLED=false，图投影关闭（主链路不依赖）"
-    elif managed:
-        secure = uri.startswith(("neo4j+s://", "neo4j+ssc://", "bolt+s://"))
-        neo_ok = secure and host != "neo4j"
-        neo_detail = (
-            f"托管模式 uri={uri} host={host} 加密={secure}；"
-            "托管地址必须带 +s（TLS），且不能指向集群内 Service"
+        # 关闭态是受支持的部署形态：只读图投影不参与主链路，
+        # 因此降为 info，不计入阻断项。
+        checks.append(
+            check(
+                "neo4j_mode_consistent",
+                True,
+                "NEO4J_ENABLED=false，图投影关闭（主链路不依赖）",
+                severity="info",
+            )
         )
     else:
-        neo_ok = has_infra and host == "neo4j"
-        neo_detail = (
-            f"自管模式 uri={uri} 集群内有 neo4j StatefulSet={has_infra}；"
-            "社区版单副本，丢失后靠 scripts/neo4j_rebuild.py 重建"
-        )
-    checks.append(check("neo4j_mode_consistent", neo_ok, neo_detail))
+        if managed:
+            secure = uri.startswith(("neo4j+s://", "neo4j+ssc://", "bolt+s://"))
+            neo_ok = secure and host != "neo4j"
+            neo_detail = (
+                f"托管模式 uri={uri} host={host} 加密={secure}；"
+                "托管地址必须带 +s（TLS），且不能指向集群内 Service"
+            )
+        else:
+            neo_ok = has_infra and host == "neo4j"
+            neo_detail = (
+                f"自管模式 uri={uri} 集群内有 neo4j StatefulSet={has_infra}；"
+                "社区版单副本，丢失后靠 scripts/neo4j_rebuild.py 重建"
+            )
+        checks.append(check("neo4j_mode_consistent", neo_ok, neo_detail))
 
     # 7. 残留的失败迁移 Job 会让 apply 直接拒绝（Job 不可变）
     try:
@@ -420,10 +584,16 @@ def main(argv: list[str]) -> int:
         print(f"[preflight] 环境不可用: {exc}", file=sys.stderr)
         return 2
 
-    failed = [c for c in checks if not c["ok"]]
+    failed = [
+        c for c in checks if not c["ok"] and c.get("severity", "error") == "error"
+    ]
     for item in checks:
-        print(("[PASS] " if item["ok"] else "[FAIL] ") + item["name"] + " | " + item["detail"])
-    print(f"\n{len(checks) - len(failed)}/{len(checks)} 通过")
+        if item.get("severity") == "info":
+            mark = "INFO"
+        else:
+            mark = "PASS" if item["ok"] else "FAIL"
+        print(f"[{mark}] {item['name']} | {item['detail']}")
+    print(f"\n{len(checks) - len(failed)}/{len(checks)} 通过（info 不阻断）")
 
     if args.json_out:
         out = Path(args.json_out)

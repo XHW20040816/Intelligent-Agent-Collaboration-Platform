@@ -24,6 +24,9 @@ x-pro-env: &pro-env
   ENVIRONMENT: ${ENVIRONMENT:-production}
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
   ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+  # 事件信封 HMAC 密钥：留空时生产回退 AGENT_TASK_TOKEN；两者都为空则
+  # 生产启动直接失败，避免总线校验被静默关闭（任何人都能伪造执行命令）。
+  EVENT_SIGNING_KEY: ${EVENT_SIGNING_KEY:-}
   DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?请设置 POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-iacp}
   REDIS_URL: redis://redis:6379/0
   EXECUTION_MODE: external
@@ -80,9 +83,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置 POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-iacp}
     # 本地开发默认放开回环绑定（仅 127.0.0.1，不暴露局域网）；
-    # 公网部署时注释掉，让 PG/Redis 完全退到 compose 内部网络
+    # 公网部署时注释掉，让 PG/Redis 完全退到 compose 内部网络。
+    # 宿主端口可覆盖：本机已有 PostgreSQL 占 5432 时设 POSTGRES_HOST_PORT=5433。
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -99,7 +103,8 @@ services:
     command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     # 本地开发默认放开回环绑定；公网部署时注释掉
     ports:
-      - "127.0.0.1:6379:6379"
+      # 宿主端口可覆盖：本机已有 Redis 占 6379 时设 REDIS_HOST_PORT=6380。
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -173,8 +178,10 @@ services:
       NEO4J_server_memory_heap_initial__size: 256m
       NEO4J_server_memory_heap_max__size: 512m
     ports:
-      - "127.0.0.1:7474:7474"
-      - "127.0.0.1:7687:7687"
+      # 本机已有 Neo4j 时用 NEO4J_HTTP_PORT/NEO4J_BOLT_PORT 改宿主端口；
+      # 容器内仍是 7474/7687，应用连的是服务名。
+      - "127.0.0.1:${NEO4J_HTTP_PORT:-7474}:7474"
+      - "127.0.0.1:${NEO4J_BOLT_PORT:-7687}:7687"
     volumes:
       - neo4jdata:/data
     healthcheck:
@@ -230,6 +237,8 @@ services:
       # 保证重启/多副本后还能解开已存储的 Agent 凭据）。
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:-}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      # 与 Worker 共用同一签名密钥，否则 API 签名的事件在 Worker 侧校验失败
+      EVENT_SIGNING_KEY: ${EVENT_SIGNING_KEY:-}
       BOOTSTRAP_ADMIN_TOKEN: ${BOOTSTRAP_ADMIN_TOKEN:-}
       AGENT_TOKEN: ${AGENT_TOKEN:-}
       AGENT_TASK_TOKEN: ${AGENT_TASK_TOKEN:-}
@@ -336,6 +345,9 @@ services:
       PLATFORM_URL: http://backend:8000/api/v1
       # 容器内必须监听 0.0.0.0，否则宿主/其他容器连不上 8001-8005
       AGENT_HOST: "0.0.0.0"
+      # agents 复用 backend 镜像，而该镜像默认 ENV WEB_CONCURRENCY=4；
+      # uvicorn.run(app) 传的是应用对象，workers>1 会直接 SystemExit(1)。
+      WEB_CONCURRENCY: "1"
       # 注册给平台的端点前缀，launch_agents.py 按端口拼成 {base}:{port}
       AGENT_ENDPOINT_BASE: "http://agents"
       # 首次注册用共享令牌；成功注册后 Agent 使用后端下发的专属令牌，

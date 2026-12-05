@@ -138,6 +138,17 @@ def test_permissions_matrix():
     assert required_permission("/api/v1/config", "POST") == "config:manage"
     assert required_permission("/api/v1/knowledge/organize", "POST") is None
     assert required_permission("/api/v1/audit-logs", "GET") == "audit:read"
+    assert required_permission("/api/v1/audit-logs/purge", "POST") == "audit:purge"
+
+
+def test_dynamic_rule_cannot_shadow_builtin_permissions():
+    from app.services.permission_registry import _assert_rule_allowed
+
+    # 这些前缀会以 startswith 命中 /api/v1/agents 等内置保护路径
+    for prefix in ("/api/v1/agent", "/api/v1/a", "/api/v1/"):
+        with pytest.raises(ValueError):
+            _assert_rule_allowed(prefix, True)
+    _assert_rule_allowed("/api/v1/reports", True)
 
 
 @pytest.mark.asyncio

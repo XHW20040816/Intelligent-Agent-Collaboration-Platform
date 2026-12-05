@@ -108,6 +108,33 @@ def _validate_agent_endpoint(endpoint: str) -> None:
     )
 
 
+def _validate_llm_base_url(base_url: str) -> None:
+    """模型 base_url 的 SSRF 下限校验。
+
+    Agent 端点限制为内网，但模型 base_url 必须同时支持公网厂商和本地
+    Ollama/vLLM，所以不能一刀切禁私网。这里只拦协议与云元数据地址：
+    ``169.254.169.254``/IPv6 link-local 一旦被访问，等于把后端变成云主机
+    凭证代理；``file://``/``gopher://`` 也不应出现在 HTTP 客户端配置里。
+    """
+    raw = (base_url or "").strip()
+    if not raw:
+        return
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise HTTPException(status_code=400, detail="模型 base_url 必须是 http(s) URL")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise HTTPException(status_code=400, detail="模型 base_url 缺少主机名")
+    if host in ("metadata.google.internal", "metadata"):
+        raise HTTPException(status_code=400, detail="模型 base_url 禁止指向云元数据服务")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise HTTPException(status_code=400, detail="模型 base_url 禁止链路本地/未指定地址")
+
+
 def _verify_agent_self_service(request: Request, agent: Agent | None = None) -> bool:
     """Agent 自注册/心跳的令牌校验。
 
@@ -214,8 +241,11 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     if not is_admin and data.base_url and data.base_url.strip():
         logger.warning(f"[AgentRegister] 忽略匿名自注册提交的 base_url: {data.name}")
 
-    if not is_admin:
-        _validate_agent_endpoint(endpoint)
+    # 端点校验必须覆盖管理员路径：PUT/管理员注册同样能把任务流量和密钥
+    # 导到任意地址。模型 base_url 额外走 SSRF 下限校验。
+    _validate_agent_endpoint(endpoint)
+    if raw_base_url:
+        _validate_llm_base_url(raw_base_url)
 
     # 内置拓扑（agents.json）自动通过；其他新名称进入 pending 待管理员审批
     auto_approved = is_admin or data.name in _trusted_agent_names()
@@ -347,6 +377,10 @@ async def update_agent(agent_id: str, data: AgentUpdate, request: Request, db: A
         raise HTTPException(status_code=404, detail="Agent not found")
 
     try:
+        if data.endpoint is not None and data.endpoint.strip():
+            _validate_agent_endpoint(data.endpoint)
+        if data.base_url is not None:
+            _validate_llm_base_url(data.base_url)
         if data.name is not None and data.name.strip():
             agent.name = data.name.strip()
         if data.type is not None and data.type.strip():

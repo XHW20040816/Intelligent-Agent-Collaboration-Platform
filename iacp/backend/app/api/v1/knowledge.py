@@ -279,8 +279,9 @@ async def knowledge_article_delete(
 # ─── Ontology 业务本体层（对齐业务）─────────────────────────────────
 
 @router.get("/ontology")
-async def knowledge_ontology(db: AsyncSession = Depends(get_db)):
-    """获取业务本体概念及层级图。"""
+async def knowledge_ontology(request: Request, db: AsyncSession = Depends(get_db)):
+    """获取业务本体概念及层级图（登录用户可读的全局业务词典）。"""
+    require_user(request)
     return await ontology.get_ontology_graph(db)
 
 
@@ -288,7 +289,14 @@ async def knowledge_ontology(db: AsyncSession = Depends(get_db)):
 async def knowledge_ontology_create(
     body: ConceptCreate, request: Request, db: AsyncSession = Depends(get_db)
 ):
-    """手动注册业务概念。"""
+    """手动注册业务概念。
+
+    本体是全局业务词典，所有用户的 Agent 都会读到；只允许 admin 修改，
+    避免业务管理员写入带指令的“概念定义”影响所有人的 system prompt。
+    """
+    user = require_user(request)
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="仅系统管理员可以修改业务本体")
     concept = await ontology.register_concept(
         db,
         name=body.name,
@@ -297,7 +305,6 @@ async def knowledge_ontology_create(
         domain=body.domain,
         parent_id=body.parent_id,
     )
-    user = require_user(request)
     await record(
         db,
         **_audit_kwargs(user),

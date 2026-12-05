@@ -157,6 +157,12 @@ class Settings(BaseSettings):
     kafka_sasl_mechanism: str = "PLAIN"
     kafka_sasl_username: str = ""
     kafka_sasl_password: str = ""
+    # 事件信封 HMAC 签名密钥；为空时回退 AGENT_TASK_TOKEN。
+    # 两者都为空（仅本地演示）时签名关闭，生产必须至少配置一个。
+    event_signing_key: str = ""
+    # Redis Stream 保留上限。默认 10 万且精确裁剪，避免积压时把未消费事件
+    # 近似裁掉、Outbox 却已标记 published。
+    event_stream_maxlen: int = 100000
     # 主题名固定，避免各环境漂移
     kafka_topic_execution_requested: str = "iacp.execution.requested"
     kafka_topic_execution_cancel: str = "iacp.execution.cancel_requested"
@@ -260,9 +266,10 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
-    # refresh 轮换宽限：旧 token 在轮换后短时间内仍可换一个新的 access_token，
-    # 用于双标签页同时过期时第二个请求不至于把整个登录态清掉。0 表示关闭宽限。
-    refresh_rotation_grace_seconds: int = 10
+    # 历史配置键：旧版本用它给 refresh 轮换留宽限窗口。当前实现检测到
+    # 旧 refresh token 被重放时会撤销该用户全部会话，不再使用该宽限；
+    # 保留键是为了兼容已有 .env 与迁移，避免启动时因未知变量报错。
+    refresh_rotation_grace_seconds: int = 0
     # 多密钥环（JSON 数组），为空则读 JWT_KEYS_FILE；都没有时退回单密钥
     jwt_key_ring: str = ""
     jwt_keys_file: str = ""
@@ -463,6 +470,25 @@ def _ensure_cookie_security() -> None:
         )
 
 
+def _ensure_event_signing_key() -> None:
+    """生产环境事件总线必须能签名。
+
+    命令信封的 HMAC 密钥缺失时 verify_envelope 会直接放行（否则开发环境
+    每次手工 xadd 都要签名）。生产如果两个来源都为空，就等于任何人都能
+    通过拿到总线写权限伪造"执行命令"，因此在启动期 fail-fast。
+    """
+    if not is_production():
+        return
+    if (settings.event_signing_key or "").strip():
+        return
+    if (settings.agent_task_token or "").strip():
+        return
+    raise RuntimeError(
+        "生产环境必须配置 EVENT_SIGNING_KEY 或 AGENT_TASK_TOKEN："
+        "否则事件总线无法校验命令信封签名，可写总线的人即可伪造执行命令。"
+    )
+
+
 def get_worker_count() -> int:
     """推断当前部署的 worker 数；无法判断时按单进程处理。
 
@@ -503,3 +529,4 @@ logger.add(
 _ensure_jwt_secret()
 _ensure_encryption_key()
 _ensure_cookie_security()
+_ensure_event_signing_key()

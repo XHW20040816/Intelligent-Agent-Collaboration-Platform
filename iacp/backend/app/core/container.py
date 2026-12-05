@@ -136,25 +136,24 @@ def _dockerfile_for(language: str, root: Path) -> str | None:
 
 
 def _content_fingerprint(root: Path) -> str:
-    """项目文件内容指纹：代码或依赖变了 tag 就变，保证不会复用旧镜像。"""
-    h = hashlib.sha1()
-    count = 0
+    """项目文件内容指纹：代码或依赖变了 tag 就变，保证不会复用旧镜像。
+
+    必须哈希完整文件，不能只读前 64KB：否则只改文件尾部就能复用旧镜像，
+    验证对象和实际代码不一致。文件数量也不截断，避免大量文件时漏掉变更。
+    """
+    h = hashlib.sha256()
     for base, dirs, names in _walk(root):
         dirs.sort()
         for name in sorted(names):
             path = base / name
             rel = str(path.relative_to(root)).replace("\\", "/")
+            h.update(rel.encode("utf-8", errors="replace"))
             try:
-                chunk = path.read_bytes()[:65536]
+                with path.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                        h.update(chunk)
             except OSError:
                 continue
-            h.update(rel.encode("utf-8", errors="replace"))
-            h.update(hashlib.sha1(chunk).digest())
-            count += 1
-            if count >= 600:
-                break
-        if count >= 600:
-            break
     return h.hexdigest()[:16]
 
 

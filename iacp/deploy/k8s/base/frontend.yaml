@@ -105,6 +105,14 @@ spec:
                 name: iacp-api
                 port:
                   number: 8000
+          # 监控/验收用宿主 /health；不单独走 API 路径会落到前端 SPA。
+          - path: /health
+            pathType: Prefix
+            backend:
+              service:
+                name: iacp-api
+                port:
+                  number: 8000
           - path: /
             pathType: Prefix
             backend:

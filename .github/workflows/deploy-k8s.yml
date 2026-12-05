@@ -10,14 +10,25 @@ name: Deploy (Kubernetes)
 # 需要的配置（仓库 Settings → Secrets and variables → Actions）：
 #   secrets.KUBE_CONFIG_B64   集群 kubeconfig 的 base64（推荐）
 #   或 secrets.KUBE_CONFIG    原始 kubeconfig 文本
+#   secrets.IACP_SECRETS_ENV  iacp-secrets 的 KEY=VALUE 多行文本
+#                             （DATABASE_URL/POSTGRES_PASSWORD/JWT_SECRET_KEY/ENCRYPTION_KEY 必填）
+#   secrets.GHCR_PAT          带 read:packages 的 PAT，用于创建 regcred
+#   vars.GHCR_USERNAME        GHCR 用户名（缺省用 github.actor）
 #   vars.AUTO_DEPLOY          "true" 时才允许 CI 成功后自动部署
 #   vars.K8S_NAMESPACE        默认 iacp
+#   vars.PROD_DOMAIN          生产域名（只填主机名，如 iacp.example.org）
+#   vars.RWX_STORAGE_CLASS    生产共享卷的存储类（NAS/EFS/Filestore 等）
+#   vars.PROD_KAFKA_SECURITY_PROTOCOL  默认 SASL_SSL；必须是含 SSL 的协议
+#   secrets.PROD_REDIS_URL    托管 Redis/Tair 连接串（必须带认证）
+#   secrets.PROD_KAFKA_BOOTSTRAP_SERVERS 托管 Kafka broker 列表
+#   vars.MANAGED_NEO4J_URI    仅 overlay=prod-managed-graph 时需要
+#   iacp-secrets 需包含 AGENT_TOKEN/AGENT_TASK_TOKEN/BOOTSTRAP_ADMIN_TOKEN，
+#   以及图开启时的 NEO4J_PASSWORD；Kafka SASL 用户名/密码也放这里。
 #
-# 集群侧准备（只需一次）：
-#   kubectl create namespace iacp
-#   kubectl create secret generic iacp-secrets -n iacp --from-env-file=.env.k8s
-#   kubectl create secret docker-registry regcred -n iacp \
-#     --docker-server=ghcr.io --docker-username=<user> --docker-password=<PAT>
+# 集群侧准备由流水线里的 scripts/k8s_bootstrap.py 自动完成（幂等）：
+#   namespace iacp、Secret iacp-secrets、Secret regcred。
+# 脚本会拒绝覆盖与集群里指纹不同的 ENCRYPTION_KEY——多副本密钥不一致时，
+# 一个副本写入的 Agent 密文在另一个副本解密会失败，表现为随机 500。
 #
 # 注意：GHCR 私有镜像的拉取凭据不能复用 GITHUB_TOKEN（集群外无法验证），
 # 必须用带 read:packages 的 PAT 建 docker-registry secret。
@@ -110,6 +121,93 @@ jobs:
           kustomize edit set image iacp-web="${PREFIX}/frontend:${TAG}"
           echo "--- 渲染出的镜像 ---"
           kustomize build . | grep -E "^\s+image:" | sort -u
+
+      - name: 替换环境相关占位符
+        env:
+          RWX_STORAGE_CLASS: ${{ vars.RWX_STORAGE_CLASS }}
+          MANAGED_NEO4J_URI: ${{ vars.MANAGED_NEO4J_URI }}
+          PROD_DOMAIN: ${{ vars.PROD_DOMAIN }}
+          PROD_REDIS_URL: ${{ secrets.PROD_REDIS_URL }}
+          PROD_KAFKA_BOOTSTRAP_SERVERS: ${{ secrets.PROD_KAFKA_BOOTSTRAP_SERVERS }}
+          PROD_KAFKA_SECURITY_PROTOCOL: ${{ vars.PROD_KAFKA_SECURITY_PROTOCOL || 'SASL_SSL' }}
+        run: |
+          # 存储类/域名/托管中间件地址都是环境相关值，不应提交进仓库；
+          # 用仓库变量/Secrets 在 CI 工作区替换。任何一项缺失都直接失败，
+          # 不要留占位符进集群（否则 preflight 也会拦，但这里报错更直接）。
+          if [ -z "${PROD_DOMAIN}" ]; then
+            echo "缺少 vars.PROD_DOMAIN（例如 iacp.example.org，不要带 https://）" >&2
+            exit 1
+          fi
+          if [ -z "${PROD_REDIS_URL}" ]; then
+            echo "缺少 secrets.PROD_REDIS_URL（托管 Redis/Tair 连接串）" >&2
+            exit 1
+          fi
+          if [ -z "${PROD_KAFKA_BOOTSTRAP_SERVERS}" ]; then
+            echo "缺少 secrets.PROD_KAFKA_BOOTSTRAP_SERVERS（托管 Kafka broker 列表）" >&2
+            exit 1
+          fi
+          if [ -z "${RWX_STORAGE_CLASS}" ]; then
+            echo "缺少 vars.RWX_STORAGE_CLASS（支持 RWX 的 StorageClass）" >&2
+            exit 1
+          fi
+          export PROD_DOMAIN PROD_REDIS_URL PROD_KAFKA_BOOTSTRAP_SERVERS PROD_KAFKA_SECURITY_PROTOCOL
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          path = Path("iacp/deploy/k8s/overlays/prod/kustomization.yaml")
+          text = path.read_text(encoding="utf-8")
+          domain = os.environ["PROD_DOMAIN"].strip()
+          for prefix in ("https://", "http://"):
+              if domain.startswith(prefix):
+                  domain = domain[len(prefix):]
+          replacements = {
+              "REPLACE_WITH_PROD_DOMAIN": domain,
+              "REPLACE_WITH_REDIS_URL": os.environ["PROD_REDIS_URL"],
+              "REPLACE_WITH_KAFKA_BOOTSTRAP_SERVERS": os.environ["PROD_KAFKA_BOOTSTRAP_SERVERS"],
+              "REPLACE_WITH_KAFKA_SECURITY_PROTOCOL": os.environ["PROD_KAFKA_SECURITY_PROTOCOL"],
+              "REPLACE_WITH_RWX_STORAGE_CLASS": os.environ["RWX_STORAGE_CLASS"],
+          }
+          for key, value in replacements.items():
+              text = text.replace(key, value)
+          path.write_text(text, encoding="utf-8")
+          print("占位符替换完成:", ", ".join(replacements))
+          PY
+          if [ "${OVERLAY}" = "prod-managed-graph" ]; then
+            if [ -z "${MANAGED_NEO4J_URI}" ]; then
+              echo "overlay=prod-managed-graph 需要 vars.MANAGED_NEO4J_URI" >&2
+              exit 1
+            fi
+            sed -i "s|REPLACE_WITH_MANAGED_NEO4J_URI|${MANAGED_NEO4J_URI}|" \
+              "iacp/deploy/k8s/overlays/prod-managed-graph/kustomization.yaml"
+          fi
+
+      - name: 集群侧引导（namespace / iacp-secrets / regcred）
+        working-directory: iacp
+        env:
+          IACP_SECRETS_ENV: ${{ secrets.IACP_SECRETS_ENV }}
+          REGISTRY_USERNAME: ${{ vars.GHCR_USERNAME || github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GHCR_PAT }}
+        run: |
+          # 把注释里的三条 kubectl 命令变成固定一步；缺密钥直接失败，
+          # 而不是 apply 之后等 Pod 用随机密钥起来再排查。
+          if [ -z "${IACP_SECRETS_ENV}" ]; then
+            echo "缺少 secrets.IACP_SECRETS_ENV（iacp-secrets 的 KEY=VALUE 文本）" >&2
+            exit 1
+          fi
+          if [ -z "${REGISTRY_TOKEN}" ]; then
+            echo "缺少 secrets.GHCR_PAT（read:packages），无法创建 regcred" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "${IACP_SECRETS_ENV}" > /tmp/iacp-secrets.env
+          trap 'rm -f /tmp/iacp-secrets.env' EXIT
+          python scripts/k8s_bootstrap.py \
+            --namespace "$NAMESPACE" \
+            --env-file /tmp/iacp-secrets.env \
+            --registry ghcr.io \
+            --registry-user "${REGISTRY_USERNAME}" \
+            --registry-token "${REGISTRY_TOKEN}"
 
       - name: 发布前集群体检
         working-directory: iacp

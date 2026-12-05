@@ -32,6 +32,7 @@
 | `.env.production.example` | 生产环境变量模板（连接串、OSS、JWT、并发、执行面、DOCS 关闭） |
 | `cloud-init.yaml.tpl` | ECS 首次开机模板：装 Docker、挂 NAS、建目录、拉起 compose（不含密钥，`nas_domain` 等由 terraform template 注入后落到实例） |
 | `scripts/mount_nas.sh` | 单独挂载/校验 NAS（换机、扩容后复用） |
+| `scripts/backup.sh` | 每日备份：RDS 逻辑备份（pg_dump → gzip）+ NAS 产物归档，带保留期与失败退出码 |
 | `scripts/preflight.py` | 上线前自检：变量完整性、端口连通、OSS/NAS 可写、compose 可解析 |
 | `../systemd/iacp-agents.service` | Agent 进程守护（不放进 compose，便于单独重启） |
 
@@ -60,6 +61,9 @@ python3 scripts/preflight.py --online
 bash scripts/mount_nas.sh
 docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
 curl -fsS http://127.0.0.1/health   # 期望 status=ok
+
+# 5) 配好每日备份（写 crontab，见「七、备份与恢复」）
+( crontab -l 2>/dev/null; echo '10 3 * * * cd /opt/iacp/deploy/aliyun && ./scripts/backup.sh >> /var/log/iacp-backup.log 2>&1' ) | crontab -
 
 # 需要提高执行并发时（普通 compose 不生效 deploy.replicas，用 --scale）：
 docker compose -f docker-compose.prod.yml --env-file .env.production \
@@ -93,3 +97,44 @@ docker compose -f docker-compose.prod.yml --env-file .env.production \
 | NAS 挂载失败 | 挂载点与 ECS 不同 VPC/交换机 | `mount_target` 的 vswitch 必须与 ECS 同 VPC 且网络可达 |
 | `/health` 里 storage 不是 writable | NAS 只读或掉线 | `bash scripts/mount_nas.sh --check` 看挂载与权限 |
 | OSS 上传 403 | AK 无该 bucket 权限或 endpoint 写错 | 用同地域内网 endpoint `oss-cn-xxx-internal.aliyuncs.com`，AK 授权 `oss:PutObject` |
+
+## 七、备份与恢复
+
+`scripts/backup.sh` 是 ECS 侧的每日备份入口，不依赖宿主机装 PostgreSQL 客户端：
+用 `postgres:16-alpine` 容器执行 `pg_dump`（与 RDS PostgreSQL 16 版本对齐），
+内容直接走 stdout 由宿主机 gzip 落到 NAS，容器不挂载共享目录、也不留 root 属主文件。
+
+```bash
+cd /opt/iacp/deploy/aliyun
+ENV_FILE=.env.production ./scripts/backup.sh          # 手工跑一次
+KEEP_DAYS=14 ./scripts/backup.sh                      # 自定义保留天数（默认 7）
+BACKUP_DIR=/mnt/iacp/backups NAS_ROOT=/mnt/iacp ...   # 默认值，可覆盖
+```
+
+产物：
+
+| 文件 | 内容 | 恢复方式 |
+|---|---|---|
+| `iacp-<时间戳>.sql.gz` | 全库 plain SQL 逻辑备份（`--no-owner --no-privileges`） | `gunzip -c ... \| psql "$DATABASE_URL"` |
+| `uploads-<时间戳>.tar.gz` | NAS 上 `projects/` 与 `chroma/` 的归档 | `tar -xzf ... -C /mnt/iacp` |
+
+- 失败退出码：缺配置 / 缺 Docker 返回 2，`pg_dump`、归档、空文件返回 1；crontab
+  里配 `>> /var/log/iacp-backup.log 2>&1`，再用云监控对日志或文件新鲜度告警。
+- 保留策略：脚本按 mtime 删除超过 `KEEP_DAYS` 的同类文件；异地副本建议在 NAS
+  或 OSS 侧配置生命周期与跨区域复制，而不是在脚本里再写一套上传逻辑。
+- 恢复演练：先恢复到临时库（`createdb iacp_restore` 后 `psql -d iacp_restore`），
+  确认行数与 `/health/ready` 正常后再切主库，不要在业务库上直接覆盖。
+
+## 八、上线前必须自己填的值
+
+仓库里不保存任何真实凭据与环境相关值。以下内容需要按你的账号/域名填写，
+缺失时预检或启动会直接失败（这是刻意的 fail-fast，不是配置麻烦）：
+
+| 位置 | 变量/文件 | 说明 |
+|---|---|---|
+| `deploy/aliyun/.env.production` | `DATABASE_URL` / `REDIS_URL` | RDS / Tair 内网地址与密码（`terraform output` 可拿到） |
+| 同上 | `JWT_SECRET_KEY` / `ENCRYPTION_KEY` / `BOOTSTRAP_ADMIN_TOKEN` / `AGENT_TOKEN` / `AGENT_TASK_TOKEN` / `EVENT_SIGNING_KEY` | 各自随机生成，**首启后不要更换 ENCRYPTION_KEY**（Agent 密文会解不开） |
+| 同上 | `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET` / `OSS_BUCKET` / `OSS_ENDPOINT` | 仅授 `oss:PutObject/GetObject/ListObjects` 的 RAM 子账号 |
+| 同上 | `CORS_ORIGINS` / `COOKIE_SECURE` / `TRUST_PROXY_HEADERS` | 域名改成真实域名；只在反向代理之后才把 `TRUST_PROXY_HEADERS` 置 `true`（本编排 backend 不对外发布，可开启） |
+| 同上（启用 Kafka 时） | `KAFKA_SECURITY_PROTOCOL` / `KAFKA_SASL_MECHANISM` / `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` | 阿里云消息队列 Kafka 版的内网接入点与 SASL 凭据 |
+| `deploy/nginx/certs/` | `fullchain.pem` / `privkey.pem` | 证书与私钥，只读挂进 web 容器；自签只用于验证，浏览器会告警 |

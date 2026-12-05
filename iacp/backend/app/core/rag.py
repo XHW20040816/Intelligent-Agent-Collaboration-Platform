@@ -369,7 +369,8 @@ def get_knowledge_stats(owner_id: str | None = None) -> dict:
         return {
             "total_documents": count,
             "collection_name": COLLECTION_NAME,
-            "persist_dir": PERSIST_DIR,
+            # 不返回绝对路径：普通登录用户不需要知道 NAS/容器挂载拓扑。
+            "persist_dir": "chroma_db",
         }
 
 

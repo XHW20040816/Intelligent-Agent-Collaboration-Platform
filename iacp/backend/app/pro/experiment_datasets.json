@@ -1,6 +1,6 @@
 {
-  "dataset_version": "exp-ds-v1",
-  "description": "实施方案阶段 0/阶段 5 对照实验任务集：规划分歧任务（7.8）与文档任务（7.9）",
+  "dataset_version": "exp-ds-v2",
+  "description": "固定评测集 v2：规划 6 题（4 分歧 + 2 低分歧对照）与文档 4 题；版本随题目增删而升，结果记录里带 dataset_version",
   "planning_tasks": [
     {
       "task_id": "plan-divergence-01",
@@ -25,6 +25,18 @@
       "topic": "实现一个内部员工请假审批流",
       "context": "公司 200 人；已有企业微信；审批链路固定为直属主管与 HR 两级。",
       "divergence_hint": "低分歧对照任务：方案基本唯一，用于验证扩展不会劣化简单任务"
+    },
+    {
+      "task_id": "plan-divergence-05",
+      "topic": "为离线数仓设计一套每日增量同步与回补机制",
+      "context": "源库 MySQL 3TB；目标 Hive；允许 T+1；上游偶发延迟与重复投递；团队熟悉 Airflow 与 Spark。",
+      "divergence_hint": "分区策略、幂等去重与回补窗口存在多轮分歧空间"
+    },
+    {
+      "task_id": "plan-baseline-06",
+      "topic": "为内部服务添加一个健康检查与优雅停机接口",
+      "context": "FastAPI 服务，Kubernetes 部署；需要区分存活与就绪；停机时等待在途请求完成。",
+      "divergence_hint": "低分歧对照任务：标准做法明确，检验编排在简单任务上的额外成本"
     }
   ],
   "document_tasks": [
@@ -48,6 +60,13 @@
       "description": "编写消息推送模块的技术设计说明",
       "context": "模块包含长连接网关、推送调度器和设备注册中心；要求说明失败重试与去重策略。",
       "required_sections": ["背景", "架构", "关键设计", "失败处理", "监控"]
+    },
+    {
+      "task_id": "doc-ops-runbook-04",
+      "task_type": "ops_runbook",
+      "description": "编写一键部署流水线失败时的排查手册",
+      "context": "常见失败：镜像拉取失败、迁移 Job 失败、探针未通过、HPA 不扩容；需要给出判定命令与恢复步骤。",
+      "required_sections": ["适用范围", "快速判定", "常见故障", "恢复步骤", "升级路径"]
     }
   ]
 }
