@@ -1039,7 +1039,8 @@ def scenario_orchestrator(namespace: str, timeout: int) -> list[dict[str, Any]]:
     executed = run(
         [
             "kubectl", "exec", "-i", "-n", namespace, pod, "--",
-            "env", f"PROBE_WAIT_SECONDS={timeout}", "python", "-",
+            "env", f"PROBE_WAIT_SECONDS={timeout}",
+            f"PROBE_AGENT_WAIT_SECONDS={max(180, timeout // 2)}", "python", "-",
         ],
         stdin=probe.read_text(encoding="utf-8"),
     )
