@@ -17,13 +17,22 @@ name: Deploy (Kubernetes)
 #   vars.AUTO_DEPLOY          "true" 时才允许 CI 成功后自动部署
 #   vars.K8S_NAMESPACE        默认 iacp
 #   vars.PROD_DOMAIN          生产域名（只填主机名，如 iacp.example.org）
-#   vars.RWX_STORAGE_CLASS    生产共享卷的存储类（NAS/EFS/Filestore 等）
-#   vars.PROD_KAFKA_SECURITY_PROTOCOL  默认 SASL_SSL；必须是含 SSL 的协议
+#   vars.RWX_STORAGE_CLASS    生产共享卷的存储类：`kubectl get sc` 里支持
+#                             ReadWriteMany 的类（NFS Provisioner / NAS / EFS），集群内即 0 元
+#   vars.BLOCK_STORAGE_CLASS  仅 overlay=prod-selfhosted 需要：PG/Redis/Kafka 数据卷的
+#                             RWO 块存储类，优先 volumeBindingMode=WaitForFirstConsumer
+#                             （本地盘类即可，0 元）
+#   vars.PROD_KAFKA_SECURITY_PROTOCOL  默认 SASL_SSL；托管形态必须含 SSL
+#   vars.ACME_EMAIL           仅 overlay=*-certmanager 时需要：Let's Encrypt 账号邮箱
 #   secrets.PROD_REDIS_URL    托管 Redis/Tair 连接串（必须带认证）
+#                             overlay=prod-selfhosted 不需要：连接串在 iacp-secrets
 #   secrets.PROD_KAFKA_BOOTSTRAP_SERVERS 托管 Kafka broker 列表
+#                             overlay=prod-selfhosted 不需要：固定 kafka:9092
 #   vars.MANAGED_NEO4J_URI    仅 overlay=prod-managed-graph 时需要
 #   iacp-secrets 需包含 AGENT_TOKEN/AGENT_TASK_TOKEN/BOOTSTRAP_ADMIN_TOKEN，
 #   以及图开启时的 NEO4J_PASSWORD；Kafka SASL 用户名/密码也放这里。
+#   overlay=prod-selfhosted 时还要有 REDIS_URL/REDIS_PASSWORD 与
+#   KAFKA_SASL_USERNAME/KAFKA_SASL_PASSWORD（scripts/gen-iacp-secrets.sh 一次生成）。
 #
 # 集群侧准备由流水线里的 scripts/k8s_bootstrap.py 自动完成（幂等）：
 #   namespace iacp、Secret iacp-secrets、Secret regcred。
@@ -43,7 +52,7 @@ on:
         description: 目标命名空间
         default: iacp
       overlay:
-        description: kustomize overlay
+        description: kustomize overlay（prod / prod-selfhosted / prod-selfhosted-certmanager / prod-managed-graph / prod-certmanager）
         default: prod
   workflow_run:
     workflows: ["CI"]
@@ -125,11 +134,13 @@ jobs:
       - name: 替换环境相关占位符
         env:
           RWX_STORAGE_CLASS: ${{ vars.RWX_STORAGE_CLASS }}
+          BLOCK_STORAGE_CLASS: ${{ vars.BLOCK_STORAGE_CLASS }}
           MANAGED_NEO4J_URI: ${{ vars.MANAGED_NEO4J_URI }}
           PROD_DOMAIN: ${{ vars.PROD_DOMAIN }}
           PROD_REDIS_URL: ${{ secrets.PROD_REDIS_URL }}
           PROD_KAFKA_BOOTSTRAP_SERVERS: ${{ secrets.PROD_KAFKA_BOOTSTRAP_SERVERS }}
           PROD_KAFKA_SECURITY_PROTOCOL: ${{ vars.PROD_KAFKA_SECURITY_PROTOCOL || 'SASL_SSL' }}
+          ACME_EMAIL: ${{ vars.ACME_EMAIL }}
         run: |
           # 存储类/域名/托管中间件地址都是环境相关值，不应提交进仓库；
           # 用仓库变量/Secrets 在 CI 工作区替换。任何一项缺失都直接失败，
@@ -138,40 +149,91 @@ jobs:
             echo "缺少 vars.PROD_DOMAIN（例如 iacp.example.org，不要带 https://）" >&2
             exit 1
           fi
-          if [ -z "${PROD_REDIS_URL}" ]; then
-            echo "缺少 secrets.PROD_REDIS_URL（托管 Redis/Tair 连接串）" >&2
-            exit 1
-          fi
-          if [ -z "${PROD_KAFKA_BOOTSTRAP_SERVERS}" ]; then
-            echo "缺少 secrets.PROD_KAFKA_BOOTSTRAP_SERVERS（托管 Kafka broker 列表）" >&2
-            exit 1
-          fi
           if [ -z "${RWX_STORAGE_CLASS}" ]; then
             echo "缺少 vars.RWX_STORAGE_CLASS（支持 RWX 的 StorageClass）" >&2
             exit 1
           fi
-          export PROD_DOMAIN PROD_REDIS_URL PROD_KAFKA_BOOTSTRAP_SERVERS PROD_KAFKA_SECURITY_PROTOCOL
+          # 自建数据面与托管数据面对"必须提供什么"的要求不同：
+          #   自建：Redis 连接串与 Kafka 地址由集群内 Service + iacp-secrets 决定，
+          #         但 PG/Redis/Kafka 的数据卷需要块存储类；
+          #   托管：需要连接串与 broker 列表，不碰块存储。
+          if [ "${OVERLAY}" = "prod-selfhosted" ]; then
+            if [ -z "${BLOCK_STORAGE_CLASS}" ]; then
+              echo "overlay=prod-selfhosted 需要 vars.BLOCK_STORAGE_CLASS（RWO 块存储类）" >&2
+              exit 1
+            fi
+          else
+            if [ -z "${PROD_REDIS_URL}" ]; then
+              echo "缺少 secrets.PROD_REDIS_URL（托管 Redis/Tair 连接串）" >&2
+              exit 1
+            fi
+            if [ -z "${PROD_KAFKA_BOOTSTRAP_SERVERS}" ]; then
+              echo "缺少 secrets.PROD_KAFKA_BOOTSTRAP_SERVERS（托管 Kafka broker 列表）" >&2
+              exit 1
+            fi
+          fi
+          case "${OVERLAY}" in
+            *certmanager)
+              if [ -z "${ACME_EMAIL}" ]; then
+                echo "overlay=${OVERLAY} 需要 vars.ACME_EMAIL（Let's Encrypt 账号邮箱）" >&2
+                exit 1
+              fi
+              ;;
+          esac
+          export PROD_DOMAIN PROD_REDIS_URL PROD_KAFKA_BOOTSTRAP_SERVERS \
+                 PROD_KAFKA_SECURITY_PROTOCOL ACME_EMAIL OVERLAY
+          export RWX_STORAGE_CLASS BLOCK_STORAGE_CLASS
           python - <<'PY'
           import os
           from pathlib import Path
 
-          path = Path("iacp/deploy/k8s/overlays/prod/kustomization.yaml")
-          text = path.read_text(encoding="utf-8")
+          # 占位符可能出现在三处：所选 overlay 自己的 kustomization/附加清单
+          # （如 prod-certmanager 的 Certificate）、被它引用的 prod overlay，
+          # 以及自建数据面组件（components/selfhosted 的 storageClassName）。
+          # 只改其中之一会让 Ingress 域名与证书域名不一致，或让 PVC 永远 Pending
+          # ——现象却分别报在 "证书一直不 Ready" 与 "API 起不来"。
+          overlay = os.environ.get("OVERLAY", "prod").strip() or "prod"
+          overlay_dir = Path(f"iacp/deploy/k8s/overlays/{overlay}")
+          candidates = sorted(overlay_dir.glob("*.yaml"))
+          candidates.append(Path("iacp/deploy/k8s/overlays/prod/kustomization.yaml"))
+          selfhosted_dir = Path("iacp/deploy/k8s/components/selfhosted")
+          if selfhosted_dir.is_dir():
+              candidates.extend(sorted(selfhosted_dir.glob("*.yaml")))
+          # cert-manager 组件（Issuer/Certificate）被 prod-certmanager 与
+          # prod-selfhosted-certmanager 共用，占位符也必须在这里替换，
+          # 否则会带着 REPLACE_WITH_PROD_DOMAIN 进集群，证书签给错误域名。
+          certmgr_dir = Path("iacp/deploy/k8s/components/certmanager-tls")
+          if certmgr_dir.is_dir():
+              candidates.extend(sorted(certmgr_dir.glob("*.yaml")))
+
           domain = os.environ["PROD_DOMAIN"].strip()
           for prefix in ("https://", "http://"):
               if domain.startswith(prefix):
                   domain = domain[len(prefix):]
+          # 缺失时保留占位符而不是替换成空串：空串会让清单"看起来合法"
+          # （storageClassName: "" 等价于用默认类），preflight 就再也拦不住。
           replacements = {
               "REPLACE_WITH_PROD_DOMAIN": domain,
-              "REPLACE_WITH_REDIS_URL": os.environ["PROD_REDIS_URL"],
-              "REPLACE_WITH_KAFKA_BOOTSTRAP_SERVERS": os.environ["PROD_KAFKA_BOOTSTRAP_SERVERS"],
+              "REPLACE_WITH_REDIS_URL": os.environ.get("PROD_REDIS_URL") or "REPLACE_WITH_REDIS_URL",
+              "REPLACE_WITH_KAFKA_BOOTSTRAP_SERVERS": os.environ.get("PROD_KAFKA_BOOTSTRAP_SERVERS") or "REPLACE_WITH_KAFKA_BOOTSTRAP_SERVERS",
               "REPLACE_WITH_KAFKA_SECURITY_PROTOCOL": os.environ["PROD_KAFKA_SECURITY_PROTOCOL"],
               "REPLACE_WITH_RWX_STORAGE_CLASS": os.environ["RWX_STORAGE_CLASS"],
+              "REPLACE_WITH_BLOCK_STORAGE_CLASS": os.environ.get("BLOCK_STORAGE_CLASS") or "REPLACE_WITH_BLOCK_STORAGE_CLASS",
+              "REPLACE_WITH_ACME_EMAIL": os.environ.get("ACME_EMAIL", ""),
           }
-          for key, value in replacements.items():
-              text = text.replace(key, value)
-          path.write_text(text, encoding="utf-8")
-          print("占位符替换完成:", ", ".join(replacements))
+          touched = []
+          for path in dict.fromkeys(candidates):
+              if not path.exists():
+                  continue
+              text = path.read_text(encoding="utf-8")
+              original = text
+              for key, value in replacements.items():
+                  if key in text:
+                      text = text.replace(key, value)
+                      touched.append(f"{path}:{key}")
+              if text != original:
+                  path.write_text(text, encoding="utf-8")
+          print("占位符替换完成:", ", ".join(touched) or "无")
           PY
           if [ "${OVERLAY}" = "prod-managed-graph" ]; then
             if [ -z "${MANAGED_NEO4J_URI}" ]; then

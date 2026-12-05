@@ -1,0 +1,243 @@
+# 零成本自建 Kafka：3 副本 KRaft + SASL_PLAINTEXT（PLAIN 账号密码）。
+#
+# 定位：替代云 Kafka / Kafka on 云消息队列。三副本 RF=3 / minISR=2：
+# 挂掉一台 broker 仍可读写，这是"生产可用"与"单机演示"的分界线。
+#
+# 为什么是 SASL_PLAINTEXT 而不是 SASL_SSL：
+#   * 自建场景没有可用的托管 CA；用自签 CA 就要把证书分发进客户端镜像，
+#     而后端 bus.py 目前不支持自定义 CA 路径，强行上 SSL 只会得到
+#     CERTIFICATE_VERIFY_FAILED 且无法通过配置修复；
+#   * SASL_PLAINTEXT 仍然有账号密码鉴权，且数据面在集群内：
+#     base/networkpolicy.yaml 只允许平台自身 Pod 访问 9092，跨节点流量
+#     是否加密取决于 CNI（需要时上 mTLS/服务网格，而不是改这里）。
+#   代价写清楚：**集群网络内的抓包能看到明文消息**。
+#
+# 客户端配置（由 overlays/prod-selfhosted 注入，值来自 iacp-secrets）：
+#   KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+#   KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT
+#   KAFKA_SASL_MECHANISM=PLAIN
+#   KAFKA_SASL_USERNAME / KAFKA_SASL_PASSWORD
+#
+# 注意 advertised.listeners 逐 Pod 不同，必须由 Pod 序号现算：写死 Service 的
+# 虚拟 IP 会让客户端拿到 kafka:9092 后又被重定向到错误的 broker 地址。
+#
+# 两个已实机验证过的坑（改清单时不要"顺手改回去"）：
+#   1. 监听器名不能叫 SASL_PLAINTEXT。镜像把 KAFKA_* 环境变量按"下划线转点"
+#      映射成 broker 配置，于是 JAAS 键会变成 listener.name.sasl.plaintext...
+#      而 Kafka 只认 listener.name.sasl_plaintext...，结果 broker 起来后所有
+#      客户端都是 "Authentication failed: Invalid username or password"。
+#      改用不带下划线的监听器名 SASL，映射结果才是 listener.name.sasl.plain。
+#   2. broker 侧 JAAS 必须写 user_<用户名>="<密码>"（服务端用户库）。
+#      只写 username/password 是**客户端**登录用的选项，服务端用户库为空，
+#      表现同样是"认证失败"，很容易误判成密码不一致。
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: iacp
+spec:
+  selector:
+    app: kafka
+  ports:
+    - name: broker
+      port: 9092
+      targetPort: 9092
+---
+# headless Service 只给 broker 之间用：StatefulSet 需要它为每个 Pod 提供
+# 稳定 DNS（kafka-N.kafka-headless.iacp.svc.cluster.local）。
+# publishNotReadyAddresses 让启动中的副本也能被解析，否则三节点 KRaft
+# 会互相等死：凑 quorum 需要先解析彼此，而 Ready 又要求先凑够 quorum。
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-headless
+  namespace: iacp
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: kafka
+  ports:
+    - name: broker
+      port: 9092
+    - name: controller
+      port: 9093
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: iacp
+spec:
+  serviceName: kafka-headless
+  replicas: 3
+  # 并行启动：OrderedReady 下 kafka-0 要等 quorum 形成才能 Ready，
+  # 而 quorum 需要 2/3 节点加入，串行启动会卡到分钟级。
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      # apache/kafka 镜像以 uid/gid 1000(appuser) 运行；fsGroup 让 PVC 可写，
+      # 否则 KRaft 格式化数据目录时 Permission denied。
+      securityContext:
+        fsGroup: 1000
+      terminationGracePeriodSeconds: 60
+      # 尽量把三个 broker 分散到不同节点：三个副本挤在一个节点上时，
+      # 节点故障等于全部丢失，RF=3 只剩名义上的三副本。
+      # 用 preferred 而不是 required：单节点集群/小集群上 required 会让
+      # kafka-1、kafka-2 永远 Pending。
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: kafka
+      containers:
+        - name: kafka
+          image: apache/kafka:3.7.0
+          imagePullPolicy: IfNotPresent
+          env:
+            # 唯一必须所有 broker 一致的 ID；KRaft 存储格式化后不能再改。
+            - name: CLUSTER_ID
+              value: MkU3OEVBNTcwNTJENDM2Qk
+            - name: KAFKA_SASL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: KAFKA_SASL_USERNAME
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: KAFKA_SASL_PASSWORD
+            - name: KAFKA_PROCESS_ROLES
+              value: controller,broker
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: >-
+                0@kafka-0.kafka-headless.iacp.svc.cluster.local:9093,
+                1@kafka-1.kafka-headless.iacp.svc.cluster.local:9093,
+                2@kafka-2.kafka-headless.iacp.svc.cluster.local:9093
+            - name: KAFKA_LISTENERS
+              value: SASL://:9092,CONTROLLER://:9093
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: SASL
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: CONTROLLER:PLAINTEXT,SASL:SASL_PLAINTEXT
+            - name: KAFKA_SASL_ENABLED_MECHANISMS
+              value: PLAIN
+            - name: KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL
+              value: PLAIN
+            # 不配 authorizer：单租户集群里"能连上"就等于"能读写全部主题"。
+            # 需要按前缀隔离时再加 StandardAuthorizer + ACL，而 ACL 一旦开启
+            # 必须显式给 iacp-pro 消费组与各主题授权，漏授权表现为消费静默停住。
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "true"
+            # 内部主题按 3 建、min ISR 为 2：沿用单副本时的 1，副本同步与
+            # leader 切换就永远测不到（写进去也不会有第二份）。
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "3"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "3"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "2"
+            - name: KAFKA_DEFAULT_REPLICATION_FACTOR
+              value: "3"
+            - name: KAFKA_MIN_INSYNC_REPLICAS
+              value: "2"
+            - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
+              value: "0"
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data
+            # 三个 broker 很可能共用有限的节点内存，堆必须显式压住；
+            # 不设时 JVM 默认按物理内存的 1/4 取，小节点上直接 OOM。
+            - name: KAFKA_HEAP_OPTS
+              value: -Xms256m -Xmx768m
+          # 三件事在启动前完成：算 node.id / advertised.listeners、把 SASL
+          # 账号密码拼成 JAAS 配置、写一份给探针用的客户端配置。
+          # 镜像只接受字面量环境变量，所以只能用外壳脚本现算再 exec 官方入口。
+          command: ["bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              ORDINAL="${HOSTNAME##*-}"
+              export KAFKA_NODE_ID="${ORDINAL}"
+              export KAFKA_ADVERTISED_LISTENERS="SASL://${HOSTNAME}.kafka-headless.iacp.svc.cluster.local:9092"
+              # listener.name.<小写监听器名>.<机制>.sasl.jaas.config
+              # username/password 是 broker 之间互连时用的客户端身份；
+              # user_<用户名> 是服务端用户库，两者缺一：只写前者会让所有
+              # 客户端认证失败（服务端没有可校验的用户）。
+              export KAFKA_LISTENER_NAME_SASL_PLAIN_SASL_JAAS_CONFIG="org.apache.kafka.common.security.plain.PlainLoginModule required username=\"${KAFKA_SASL_USERNAME}\" password=\"${KAFKA_SASL_PASSWORD}\" user_${KAFKA_SASL_USERNAME}=\"${KAFKA_SASL_PASSWORD}\";"
+              # 9092 需要鉴权，探针不能裸连：写一份仅本容器可读的客户端配置。
+              umask 077
+              cat > /tmp/kafka-client.properties <<EOF
+              security.protocol=SASL_PLAINTEXT
+              sasl.mechanism=PLAIN
+              sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="${KAFKA_SASL_USERNAME}" password="${KAFKA_SASL_PASSWORD}";
+              EOF
+              exec /etc/kafka/docker/run
+          ports:
+            - containerPort: 9092
+              name: broker
+            - containerPort: 9093
+              name: controller
+          # 就绪判据用 broker API 而不是端口通：KRaft 选主完成前 9092 已经在
+          # listening，客户端请求却拿不到元数据。
+          readinessProbe:
+            exec:
+              command:
+                - bash
+                - -c
+                - /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 --command-config /tmp/kafka-client.properties >/dev/null 2>&1
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # 块存储；不要用 NFS——Kafka 依赖顺序写与 fsync 延迟，
+        # NFS 上会出现 ISR 抖动、频繁踢副本。
+        storageClassName: REPLACE_WITH_BLOCK_STORAGE_CLASS
+        resources:
+          requests:
+            storage: 20Gi
+---
+# 只给 Kafka 配 PDB，minAvailable=2 与 RF=3 / minISR=2 是同一个常数：
+# drain 一次最多踢掉 1 台 broker，剩下的 2 台仍在 ISR 里，生产/消费不断。
+# 没有它，节点维护可能一次性驱逐两台，分区短暂不可写（客户端重试刷屏）。
+#
+# PG / Redis 是单副本，**故意不配 PDB**：minAvailable=1 会让 drain 永久卡在
+# "Cannot evict pod as it would violate the pod's disruption budget"，
+# 而它们的数据盘又是节点绑定的 local-path——节点真要下线时 PDB 救不了数据，
+# 只会把维护操作变成一次人工删 PDB 的救援。单副本的正确姿势是备份后停机。
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kafka
+  namespace: iacp
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: kafka

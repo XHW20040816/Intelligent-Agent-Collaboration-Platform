@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# cert-manager 自动签发 Ingress 证书（Issuer ×2 + Certificate）。
+#
+# 做成可复用组件而不是直接写在某个 overlay 里，是因为它要叠在两种数据面上：
+#   overlays/prod-certmanager             → 托管 Redis/Kafka/PG + 自动证书
+#   overlays/prod-selfhosted-certmanager  → 集群内自建数据面 + 自动证书
+# 若把 issuer/certificate 写进其中一边，另一边就只能复制粘贴；
+# 复制之后一处改了 ACME 邮箱或 Issuer 名，另一边还是旧值，签发失败却很难看出来。
+#
+# 前置条件：集群已安装 cert-manager（含 CRD 与 webhook）：
+#   kubectl get crd certificates.cert-manager.io issuers.cert-manager.io
+# 未安装时预检会直接报错并给出替代方案（手工 kubectl create secret tls）。
+#
+# 占位符由部署流水线替换：REPLACE_WITH_ACME_EMAIL ← vars.ACME_EMAIL，
+# REPLACE_WITH_PROD_DOMAIN ← vars.PROD_DOMAIN；未替换时 preflight 的
+# no_placeholders 会在 apply 前拦住。
+resources:
+  - issuer.yaml
+  - certificate.yaml

@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 集群内自建数据面：不买任何托管实例，成本为 0。
+#
+# 只被 overlays/prod-selfhosted 引用；overlays/prod（托管形态）不包含它，
+# 两者是互斥的两种生产部署方式：
+#   prod               —— Redis/Kafka/PostgreSQL 均为云托管，需要付费实例；
+#   prod-selfhosted    —— 三者在集群内以 StatefulSet 运行，只需要节点资源。
+#
+# 这里的对象与 base/infra-dev 的区别不是"换个目录"，而是生产口径：
+#   * 全部写认证（Redis --requirepass、Kafka SASL_PLAINTEXT、PG 密码来自 iacp-secrets）；
+#   * Kafka 三副本 + RF=3 / minISR=2，挂一台 broker 仍可读写；
+#   * PVC 显式声明 storageClassName: REPLACE_WITH_BLOCK_STORAGE_CLASS，
+#     由流水线用仓库变量 vars.BLOCK_STORAGE_CLASS 替换——空值会被 preflight 拦住，
+#     而不是让 PVC 永远 Pending。
+#     恰好 3 处，各自语义固定，不要合并：
+#       postgres.yaml   StatefulSet volumeClaimTemplates「一块 PG 数据盘」
+#       redis.yaml      PVC「一块 AOF 数据盘」
+#       kafka.yaml      StatefulSet volumeClaimTemplates「每 broker 一块」
+#     local-path 这类类是**节点绑定**的：PVC 在 Pod 首次调度时才绑定到该节点，
+#     所以同一个 Pod 重建若换了节点，不会"数据跟着走"，而是新盘/挂不动。
+#     缓解手段不是钉死 nodeSelector（节点被替换后 Pod 会永久 Pending），
+#     而是：Kafka 靠三副本跨节点分散 + PDB 保证滚动只掉一台；PG/Redis 单副本
+#     在节点故障时本就不可用，靠每日备份恢复（base/backup.yaml），
+#     drain 前先确认备份已跑完，不要指望 PDB 救单副本。
+#
+# 为什么看不到 PostgreSQL 的"高可用"：社区版单副本就是单副本，写多个副本只会
+# 得到几个互不同步的库。数据安全靠 base/backup.yaml 的每日逻辑备份，不靠副本。
+resources:
+  - postgres.yaml
+  - redis.yaml
+  - kafka.yaml

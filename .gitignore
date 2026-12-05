@@ -42,6 +42,8 @@ dist/
 !.env.example
 # 阿里云生产模板只有占位值，必须随仓库分发，否则文档里的 cp 步骤不可用
 !.env.production.example
+# gen-iacp-secrets.sh 的默认输出文件，含明文密钥
+IACP_SECRETS_ENV
 .jwt_secret
 **/.jwt_secret
 

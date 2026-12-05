@@ -11,10 +11,15 @@ frontend/dist/
 .env
 .env.local
 .env.production
+# gen-iacp-secrets.sh 的输出，含明文密钥
+IACP_SECRETS_ENV
 backend/.jwt_secret
 backend/.encryption_key
 deploy/aliyun/.env.production
-deploy/nginx/certs/
+# 证书目录整体不入库，但保留目录占位：否则全新克隆里没有该路径，
+# docker compose 会把空路径自动建成 root 所有的目录，普通用户再放不进证书。
+deploy/nginx/certs/*
+!deploy/nginx/certs/.gitkeep
 
 # Terraform
 deploy/aliyun/terraform/.terraform/
