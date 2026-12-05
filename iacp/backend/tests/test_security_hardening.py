@@ -188,7 +188,9 @@ def test_compose_pro_switches_not_hardcoded_false():
 
 def test_conftest_fails_fast_in_production():
     src = (Path(__file__).resolve().parents[1] / "tests/conftest.py").read_text(encoding="utf-8")
-    assert "is_production()" in src
+    # conftest 已升级：不再只对生产 fail-fast，而是所有环境强制隔离检查
+    assert "_require_isolated_test_env" in src
+    assert "pytest.fail(" in src
     assert "ALLOW_NON_ISOLATED_TESTS" in src
 
 
