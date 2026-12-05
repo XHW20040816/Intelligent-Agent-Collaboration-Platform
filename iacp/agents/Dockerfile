@@ -1,10 +1,12 @@
 # IACP 五类 Agent 服务镜像（code/test/review/doc/plan）
 #
-# 与 backend 镜像共享同一组基础依赖版本（requirements.lock.txt 锁定），
-# 但只包含 Agent 运行所需的最小依赖与代码，避免把后端全量打进 Agent 容器。
+# 与 backend 镜像共享同一组基础依赖版本（requirements.lock.txt 锁定）；
+# 额外默认安装 Pro 执行面依赖（CrewAI 等，见下方 INSTALL_PRO_EXTRAS），
+# 因为 Doc Agent 的多阶段文档流水线就跑在这个容器里。
 #
 # 构建（在 iacp/ 目录下）:
 #   docker build -t iacp-agents -f agents/Dockerfile .
+#   docker build -t iacp-agents:slim --build-arg INSTALL_PRO_EXTRAS=0 -f agents/Dockerfile .
 #
 # 本地 Compose 不用此镜像（与生产一样复用 iacp-backend + 只读挂载）；
 # Kubernetes 用此镜像运行 iacp-agents 工作负载（deploy/k8s/agents.yaml）。
@@ -18,8 +20,34 @@ WORKDIR /workspace
 
 # 依赖精确锁定 + 哈希校验，先装依赖再拷代码，利用层缓存。
 # 注意构建上下文是 iacp/，故 lock 文件路径带 agents/ 前缀。
+#
+# 重试与超时不是可选项：直连 pypi.org 时大包下载常在中途被 TLS 断流
+#   SSLError(SSL: UNEXPECTED_EOF_WHILE_READING) → "No matching distribution"
+# 看着像版本不存在，其实是索引页/包没取到。backend 镜像早就有这两个参数，
+# 这里漏了，构建会随机失败在一次无关的依赖上。
 COPY agents/shared/requirements.lock.txt ./requirements.lock.txt
-RUN pip install --no-cache-dir --require-hashes -r requirements.lock.txt
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --no-cache-dir --require-hashes \
+        --index-url "${PIP_INDEX_URL}" --retries 10 --timeout 60 \
+        -r requirements.lock.txt
+
+# Pro 执行面可选依赖：**默认安装**，与 backend 镜像的默认（不装）相反。
+#
+# 两边取舍不同：API 侧的降级路径本身就是生产形态（开关关掉照样能跑），
+# 而 Agent 侧唯一的价值就是这些框架——缺了 crewai，Doc Agent 的
+# _maybe_crewai_document 只在第一行 import 失败后返回 None，外部看到的是
+# "文档照常生成、只是慢一点"，实际四阶段流水线一次都没跑过。
+# 想回到最小镜像就 --build-arg INSTALL_PRO_EXTRAS=0。
+#
+# 与 backend 一样按"精确版本 + 基础约束"安装：langchain-core 要求
+# packaging<26，与基础锁的最新传递依赖冲突，无法并进单一哈希锁。
+COPY backend/requirements-pro.txt backend/requirements-base-constraints.txt ./
+ARG INSTALL_PRO_EXTRAS=1
+RUN if [ "$INSTALL_PRO_EXTRAS" = "1" ]; then \
+        pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" \
+            --retries 10 --timeout 60 \
+            -r requirements-pro.txt -c requirements-base-constraints.txt; \
+    fi
 
 COPY launch_agents.py agents.json ./
 COPY agents ./agents
