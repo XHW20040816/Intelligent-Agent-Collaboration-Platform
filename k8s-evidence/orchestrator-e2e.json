@@ -1,0 +1,156 @@
+{
+  "generated_at": "2026-12-05T09:20:22.632346+00:00",
+  "component": "编排器端到端：HTTP 鉴权 → 建意图 → 建 pro 任务 → 派单 → 子任务完成 → messages",
+  "platform": "http://127.0.0.1:8000/api/v1",
+  "ok": true,
+  "passed": 15,
+  "total": 15,
+  "checks": [
+    {
+      "name": "admin_ready",
+      "ok": true,
+      "detail": "e2e_orchestrator_admin role=admin (created=False)"
+    },
+    {
+      "name": "doc_agent_approved",
+      "ok": true,
+      "detail": "HTTP 200 offline → online"
+    },
+    {
+      "name": "doc_agent_endpoint_alive",
+      "ok": true,
+      "detail": "GET http://iacp-agents:8004/health → HTTP 200"
+    },
+    {
+      "name": "intent_created",
+      "ok": true,
+      "detail": "HTTP 201 status=parsed err="
+    },
+    {
+      "name": "intent_has_doc_subtask",
+      "ok": true,
+      "detail": "intent_type=doc_generation subtasks=['doc_agent']"
+    },
+    {
+      "name": "task_created_pro",
+      "ok": true,
+      "detail": "HTTP 201 profile=pro err="
+    },
+    {
+      "name": "execution_started",
+      "ok": true,
+      "detail": "HTTP 200 {\"task_id\":\"427f3999-dd2e-4ecf-adbc-d720aa404872\",\"status\":\"started\",\"runtime_profile\":\"pro\",\"execution_id\":\"exec-82cdb8"
+    },
+    {
+      "name": "task_terminal_completed",
+      "ok": true,
+      "detail": "status=completed 等待 5s"
+    },
+    {
+      "name": "subtask_completed",
+      "ok": true,
+      "detail": "completed=1/1 errors=['自愈成功: agent=3ded4ac9, attempt=0, degraded=False']"
+    },
+    {
+      "name": "doc_output_non_empty",
+      "ok": true,
+      "detail": "产出 275 字符（平台自身质量阈值 100）：'# 验证文档\\n\\n## 1. 背景\\n本文档由 CrewAI 四阶段流水线生成：提纲 → 正文 → 审查 → 修订。\\n它存在'"
+    },
+    {
+      "name": "no_validation_warnings",
+      "ok": true,
+      "detail": "无质量告警"
+    },
+    {
+      "name": "crewai_four_stage_calls",
+      "ok": true,
+      "detail": "start 前后 chat/completions 差值 6（1 → 7），四阶段至少 4 次"
+    },
+    {
+      "name": "messages_written",
+      "ok": true,
+      "detail": "共 2 行，performative={'INFORM': 1, 'REQUEST': 1}"
+    },
+    {
+      "name": "messages_bidirectional",
+      "ok": true,
+      "detail": "发送方 2 个：['3ded4ac9-3117-4d2f-961e-5ef336004ccf', 'orchestrator-01']"
+    },
+    {
+      "name": "envelope_carries_pro_profile",
+      "ok": true,
+      "detail": "runtime_profile=pro pro_crewai_enabled=True model_proxy=已省略"
+    }
+  ],
+  "state": {
+    "user": {
+      "id": "d579a5cb-e4f9-4580-8667-158b40fc934d",
+      "username": "e2e_orchestrator_admin",
+      "role": "admin",
+      "created": false
+    },
+    "doc_agent": {
+      "id": "3ded4ac9-3117-4d2f-961e-5ef336004ccf",
+      "name": "DocAgent-01",
+      "status": "online",
+      "endpoint": "http://iacp-agents:8004"
+    },
+    "intent": {
+      "id": "1487e458-3086-49f7-bc01-a0fc90574a7e",
+      "status": "parsed",
+      "intent_type": "doc_generation",
+      "subtasks": [
+        {
+          "node_id": "1",
+          "agent_type": "doc_agent",
+          "files": [
+            "docs/api.md"
+          ]
+        }
+      ]
+    },
+    "task": {
+      "id": "427f3999-dd2e-4ecf-adbc-d720aa404872",
+      "status": "completed",
+      "runtime_profile": "pro",
+      "execution_id": "exec-82cdb861df154ed79f76f4469114ef36",
+      "engine_version": "pro-langgraph-v1",
+      "subtasks": [
+        {
+          "node_id": null,
+          "status": "completed",
+          "output_keys": [
+            "documentation"
+          ],
+          "output_chars": 275,
+          "error": "自愈成功: agent=3ded4ac9, attempt=0, degraded=False"
+        }
+      ]
+    },
+    "document_chars": 275,
+    "document_head": "# 验证文档\n\n## 1. 背景\n本文档由 CrewAI 四阶段流水线生成：提纲 → 正文 → 审查 → 修订。\n它存在的意义不是内容好看，而是证明这条链路真的在跑：每一次阶段切换\n都是一次真实的 chat/completions 往返。\n\n## 2. 设计\n提纲阶段产出章节骨架，正文阶段按骨架填充，审查阶段给出修改意",
+    "model_calls": {
+      "before": 1,
+      "after": 7,
+      "delta": 6
+    },
+    "messages": {
+      "total": 2,
+      "by_performative": {
+        "INFORM": 1,
+        "REQUEST": 1
+      },
+      "by_sender": {
+        "3ded4ac9-3117-4d2f-961e-5ef336004ccf": 1,
+        "orchestrator-01": 1
+      }
+    }
+  },
+  "cluster_context": "kind-iacp",
+  "manifest_fixes": [
+    "pro/flash worker 注入 JWT_SECRET_KEY/ENCRYPTION_KEY/AGENT_TOKEN/AGENT_TASK_TOKEN",
+    "mock-llm 增加意图 JSON 分支/阶段顺序/调用计数",
+    "Agent 失败日志补 traceback"
+  ],
+  "task_id": "427f3999-dd2e-4ecf-adbc-d720aa404872"
+}

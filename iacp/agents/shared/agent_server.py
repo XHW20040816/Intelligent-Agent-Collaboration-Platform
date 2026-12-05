@@ -9,12 +9,20 @@ import json
 import os
 import secrets
 import sys
+import traceback
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import uvicorn
+
+# CrewAI 四阶段是同步阻塞调用，必须在线程池里跑，否则会卡住整个事件循环。
+# 专用线程池见 _maybe_crewai_document：不与 asyncio/anyio 的默认执行器共享。
+_CREW_EXECUTOR = ThreadPoolExecutor(
+    max_workers=2, thread_name_prefix="crewai-doc"
+)
 
 
 # ─── 智能体 Prompt 库 ───────────────────────────────────────────────
@@ -911,24 +919,38 @@ async def _maybe_crewai_document(
         if proxy.get("token") and proxy.get("model")
         else None
     )
-    return await asyncio.to_thread(
-        _crewai_document_raw,
-        content.get("description", ""),
-        content.get("task_context", ""),
-        content.get("context", ""),
-        override_config,
-        proxy,
+    # 用专用线程池，不用 asyncio.to_thread 的共享默认执行器：
+    # uvicorn/anyio 在关停路径上会 shutdown_default_executor()，一旦某个请求
+    # 或任何内嵌 runner 走到那条路径，后续 to_thread 全部抛
+    # "cannot schedule new futures after shutdown" —— 表现为偶发的 Agent
+    # REJECT + 编排器 LLM 兜底，任务照样 completed，但 CrewAI 少跑几个阶段。
+    # 专用池的生命周期只归本模块，不会被无关的法关闭。
+    return await asyncio.get_running_loop().run_in_executor(
+        _CREW_EXECUTOR,
+        lambda: _crewai_document_raw(
+            content.get("description", ""),
+            content.get("task_context", ""),
+            content.get("context", ""),
+            override_config,
+            proxy,
+        ),
     )
 
 
 # ─── FastAPI 应用工厂 ──────────────────────────────────────────────
 
 def _log_task_failure(agent_name: str, exc: BaseException) -> None:
-    """完整异常只写 Agent 本地日志，不回传给编排器/前端。"""
+    """完整异常只写 Agent 本地日志，不回传给编排器/前端。
+
+    必须带堆栈：这里曾长期只打印 ``type: message``，于是集群里只留下一行
+    ``RuntimeError: cannot schedule new futures after interpreter shutdown``，
+    看不出是哪一层在线程/事件循环上出错，等于把排查成本转嫁给运维。
+    """
     print(
         f"[{agent_name}] task failed: {type(exc).__name__}: {exc}",
         file=sys.stderr,
     )
+    traceback.print_exception(type(exc), exc, exc.__traceback__, file=sys.stderr)
 
 
 def _safe_task_error(exc: BaseException) -> dict:
