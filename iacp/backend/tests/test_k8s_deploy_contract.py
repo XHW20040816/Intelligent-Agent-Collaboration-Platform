@@ -520,3 +520,61 @@ def test_manifest_validator_passes_on_repo_tree():
     """
     validator = _validator_module()
     assert validator.main(["validate_manifests.py", str(DEPLOY)]) == 0
+
+
+# ─── Agent 侧 Pro 依赖：装了才谈得上跑 ────────────────────────────
+
+
+def test_agents_image_installs_pro_extras_by_default():
+    """Agent 镜像默认装 Pro 依赖，与 backend 镜像相反。
+
+    缺 crewai 时 Doc Agent 的 CrewAI 入口只在 import 那行失败、静默返回 None，
+    外部看到的是"文档照常生成"，整条四阶段流水线一次都没跑。所以这里断言的是
+    "默认值必须是 1"，而不是"支持这个 build-arg"。
+    """
+    dockerfile = (Path(__file__).resolve().parents[2] / "agents" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    assert "ARG INSTALL_PRO_EXTRAS=1" in dockerfile, "Agent 镜像必须默认安装 Pro 依赖"
+    assert "requirements-pro.txt" in dockerfile
+    assert "requirements-base-constraints.txt" in dockerfile, (
+        "Pro 依赖会抬升基础包版本，必须带约束安装"
+    )
+    # 装依赖必须在拷代码之前，否则任何代码改动都会让这层缓存失效（重装 5 分钟）
+    assert dockerfile.index("requirements-pro.txt") < dockerfile.index("COPY agents ./agents")
+
+
+def test_orchestrator_does_not_disable_crewai_in_proxy_mode():
+    """代理模式不再把 CrewAI 关掉：令牌足以让 Agent 构造 LLM。"""
+    source = (
+        Path(__file__).resolve().parents[1] / "app" / "core" / "execution_engine.py"
+    ).read_text(encoding="utf-8")
+    assert '["pro_crewai_enabled"] = False' not in source, (
+        "代理模式下写死 pro_crewai_enabled=False，等于把 CrewAI 分支整段关掉"
+    )
+    assert '["pro_crewai_enabled"] = settings.pro_crewai_enabled' in source
+
+
+def test_agents_deployment_does_not_override_crewai_flag():
+    """Agent 工作负载通过 envFrom 拿到 PRO_CREWAI_ENABLED；不能在这里再次压成 false。"""
+    agents = find_doc(BASE / "agents.yaml", "Deployment", "iacp-agents")
+    container = container_of(agents)
+    overrides = {item.get("name"): item.get("value") for item in container.get("env") or []}
+    assert overrides.get("PRO_CREWAI_ENABLED") != "false", (
+        "Agent 侧把开关压成 false，镜像装了 CrewAI 也进不去"
+    )
+    assert any(
+        (ref.get("configMapRef") or {}).get("name") == "iacp-config"
+        for ref in container.get("envFrom") or []
+    ), "Agent 必须从 iacp-config 继承 Pro 开关"
+
+
+def test_openai_compat_endpoint_is_routed():
+    """新端点必须真的挂在 /api/v1/llm 下，否则 Agent 指过去就是 404。"""
+    from app.api.v1 import llm_proxy
+
+    paths = {route.path for route in llm_proxy.router.routes}
+    assert "/llm/v1/chat/completions" in paths, (
+        "Agent 侧的 base_url 拼的是 {PLATFORM_URL}/llm/v1，路径对不上就是 404"
+    )
+    assert "/llm/chat" in paths, "原有简化端点要继续可用"

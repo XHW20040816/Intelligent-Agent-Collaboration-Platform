@@ -754,40 +754,69 @@ def _crewai_enabled() -> bool:
     return os.environ.get("PRO_CREWAI_ENABLED", "").strip().lower() in ("1", "true", "yes")
 
 
+def _crewai_llm_kwargs(cfg: dict | None, proxy: dict | None) -> dict | None:
+    """组装 CrewAI 的 LLM 参数；代理模式下不碰任何厂商密钥。
+
+    代理模式（proxy 带 token）优先：base_url 指后端的 **OpenAI 兼容**端点
+    ``/llm/v1``，api_key 就是那张短期任务令牌 —— CrewAI 底层 litellm 只认
+    标准协议，所以后端专门开了这层壳（``/llm/chat`` 是简化协议，litellm 用不了）。
+
+    拿不到凭据时返回 None，调用方回退单次调用。
+    """
+    if proxy and proxy.get("token") and proxy.get("model"):
+        return {
+            "model": f"openai/{proxy['model']}",
+            "api_key": str(proxy["token"]),
+            "temperature": 0.3,
+            "base_url": f"{_platform_url()}/llm/v1",
+        }
+    if not cfg or not cfg.get("api_key") or not cfg.get("model"):
+        return None
+    api_format = (cfg.get("api_format") or OPENAI_COMPATIBLE).strip()
+    prefix = "anthropic" if api_format == ANTHROPIC_MESSAGES else "openai"
+    model_name = cfg["model"]
+    if "/" not in model_name:
+        model_name = f"{prefix}/{model_name}"
+    kwargs = {
+        "model": model_name,
+        "api_key": cfg["api_key"],
+        "temperature": 0.3,
+    }
+    if cfg.get("base_url"):
+        kwargs["base_url"] = cfg["base_url"]
+    return kwargs
+
+
 def _crewai_document_raw(
     description: str,
     task_context: str,
     dependency_context: str,
     model_config: dict | None = None,
+    proxy: dict | None = None,
 ) -> str | None:
     """CrewAI 四阶段文档流水线（提纲 → 正文 → 审查 → 修订）。
 
-    未启用 / 未安装 / 模型配置缺失 / 执行失败时返回 None，调用方回退
+    未启用 / 未安装 / 拿不到模型凭据 / 执行失败时返回 None，调用方回退
     原版单次 LLM 调用——CrewAI 故障绝不阻断 Doc Agent 主链路。
     返回最终 Markdown 文档（与原版输出契约无损对接）。
 
     model_config 来自编排器下发的 Pro 模型配置（前端 Agents 页注册后加密
-    入库）；缺失时回退 Agent 本地 .env 的 LLM_PROVIDER 配置。
+    入库）；proxy 是代理模式下的任务令牌（Agent 没有厂商密钥，经后端转发）。
+    两者都没有时回退 Agent 本地 .env 的 LLM_PROVIDER 配置。
     """
     try:
         import crewai  # noqa: F401
     except Exception:
         return None
     try:
-        override = bool(model_config and model_config.get("api_key") and model_config.get("model"))
-        cfg = model_config if override else (_llm_config or _load_agent_model_config())
-        api_format = (cfg.get("api_format") or OPENAI_COMPATIBLE).strip()
-        prefix = "anthropic" if api_format == ANTHROPIC_MESSAGES else "openai"
-        model_name = cfg["model"]
-        if "/" not in model_name:
-            model_name = f"{prefix}/{model_name}"
-        llm_kwargs = {
-            "model": model_name,
-            "api_key": cfg["api_key"],
-            "temperature": 0.3,
-        }
-        if cfg.get("base_url"):
-            llm_kwargs["base_url"] = cfg["base_url"]
+        cfg = None
+        if model_config and model_config.get("api_key") and model_config.get("model"):
+            cfg = model_config
+        elif not (proxy and proxy.get("token")):
+            cfg = _llm_config or _load_agent_model_config()
+        llm_kwargs = _crewai_llm_kwargs(cfg, proxy)
+        if llm_kwargs is None:
+            return None
         from crewai import Agent, Crew, LLM, Process, Task
 
         try:
@@ -870,19 +899,25 @@ async def _maybe_crewai_document(
     content = envelope.content or {}
     if content.get("runtime_profile") != "pro":
         return None
-    # 代理模式：Agent 没有厂商密钥，CrewAI 无法构造 LLM，直接回退单次调用
-    if (content.get("model_proxy") or {}).get("token"):
-        return None
     # 编排器随信封下发的开关优先（backend/.env 的 PRO_CREWAI_ENABLED），
     # 未下发时回退 Agent 本地环境变量
     if not (content.get("pro_crewai_enabled") or _crewai_enabled()):
         return None
+    # 代理模式不再直接回退：Agent 拿任务令牌调后端的 OpenAI 兼容端点，
+    # 厂商密钥始终不出后端（见 _crewai_llm_kwargs）。
+    proxy = content.get("model_proxy") or {}
+    proxy = (
+        {"token": str(proxy["token"]), "model": str(proxy["model"])}
+        if proxy.get("token") and proxy.get("model")
+        else None
+    )
     return await asyncio.to_thread(
         _crewai_document_raw,
         content.get("description", ""),
         content.get("task_context", ""),
         content.get("context", ""),
         override_config,
+        proxy,
     )
 
 
