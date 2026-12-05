@@ -145,6 +145,55 @@ sha256 指纹写进 Secret annotation。**已有 Secret 的密钥与本次不一
 | 集群对象 | `iacp-tls` | Ingress TLS | 手工 `kubectl create secret tls`，或用 `overlays/prod-certmanager` 让 cert-manager 自动签发 |
 | 集群对象 | `regcred` | imagePullSecrets | 流水线自动创建；手工部署时 `kubectl create secret docker-registry` |
 
+**注册与 Agent 自注册的边界**（`base/configmap.yaml` 已给生产口径，无需额外变量）：
+
+- `ALLOW_REGISTRATION: "false"`：生产关闭自助注册，账号由管理员在 Users 页开通。
+  首个管理员引导路径不受此开关影响，仍由 `BOOTSTRAP_ADMIN_TOKEN` 把关
+  ——生产缺该值会直接拒绝启动，避免"管理员被禁用/删除后下一个注册者接管 admin"。
+  要开放公网自助注册，显式置 `"true"`，并建议同时配置
+  `REGISTRATION_EMAIL_DOMAINS`（如 `example.com,corp.cn`）限定邮箱域。
+  也可以保持关闭、配置 `REGISTRATION_INVITE_CODE`：用户在注册页的"引导令牌"
+  里填这个邀请码即可开通账号（邀请码用长随机串；注册接口限 10 次/5 分钟/IP）。
+- `AGENT_REGISTER_INTERNAL_ONLY: "true"`：Agent 自注册只接受内网来源（经 Ingress
+  转发时按 `X-Real-IP` 判定），防止共享 `AGENT_TOKEN` 泄露后，公网调用方用它抢占
+  尚未注册的内置 Agent 名称。Agent 部署在集群外网段时，显式置 `"false"`。
+- `FRONTEND_BASE_URL` 由 `overlays/prod` 自动设为 `https://<PROD_DOMAIN>`，
+  通知邮件里的"查看执行"按钮不会指向 `http://localhost:5173`。
+
+**共享卷配额**：`USER_STORAGE_QUOTA_BYTES`（默认 2GB/用户）按"已完成项目
+`total_size` + 进行中分片会话的声明量+单片上限"计算，覆盖上传、在线写文件、
+执行引擎落盘三条写入路径；超限分别返回 413 或让任务以明确原因失败。置 `0`
+关闭。它与 PVC 容量告警配合使用：配额防单租户写满，告警兜住整体容量。
+
+**容量告警**：`scripts/k8s_verify.py` 每次发布都会 exec 进 `iacp-api` 读
+`/app/uploads` 使用率，≥90% 直接判失败（不宣告发布成功），80%~90% 记一条
+info 提示扩容。日常告警建议在监控侧加一条（kube-prometheus-stack 可直接
+`kubectl apply`，没有 CRD 时跳过即可）：
+
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: iacp-storage
+  namespace: monitoring
+spec:
+  groups:
+    - name: iacp.storage
+      rules:
+        - alert: IacpUploadsVolumeHigh
+          expr: |
+            kubelet_volume_stats_used_bytes{persistentvolumeclaim="iacp-uploads"}
+              / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim="iacp-uploads"} > 0.85
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "iacp-uploads 使用率超过 85%"
+```
+
+> 用托管存储（NAS/EFS/Filestore）时，`kubelet_volume_stats_*` 可能不可用，
+> 这时以云监控的容量指标为准；`k8s_verify.py` 的发布前检查不依赖监控栈。
+
 TLS 证书的两种做法（二选一）：
 
 ```bash

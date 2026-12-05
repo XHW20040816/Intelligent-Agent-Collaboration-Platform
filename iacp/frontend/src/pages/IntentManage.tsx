@@ -140,6 +140,15 @@ export default function IntentManage() {
 
   return (
     <>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/intent-manage.jpg')" }}>
+        <div className="page-art-content">
+          <div className="page-art-kicker">Intent Archive · 神谕卷宗</div>
+          <h2 className="page-art-title">意图管理</h2>
+          <p className="page-art-sub">
+            沿圣路回望每一道陈情——检索、审阅、归档，如祭司整理神谕刻板。
+          </p>
+        </div>
+      </div>
       <Card
         title="意图管理"
         extra={

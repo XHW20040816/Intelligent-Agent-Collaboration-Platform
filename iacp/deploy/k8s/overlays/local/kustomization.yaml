@@ -103,6 +103,10 @@ patches:
       - op: replace
         path: /data/CORS_ORIGINS
         value: http://localhost:30080
+      # 本地/CI 需要自助注册多账号做权限与越权验证，生产基线的关闭开关在这里放开
+      - op: replace
+        path: /data/ALLOW_REGISTRATION
+        value: "true"
       # kind 单节点资源有限：2 个 worker × ~1GB 在本地节点上没必要，
       # 单 worker 足以验证编排（base 的 2 worker / 4Gi 是生产口径）
       - op: replace

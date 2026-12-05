@@ -229,7 +229,7 @@ export default function Skills() {
 
   return (
     <>
-      <div className="page-art" style={{ backgroundImage: "url('/art/kore.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/skills.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Skill Library · 能力沉淀</div>
           <h2 className="page-art-title">技能配置</h2>

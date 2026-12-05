@@ -52,6 +52,19 @@ data:
   NEO4J_URI: bolt://neo4j:7687
   NEO4J_USER: neo4j
   CORS_ORIGINS: https://iacp.example.com
+  # 公开注册：生产基线关闭自助注册，账号由管理员在 Users 页开通。
+  # 需要在公网开放注册时显式置 "true"（并建议同时设置
+  # REGISTRATION_EMAIL_DOMAINS 限定邮箱域）。首个管理员引导不受此开关影响，
+  # 仍由 iacp-secrets 里的 BOOTSTRAP_ADMIN_TOKEN 把关。
+  ALLOW_REGISTRATION: "false"
+  # Agent 自注册只接受内网来源：共享 AGENT_TOKEN 泄露时，公网调用方无法
+  # 用它抢占尚未注册的内置 Agent 名称。Agent 部署在集群外网段时置 "false"。
+  AGENT_REGISTER_INTERNAL_ONLY: "true"
+  # 单用户存储配额（字节，默认 2GB）：项目产物与分片临时文件共用
+  # iacp-uploads 卷，不设上限时一个账号可循环写入把卷写满，导致所有租户
+  # 落盘/DB 写入失败。置 "0" 关闭限制；上限不能超过 2147483647
+  # （projects.total_size 是 32 位整型列）。调大前先确认 PVC 容量与告警。
+  USER_STORAGE_QUOTA_BYTES: "2000000000"
   # HTTPS 链路必须开启：HttpOnly Cookie 仅经 TLS 传输，防中间人降级窃取
   COOKIE_SECURE: "true"
   # 部署在 Ingress/nginx 之后：信任其注入的 X-Real-IP / X-Forwarded-For

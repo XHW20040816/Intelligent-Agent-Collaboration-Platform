@@ -28,7 +28,18 @@ import sys
 import tempfile
 from pathlib import Path
 
-REQUIRED_KEYS = ("DATABASE_URL", "POSTGRES_PASSWORD", "JWT_SECRET_KEY", "ENCRYPTION_KEY")
+REQUIRED_KEYS = (
+    "DATABASE_URL",
+    "POSTGRES_PASSWORD",
+    "JWT_SECRET_KEY",
+    "ENCRYPTION_KEY",
+    # 生产启动 fail-fast 要求非空：缺失时 API/迁移 Job 会直接退出，
+    # 在引导阶段拦比在集群里 CrashLoop 更容易定位。
+    "BOOTSTRAP_ADMIN_TOKEN",
+    # 首次注册与任务下发用；iacp-agents 通过 secretKeyRef 引用，缺失则起不来。
+    "AGENT_TOKEN",
+    "AGENT_TASK_TOKEN",
+)
 FP_ANNOTATION = "iacp.io/encryption-key-sha256"
 
 

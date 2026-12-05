@@ -268,6 +268,11 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, lang);
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    // 浏览器标签页标题不经过 DOM 翻译层（<title> 在 head 里），单独跟随语言切换
+    document.title =
+      lang === 'en'
+        ? 'IACP - Intent-driven multi-agent coding platform'
+        : 'IACP - 意图驱动的多智能体协作平台';
     // 全站界面文案：中文时恢复原文，英文时对渲染结果做一次翻译并持续跟随 DOM 更新
     setDomLanguage(lang);
   }, [lang]);

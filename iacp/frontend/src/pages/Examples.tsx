@@ -889,14 +889,14 @@ export default function Examples() {
 
   return (
     <div>
-      <div style={{ marginBottom: 24 }}>
-        <Title level={3} style={{ marginBottom: 4 }}>
-          意图示例
-        </Title>
-        <Text type="secondary">
-          以下是各种场景下的意图描述示例，展示系统如何解析自然语言输入并生成任务规划。
-          您可以直接复制示例输入到"意图提交"页面进行测试。
-        </Text>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/examples.jpg')" }}>
+        <div className="page-art-content">
+          <div className="page-art-kicker">Gallery · 陶绘图谱</div>
+          <h2 className="page-art-title">意图示例</h2>
+          <p className="page-art-sub">
+            如展柜中的红绘陶器，一器一典——各场景的意图示例皆可复制至「意图提交」直接试炼。
+          </p>
+        </div>
       </div>
 
       {/* 示例提示词已纳入界面翻译层；词条见 locales/uiText.ts */}

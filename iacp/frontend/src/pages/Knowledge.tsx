@@ -659,7 +659,7 @@ export default function Knowledge() {
 
   return (
     <div>
-      <div className="page-art" style={{ backgroundImage: "url('/art/cornucopia.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/knowledge.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Knowledge Base · 三层知识架构</div>
           <h2 className="page-art-title">知识库</h2>
@@ -708,7 +708,6 @@ export default function Knowledge() {
         title="知识库三层架构说明"
         size="small"
         style={{ marginTop: 16 }}
-        data-i18n-ignore
         extra={<FileTextOutlined />}
       >
         <Typography.Paragraph>IACP 知识库采用三层架构，各司其职：</Typography.Paragraph>

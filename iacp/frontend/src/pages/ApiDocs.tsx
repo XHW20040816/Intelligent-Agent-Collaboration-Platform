@@ -1,15 +1,9 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import { Card, Space, Typography, Button, Radio, Alert, Tag, Divider, Table, Row, Col } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import {
-  FileTextOutlined,
-  ApiOutlined,
-  LinkOutlined,
-  ExpandOutlined,
-  CompressOutlined,
-} from '@ant-design/icons';
+import { ApiOutlined, LinkOutlined, ExpandOutlined, CompressOutlined } from '@ant-design/icons';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 
 interface EndpointItem {
   method: string;
@@ -314,12 +308,15 @@ export default function ApiDocs() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }}>
-        <FileTextOutlined style={{ fontSize: 18, color: '#a9825f' }} />
-        <Title level={4} style={{ margin: 0 }}>
-          API 接口文档
-        </Title>
-      </Space>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/apidocs.jpg')" }}>
+        <div className="page-art-content">
+          <div className="page-art-kicker">Api Reference · 碑铭契约</div>
+          <h2 className="page-art-title">API 接口文档</h2>
+          <p className="page-art-sub">
+            每一条接口都如碑铭般庄重镌刻——契约稳定、语义清晰，代代智能体由此对齐。
+          </p>
+        </div>
+      </div>
 
       <Alert
         type={openapiError ? 'warning' : 'info'}

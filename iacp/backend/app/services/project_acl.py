@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time_utils import iso_utc
@@ -95,6 +95,29 @@ async def revoke(db: AsyncSession, project_id: str, acl_id: str) -> bool:
     return result.rowcount > 0
 
 
+def _grantee_filter(project_id: str | None, uid: str, role: str):
+    """按 grantee_type 分别匹配用户 id 与角色名。
+
+    授权行带 grantee_type（user/role），但 grantee_id 是自由字符串。
+    只按 grantee_id in (uid, role) 匹配会让一条 `type=user, id="user"` 的
+    误配（或角色名恰好等于某用户 id）命中该角色的**所有**用户，等于把一个
+    单人授权放大成整组可见。类型与 id 必须成对判断。
+    """
+    clauses = []
+    if uid:
+        clauses.append(
+            and_(ProjectAcl.grantee_type == "user", ProjectAcl.grantee_id == uid)
+        )
+    if role:
+        clauses.append(
+            and_(ProjectAcl.grantee_type == "role", ProjectAcl.grantee_id == role)
+        )
+    if not clauses:
+        return None
+    base = or_(*clauses)
+    return and_(ProjectAcl.project_id == project_id, base) if project_id else base
+
+
 async def has_access(
     db: AsyncSession,
     project: Project,
@@ -108,14 +131,10 @@ async def has_access(
         return True
     uid = str(user.get("id") or "")
     role = str(user.get("role") or "")
-    rows = (
-        await db.execute(
-            select(ProjectAcl).where(
-                ProjectAcl.project_id == project.id,
-                ProjectAcl.grantee_id.in_([g for g in (uid, role) if g]),
-            )
-        )
-    ).scalars().all()
+    condition = _grantee_filter(project.id, uid, role)
+    if condition is None:
+        return False
+    rows = (await db.execute(select(ProjectAcl).where(condition))).scalars().all()
     for row in rows:
         if not _not_expired(row):
             continue
@@ -139,15 +158,10 @@ async def granted_project_ids(db: AsyncSession, user: dict) -> list[str]:
     """当前用户经 ACL 获得的项目 ID（含过期过滤），供列表查询合并。"""
     uid = str(user.get("id") or "")
     role = str(user.get("role") or "")
-    if not uid and not role:
+    condition = _grantee_filter(None, uid, role)
+    if condition is None:
         return []
-    rows = (
-        await db.execute(
-            select(ProjectAcl).where(
-                ProjectAcl.grantee_id.in_([g for g in (uid, role) if g])
-            )
-        )
-    ).scalars().all()
+    rows = (await db.execute(select(ProjectAcl).where(condition))).scalars().all()
     return sorted({r.project_id for r in rows if _not_expired(r)})
 
 

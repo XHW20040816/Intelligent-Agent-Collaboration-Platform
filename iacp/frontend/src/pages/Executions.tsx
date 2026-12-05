@@ -231,7 +231,7 @@ export default function Executions() {
 
   return (
     <div>
-      <div className="page-art" style={{ backgroundImage: "url('/art/engraving.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/executions.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Execution Monitor · 实时执行</div>
           <h2 className="page-art-title">执行监控</h2>

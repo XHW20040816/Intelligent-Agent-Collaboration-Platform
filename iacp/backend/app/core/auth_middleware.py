@@ -44,6 +44,62 @@ PUBLIC_PATHS = {
 }
 
 
+def _extract_token(request: Request) -> str:
+    """取会话 token：Bearer 优先，其次 HttpOnly Cookie（浏览器主通道）。"""
+    auth_header = request.headers.get("Authorization", "")
+    token = ""
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+    if not token:
+        token = (request.cookies.get(ACCESS_COOKIE) or "").strip()
+    return token
+
+
+async def _load_active_user(payload: dict) -> dict | None:
+    """按 JWT 的 sub 查库，返回仍有效的用户；异常/不存在/被禁用返回 None。"""
+    from sqlalchemy import select
+
+    from app.db import async_session
+    from app.models.user import User
+
+    try:
+        async with async_session() as session:
+            result = await session.execute(
+                select(User.id, User.role, User.status, User.username).where(
+                    User.id == payload.get("sub")
+                )
+            )
+            row = result.first()
+    except Exception as exc:
+        logger.error(f"[Auth] 用户状态校验失败: {exc}")
+        return None
+    if row is None or row.status != "active":
+        return None
+    return {"id": row.id, "role": row.role, "username": row.username or ""}
+
+
+async def _try_session_user(request: Request) -> dict | None:
+    """尽力解析会话用户，任何失败都返回 None（绝不影响匿名自服务请求）。
+
+    Agent 自注册/心跳与 LLM 代理在中间件层被整体放行，但管理员在页面上
+    调用的也是这些路径。若这里不解析会话，`request.state.user` 永远为空，
+    `_is_admin_request()` 恒为 False——管理员注册 Agent 时提交的 api_key 与
+    base_url 会被当作匿名自注册静默丢弃。
+    """
+    token = _extract_token(request)
+    if not token:
+        return None
+    from app.core import jwt_keys
+
+    try:
+        payload = jwt_keys.decode(token)
+    except Exception:
+        return None
+    if payload.get("type") != "access":
+        return None
+    return await _load_active_user(payload)
+
+
 def _is_agent_self_service(path: str, method: str) -> bool:
     """Agent 进程的注册与心跳：无用户凭据，保持匿名。"""
     if method != "POST":
@@ -92,18 +148,20 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         #    「无效的 Token 类型」，框架层只看到"认证失败"然后静默回退。
         #    判定顺序错了，等于这条链路永远进不去。
         if _is_agent_self_service(path, method):
+            # LLM 代理只认任务令牌，会话身份没有意义，不必多查一次库。
+            if not path.startswith("/api/v1/llm/"):
+                # 匿名调用方（Agent 进程）不受影响；带会话的调用方（管理员在
+                # 页面注册 Agent）要把身份挂到 request.state，否则接口里的
+                # _is_admin_request() 永远是 False，管理员提交的密钥会被丢弃。
+                user = await _try_session_user(request)
+                if user is not None:
+                    request.state.user = user
             return await call_next(request)
 
-        auth_header = request.headers.get("Authorization", "")
+        # 3. 取 token：Bearer 优先，其次 HttpOnly Cookie（浏览器主通道）
+        token = _extract_token(request)
 
-        # 2. 取 token：Bearer 优先，其次 HttpOnly Cookie（浏览器主通道）
-        token = ""
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:].strip()
-        if not token:
-            token = (request.cookies.get(ACCESS_COOKIE) or "").strip()
-
-        # 2a. JWT 解析（多密钥环，支持轮换过渡）
+        # 3a. JWT 解析（多密钥环，支持轮换过渡）
         if token:
             from app.core import jwt_keys
             try:
@@ -184,7 +242,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
             schedule_from_request(request, response)
             return response
 
-        # 3. 无 Token — 只有 Agent 自服务与 LLM 代理这两类，上面已经放行过；
+        # 4. 无 Token — 只有 Agent 自服务与 LLM 代理这两类，上面已经放行过；
         #    走到这里说明是普通业务接口，直接拒绝。
         return JSONResponse(
             status_code=401,

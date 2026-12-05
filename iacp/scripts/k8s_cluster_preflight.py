@@ -18,6 +18,7 @@ Neo4j 托管地址还是占位符。
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import subprocess
@@ -508,23 +509,38 @@ def scenario(overlay: str, namespace: str) -> list[dict[str, Any]]:
         redis_pod, ensure_ascii=False
     )
     try:
-        keys = set(
-            (kubectl_json("get", "secret", "iacp-secrets", "-n", namespace).get("data") or {})
+        secret_data = (
+            kubectl_json("get", "secret", "iacp-secrets", "-n", namespace).get("data") or {}
         )
     except ClusterError:
-        keys = set()
+        secret_data = {}
+    keys = set(secret_data)
     required_secret_keys = list(REQUIRED_SECRET_KEYS)
     if redis_injected:
         required_secret_keys.append("REDIS_URL")
     missing_keys = [k for k in required_secret_keys if k not in keys]
+    # 键存在但值为空同样致命：例如 IACP_SECRETS_ENV 里写了
+    # "BOOTSTRAP_ADMIN_TOKEN="，apply 不会报错，应用启动时才 fail-fast
+    # （或 Agent 注册永远 503），表现为 CrashLoop 而不是配置错误。
+    empty_keys: list[str] = []
+    for key in required_secret_keys:
+        if key not in secret_data:
+            continue
+        try:
+            value = base64.b64decode(secret_data[key]).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001 - 无法解码按空处理
+            value = ""
+        if not value.strip():
+            empty_keys.append(key)
     checks.append(
         check(
             "app_secret_keys",
-            not missing_keys,
-            f"iacp-secrets 有 {len(keys)} 个键，缺 {missing_keys or '无'}"
+            not missing_keys and not empty_keys,
+            f"iacp-secrets 有 {len(keys)} 个键，缺 {missing_keys or '无'}，"
+            f"空值 {empty_keys or '无'}"
             + (
                 ""
-                if not missing_keys
+                if not missing_keys and not empty_keys
                 else "（kubectl create secret generic iacp-secrets -n "
                 f"{namespace} --from-env-file=./IACP_SECRETS_ENV）"
             ),

@@ -223,7 +223,14 @@ services:
       PRO_PLAN_REVIEW_ENABLED: ${PRO_PLAN_REVIEW_ENABLED:-true}
       # worker 数 × (8+12) 要 < PG max_connections（默认 100）
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      # 必须与浏览器地址栏的 origin 完全一致：生产模式下 OriginGuard 不再
+      # 信任请求 Host，只比对 CORS_ORIGINS / FRONTEND_BASE_URL；漏配时
+      # 表现是页面能打开、所有 POST/PUT/DELETE 一律 403。
+      # 默认把 80 与常用的 8080（WEB_PORT=8080 本地演示）都放进来。
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://localhost:8080,http://127.0.0.1,http://127.0.0.1:8080}
+      # 通知邮件里"查看执行"的跳转地址；默认 Web 端口为 80。
+      # 改 WEB_PORT 或对外域名时，这里要同步改成浏览器实际访问的地址。
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost}
       # 默认要求 HTTPS：TLS 由前置 nginx/负载均衡终止。纯 HTTP 演示可显式设 false，
       # 但生产环境（ENVIRONMENT=production）启动时会拒绝 cookie_secure=false。
       COOKIE_SECURE: ${COOKIE_SECURE:-true}

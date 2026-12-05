@@ -72,6 +72,13 @@ async def _check_risk_limits(client_id: str, device_id: str) -> None:
 
 
 async def _record_login_failure(username: str, client_id: str = "", device_id: str = "") -> None:
+    # 失败尝试只落在 Redis 计数里，会随窗口过期；事后无法回答"哪些账号被撞过"。
+    # 补一条结构化 warning 作为审计线索兜底：用 repr 转义，避免用户名里的换行
+    # 伪造日志行；不记录口令/验证码/令牌。
+    logger.warning(
+        f"[Auth] 登录失败 user={username!r} ip={client_id or '-'} "
+        f"device={device_id or '-'}"
+    )
     try:
         await rate_limit_incr(_login_lock_key(username, client_id), LOGIN_LOCK_SECONDS)
         # 账号全局失败计数仅用于验证码挑战判定，不参与锁定，避免跨 IP 锁号。
@@ -179,6 +186,46 @@ async def _issue_tokens(db: AsyncSession, user: User) -> dict:
     }
 
 
+def _ensure_registration_allowed(email: str, invite_token: str | None = None) -> None:
+    """普通注册的闸门：公开注册开关 / 邀请码 + 邮箱域白名单。
+
+    首次管理员引导（无活跃管理员）不走这里，仍由 BOOTSTRAP_ADMIN_TOKEN
+    把关；否则生产部署将无法完成初始化。
+    """
+    if not settings.allow_registration:
+        expected = (settings.registration_invite_code or "").strip()
+        if not expected:
+            raise HTTPException(
+                status_code=403,
+                detail="注册已关闭，请联系管理员开通账号",
+            )
+        provided = (invite_token or "").strip()
+        if (
+            not provided
+            or not secrets.compare_digest(
+                provided.encode("utf-8"), expected.encode("utf-8")
+            )
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="注册邀请码不正确（请向管理员获取）",
+            )
+    domains = [
+        item.strip().lower().lstrip("@")
+        for item in (settings.registration_email_domains or "").split(",")
+        if item.strip()
+    ]
+    if not domains:
+        return
+    email_norm = (email or "").strip().lower()
+    domain = email_norm.rsplit("@", 1)[-1] if "@" in email_norm else ""
+    if domain not in domains:
+        raise HTTPException(
+            status_code=403,
+            detail="注册邮箱不在允许的域名内",
+        )
+
+
 async def register(
     db: AsyncSession,
     username: str,
@@ -211,6 +258,11 @@ async def register(
         select(User).where(User.role == "admin", User.status == "active")
     )
     admin_exists = admin_result.scalars().first() is not None
+
+    # 已有活跃管理员 → 这是普通注册，受注册开关与邮箱域白名单约束；
+    # 无活跃管理员 → 首次引导路径，交给下面的 BOOTSTRAP_ADMIN_TOKEN 判定。
+    if admin_exists:
+        _ensure_registration_allowed(email, bootstrap_token)
 
     role = "user"
     if not admin_exists:

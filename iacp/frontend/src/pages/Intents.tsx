@@ -250,7 +250,7 @@ export default function Intents() {
 
   return (
     <div style={{ maxWidth: 900 }}>
-      <div className="page-art" style={{ backgroundImage: "url('/art/apollo.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/intents.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Intent Submission · 自然语言驱动</div>
           <h2 className="page-art-title">意图提交</h2>

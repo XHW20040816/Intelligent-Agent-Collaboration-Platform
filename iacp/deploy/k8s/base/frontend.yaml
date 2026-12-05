@@ -84,6 +84,10 @@ metadata:
   annotations:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # ingress-nginx 默认只放行 1MB 请求体：不设这项时，超过 1MB 的项目
+    # 上传/技能上传会在 Ingress 层直接 413，根本到不了 backend 的 50MB 校验。
+    # 与 web 侧 nginx 一样留出 multipart 开销余量。
+    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
 spec:
   ingressClassName: nginx
   rules:

@@ -214,8 +214,28 @@ class Settings(BaseSettings):
     agent_stream_enabled: bool = False
 
     # ── 首次管理员引导 ──────────────────────────────────────────────
-    # 非空时，首个管理员注册必须携带 X-Bootstrap-Token，防止公网部署被抢占
+    # 非空时，首个管理员注册必须携带 X-Bootstrap-Token，防止公网部署被抢占。
+    # 生产环境该项为必填（见 _ensure_bootstrap_admin_token）：为空时管理员
+    # 一旦被禁用/删除，下一个注册者就会被自动提升为 admin。
     bootstrap_admin_token: str = ""
+
+    # ── 注册边界 ────────────────────────────────────────────────────
+    # 公开注册开关。默认 True 只对开发/测试友好；生产环境若未显式配置
+    # ALLOW_REGISTRATION=true，会由 _apply_production_defaults() 置为 False。
+    # 首个管理员引导路径不受此开关影响（仍由 BOOTSTRAP_ADMIN_TOKEN 把关）。
+    allow_registration: bool = True
+    # 非空时，注册邮箱必须属于这些域名（逗号分隔，如 example.com,corp.cn）。
+    # 只约束普通注册，不约束首次管理员引导。
+    registration_email_domains: str = ""
+    # 关闭公开注册后的"邀请码"：非空时，注册请求在 X-Bootstrap-Token 头里
+    # 带上该值即可开通账号（前端注册页的"引导令牌"输入框复用同一请求头）。
+    # 为空 + ALLOW_REGISTRATION=false = 完全关闭自助注册。
+    registration_invite_code: str = ""
+    # Agent 自注册/首次注册的信任根是共享 AGENT_TOKEN。公网可达时，持有该
+    # token 的一方可抢占尚未注册的内置 Agent 名称（拿到后续任务的源码）。
+    # 默认只接受内网来源（经 Ingress 转发时按 X-Real-IP 判定）；Agent 部署在
+    # 集群外网段、确实需要公网注册时，显式设为 false。
+    agent_register_internal_only: bool = True
 
     # ── 产物目录与云上存储 ──────────────────────────────────────────
     # 项目产物根目录：本地默认 backend/../uploads/projects；
@@ -260,6 +280,15 @@ class Settings(BaseSettings):
     upload_gc_enabled: bool = True
     upload_session_ttl_hours: int = 24
     upload_gc_interval: int = 3600
+
+    # ── 存储配额 ──────────────────────────────────────────────────────
+    # 单用户磁盘总配额（已完成项目 total_size + 进行中分片会话声明量）。
+    # 产物与分片都在共享卷上，不设上限时一个账号可以循环写入把卷写满，
+    # 让所有租户的落盘/DB 写入一起失败。0 表示不限制。
+    # 默认 2GB（十进制）：projects.total_size 是 32 位整型列，配额不能超过
+    # 2147483647，否则"正好写满"时落库会抛 NumericValueOutOfRange
+    # （storage_quota.quota_limit() 会再做一次上限收敛）。
+    user_storage_quota_bytes: int = 2_000_000_000
 
     # ── JWT 认证 ──────────────────────────────────────────────────────
     jwt_secret_key: str = "change-me-to-a-random-secret"
@@ -360,6 +389,38 @@ DEFAULT_JWT_SECRET = "change-me-to-a-random-secret"
 def is_production() -> bool:
     """是否为生产部署（决定安全配置是否 fail-fast）。"""
     return (settings.environment or "").strip().lower() in ("production", "prod")
+
+
+def _apply_production_defaults() -> None:
+    """生产环境的安全默认值：未显式配置时关闭公开注册。
+
+    pydantic-settings 会把来自环境变量 / .env 的字段记入
+    ``model_fields_set``，据此区分"没配"与"显式配成 true"：
+    ConfigMap/.env 写了 ALLOW_REGISTRATION 就以配置为准，否则生产默认关闭。
+    """
+    if not is_production():
+        return
+    explicit = getattr(settings, "model_fields_set", set()) or set()
+    if "allow_registration" in explicit or os.environ.get("ALLOW_REGISTRATION"):
+        return
+    settings.allow_registration = False
+
+
+def _ensure_bootstrap_admin_token() -> None:
+    """生产环境必须显式配置首次管理员引导令牌。
+
+    注册接口在"无活跃管理员"时会把注册者提升为 admin，唯一的闸门就是
+    这个令牌。为空时，管理员被禁用/删除后任何能访问注册页的人都能接管
+    系统；这类配置缺失无法在运行期补救，只能启动时拒绝。
+    """
+    if not is_production():
+        return
+    if (settings.bootstrap_admin_token or "").strip():
+        return
+    raise RuntimeError(
+        "生产环境必须配置 BOOTSTRAP_ADMIN_TOKEN：否则首个（或管理员失效后"
+        "的下一个）注册者会被自动提升为管理员。"
+    )
 
 
 def _ensure_jwt_secret() -> None:
@@ -526,7 +587,9 @@ logger.add(
     level="INFO",
 )
 
+_apply_production_defaults()
 _ensure_jwt_secret()
 _ensure_encryption_key()
 _ensure_cookie_security()
 _ensure_event_signing_key()
+_ensure_bootstrap_admin_token()

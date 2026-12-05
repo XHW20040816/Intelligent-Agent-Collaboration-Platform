@@ -16,7 +16,6 @@ import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   ReloadOutlined,
-  HeartOutlined,
   DatabaseOutlined,
   ApiOutlined,
   ThunderboltOutlined,
@@ -25,7 +24,7 @@ import {
 import { healthApi } from '../api';
 import dayjs from 'dayjs';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 
 interface GateStats {
   limit: number;
@@ -148,13 +147,18 @@ export default function Health() {
 
   return (
     <div>
-      <Space style={{ marginBottom: 16 }}>
-        <HeartOutlined style={{ fontSize: 18, color: '#a5574a' }} />
-        <Title level={4} style={{ margin: 0 }}>
-          系统健康检查
-        </Title>
-        <Tag color={graphMeta.color}>图投影：{graphMeta.label}</Tag>
-      </Space>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/health.jpg')" }}>
+        <div className="page-art-content">
+          <div className="page-art-kicker">Hestia · 圣火长明</div>
+          <h2 className="page-art-title">系统健康检查</h2>
+          <p className="page-art-sub">
+            祭坛之火昼夜不熄，即为城邦安泰之兆——此处监测各服务的心跳与火焰。
+          </p>
+          <div style={{ marginTop: 8 }}>
+            <Tag color={graphMeta.color}>图投影：{graphMeta.label}</Tag>
+          </div>
+        </div>
+      </div>
 
       {/* 状态概览 */}
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>

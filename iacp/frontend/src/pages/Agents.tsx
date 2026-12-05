@@ -308,7 +308,7 @@ export default function Agents() {
 
   return (
     <div>
-      <div className="page-art" style={{ backgroundImage: "url('/art/sculptor.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/agents.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Agent Registry · 注册与心跳</div>
           <h2 className="page-art-title">智能体管理</h2>

@@ -18,23 +18,25 @@ data:
         root /usr/share/nginx/html;
         index index.html;
 
-        # 与后端 MAX_UPLOAD_BYTES（50MB）保持一致
-        client_max_body_size 50m;
+        # 与后端 MAX_UPLOAD_BYTES（50MB）对齐并留 multipart 余量；
+        # K8s 下 /api 由 Ingress 直连 backend，这里主要兜住静态资源。
+        client_max_body_size 64m;
 
         # 入口层屏蔽 API 文档，不向外网确认"这里有文档"
         location = /docs        { return 404; }
         location = /redoc       { return 404; }
         location = /openapi.json { return 404; }
 
-        # 带指纹的构建产物可长缓存
+        # 带指纹的构建产物可长缓存。
+        # 不在 location 内写 add_header：nginx 一旦出现 add_header 就不再
+        # 继承 server 级安全头（CSP/XFO/nosniff 会整体丢失）。
         location /assets/ {
             expires 1y;
-            add_header Cache-Control "public, immutable";
         }
 
-        # index.html 不缓存，保证发版后立即生效
+        # index.html 不缓存，保证发版后立即生效（expires -1 产生 no-cache）
         location = /index.html {
-            add_header Cache-Control "no-store";
+            expires -1;
         }
 
         # history 路由兜底：/executions 之类的深链回落到 index.html，
@@ -42,4 +44,13 @@ data:
         location / {
             try_files $uri $uri/ /index.html;
         }
+
+        # 安全响应头：与 Compose 的 default.conf 保持一致口径。
+        # 放在 server 级，由所有未自行 add_header 的 location 继承。
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy strict-origin-when-cross-origin always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+        # HTTPS 由 Ingress 终止；浏览器只在 HTTPS 下接受该头，HTTP 访问会自动忽略
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     }

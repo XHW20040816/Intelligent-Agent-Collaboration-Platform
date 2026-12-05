@@ -57,7 +57,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 72 个测试文件、579 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 9 个测试文件、27 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
+| 测试 | pytest + pytest-asyncio（后端 72 个测试文件、579 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 10 个测试文件、29 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -100,7 +100,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   │   ├── workers/             # 独立 Worker（Flash/Pro/Relay/通知/知识/图同步）
 │   │   │   ├── models/              # SQLAlchemy 模型
 │   │   │   ├── schemas/             # Pydantic 模型
-│   │   │   ├── services/            # 业务服务层（含 storage.py：local/OSS 双后端）
+│   │   │   ├── services/            # 业务服务层（storage.py：local/OSS 双后端；storage_quota.py：用户磁盘配额）
 │   │   │   └── config.py main.py
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
@@ -199,9 +199,18 @@ AGENT_TOKEN=<随机字符串>
 # 留空时回退使用 AGENT_TOKEN
 AGENT_TASK_TOKEN=<随机字符串>
 
-# 首个管理员注册引导令牌（可留空）
-# 配置后，系统首个注册用户必须携带匹配的 X-Bootstrap-Token 才能成为管理员
+# 首个管理员注册引导令牌
+# 配置后，系统首个注册用户必须携带匹配的 X-Bootstrap-Token 才能成为管理员。
+# 生产环境（ENVIRONMENT=production）必填：为空时后端直接拒绝启动，避免
+# 管理员被禁用/删除后，下一个注册者被自动提升为 admin。本地演示可留空。
 BOOTSTRAP_ADMIN_TOKEN=
+
+# 公开注册开关（生产默认关闭，账号由管理员在 Users 页开通）
+# 要开放公网自助注册显式设 true；可用 REGISTRATION_EMAIL_DOMAINS 限定邮箱域。
+# 也可保持关闭并设置 REGISTRATION_INVITE_CODE，注册页"引导令牌"填邀请码即可开通。
+ALLOW_REGISTRATION=false
+# Agent 自注册只接受内网来源；Agent 部署在集群外网段时设为 false
+AGENT_REGISTER_INTERNAL_ONLY=true
 ```
 
 > 生产与复现环境使用带 sha256 的锁定依赖安装：`pip install --require-hashes -r requirements.lock`（锁由 `.github/workflows/dependency-lock.yml` 在 Linux 上生成/校验，不要在 Windows 上重新生成）。
@@ -242,6 +251,8 @@ uvicorn app.main:app --reload --port 8010
 - API 文档（Swagger）：默认关闭；本地调试在 `.env` 设 `DOCS_ENABLED=true` 后访问 `http://localhost:8010/docs`
 - 所有业务接口前缀：`/api/v1`
 - 首次启动后访问前端 `/login` 注册：**系统首个注册用户自动成为管理员**，后续注册用户为普通用户。
+  生产环境（`ENVIRONMENT=production`）默认关闭公开注册（`ALLOW_REGISTRATION=false`），
+  首个管理员仍可用 `/auth/register` + `X-Bootstrap-Token` 引导创建，之后由管理员在 Users 页开通账号。
 - 数据隔离：项目、意图、任务按创建者隔离；普通用户只能看到/操作自己的数据，管理员可查看全部。历史数据（`owner_id` 为空）仅管理员可见。
 - 知识库、技能库、智能体配置为全局共享资源：所有用户可读，只有管理员可写。
 
@@ -363,14 +374,14 @@ npm run test:coverage   # 生成 coverage/
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
 - `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 桩（antd 响应式组件在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 测试规模：**9 个测试文件、28 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
+- 测试规模：**10 个测试文件、29 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
   - `src/pages/__tests__/Login.test.tsx`（6 项）：登录页默认态、切注册后出现昵称与引导令牌、必填与长度校验、中英文切换与 `iacp_lang` 持久化。
   - `src/pages/__tests__/Users.test.tsx`（4 项）：用户列表渲染、管理员行禁用按钮为 disabled、禁用普通用户时二次确认后调用状态接口、关键词过滤。
   - `src/__tests__/useDraft.test.ts`（4 项）：输入 500ms 后落盘、重新挂载检测草稿且不覆盖输入、restore/discard、超 7 天过期清理。
   - `src/__tests__/tokenStore.test.ts`（4 项）：三键落盘、refresh 为空不覆盖、clear 清空、`iacp_user` 非法 JSON 容错。
   - `src/__tests__/uploader.test.ts`（5 项）：分片上传通道的 init/分片/complete 契约、单片 sha256 头、整文件 sha256 声明、断点续传跳过已收分片、会话失效后重新 init、signal 中止不发分片且保留续传记录。
   - `src/__tests__/i18nRuntime.test.ts`（2 项）：MutationObserver 变更根去重合并为单次 rAF 扫描、仅扫描变更根而非全量 body。
-  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）：首页统计、任务状态与子任务、三层知识视图的基础渲染。
+  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx` / `Health.test.tsx`（各 1 项）：首页统计、任务状态与子任务、三层知识视图、系统健康页的基础渲染。
 - 覆盖边界：当前以登录/注册、用户管理、离线草稿、登录态存储和核心页面基础渲染为主，复杂 DAG 交互与完整执行链路主要由 E2E 覆盖。
 
 ### 首屏加载与分包
@@ -417,7 +428,7 @@ cd iacp/frontend && npm run e2e
 
 ### 全站国际化（i18n）
 
-- 界面文案词典在 `src/locales/uiText.ts`（约 420 条），`src/i18nRuntime.ts` 按渲染后的文本节点与
+- 界面文案词典在 `src/locales/uiText.ts`（约 700 条），`src/i18nRuntime.ts` 按渲染后的文本节点与
   `placeholder/title/aria-label/alt` 查表替换，带数字的动态句式（计数、心跳、依赖列表等）由少量正则模式覆盖；
   缺失词条保留原文，`MutationObserver` 跟随异步渲染。
 - `main.tsx` 把 antd `ConfigProvider` 的 `locale` 与当前语言联动（zhCN / enUS）。
@@ -572,6 +583,27 @@ OSS_PREFIX=iacp/
 字段只报告当前后端与 `writable`，不暴露绝对路径。产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析，
 本地默认 `backend/uploads/projects`，生产指向 NAS。归档命令：`python scripts/archive_to_oss.py --project <id>`。
 
+### 6. 前后端连接契约（上线自检）
+
+前端不使用环境变量拼后端地址：所有请求都走同源相对路径，由开发代理或 nginx 转发，因此不存在跨域拼 URL 的问题。
+
+| 链路 | 前端实现 | 转发 / 后端 | 关键约束 |
+| --- | --- | --- | --- |
+| REST | axios `baseURL: '/api/v1'`、`withCredentials` | 开发：Vite `server.proxy` → `VITE_BACKEND_ORIGIN`（默认 `http://localhost:8010`）；生产：nginx `location /api/` → `backend:8000` | 同源部署；CORS 只在脚本直连后端时才需要 |
+| 登录态 | HttpOnly `iacp_access_token` / `iacp_refresh_token`，`Path=/` | 401 时前端调 `/auth/refresh` 静默续期后重放原请求 | 生产 `COOKIE_SECURE=true` 必须配 HTTPS，否则 Cookie 不会写入 |
+| WebSocket | `ws(s)://<当前 host>/api/v1/ws`，凭同源 Cookie 认证 | 开发代理 `ws: true`；nginx `location /api/v1/ws` 升级；K8s Ingress 单独指向 `iacp-websocket` | 服务端每 10s 下发 `ping`，前端需回 `pong`；90s 无客户端数据会主动断开并触发重连 |
+| CSRF | 写请求由浏览器自动带 `Origin` | 后端 `OriginGuardMiddleware` 校验 Origin/Referer | 生产只认 `CORS_ORIGINS` / `FRONTEND_BASE_URL`，不再信任请求 Host；对外域名或端口变了必须同步配置，否则页面能开、所有写请求 403 |
+| 上传 | ≤20MB 走 FormData；大文件按 8MB 分片（断点续传） | 后端单请求总量 50MB、单片 8MB、分片会话总量 200MB | nginx `client_max_body_size` 与 Ingress `proxy-body-size` 已设为 64m，给 multipart 边界留余量；超限由后端返回可读 JSON |
+| 长任务 | 意图解析/知识整理/续跑使用 600s 超时 | nginx `proxy_read_timeout 620s` | 代理超时必须大于客户端超时，否则出现"前端还在等、nginx 先 504" |
+| 接口文档 | 尝试读取 `/openapi.json` | 生产 nginx 与后端均关闭文档 | 取不到时自动回退到内置离线接口清单，不影响页面 |
+
+上线前逐项确认：
+
+1. 浏览器地址与 `CORS_ORIGINS`（或 `FRONTEND_BASE_URL`）**完全一致**（scheme、域名、端口都要一致）。
+2. 改过 `WEB_PORT` 时同步设置 `FRONTEND_BASE_URL`，否则通知邮件里的"查看执行"会跳到错误地址。
+3. K8s 部署确认 Ingress 带 `nginx.ingress.kubernetes.io/proxy-body-size: "64m"`（ingress-nginx 默认仅 1MB）。
+4. HTTPS 环境必须 `COOKIE_SECURE=true`，且 nginx/Ingress 已终止 TLS。
+
 ---
 
 ## 八、说明
@@ -582,5 +614,5 @@ OSS_PREFIX=iacp/
 - 主前端默认运行于 `http://localhost:5173`（含项目 IDE 路由 `/ide`），后端 CORS 默认允许该开发地址（`CORS_ORIGINS` 可覆盖）。
 - 项目上传文件保存在 `iacp/backend/uploads/`，与 `logs/`、`chroma_db/` 一样属于运行产物；项目产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析（`IACP_PROJECTS_ROOT` > `PROJECTS_ROOT` > 默认 `uploads/projects`），生产环境指向 NAS 挂载。
 - 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、`writable`，不含路径）；二者不一致时状态为 `degraded`。
-- 项目 IDE 已并入主前端（`/ide`），与其余页面共用同一登录态与 `iacp_access_token`，不再维护第二套 API/登录/编辑器代码。
+- 项目 IDE 已并入主前端（`/ide`），与其余页面共用同一 HttpOnly Cookie 登录态，不再维护第二套 API/登录/编辑器代码。
 - 已提交到 Git 的历史构建产物（`venv/`、`node_modules/`、`dist/`、`*.db`、`.env`）已移出版本控制，配置文件模板见 `iacp/backend/.env.example`。

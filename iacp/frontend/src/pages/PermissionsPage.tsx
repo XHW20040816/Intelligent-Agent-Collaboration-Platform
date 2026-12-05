@@ -171,6 +171,13 @@ export default function PermissionsPage() {
       style={{ width: '100%' }}
       aria-label={t('nav.permissions')}
     >
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/permissions.jpg')" }}>
+        <div className="page-art-content">
+          <div className="page-art-kicker">Themis · 公正裁断</div>
+          <h2 className="page-art-title">权限管理</h2>
+          <p className="page-art-sub">如忒弥斯手中的天平——权限点与授权，皆衡之于法度。</p>
+        </div>
+      </div>
       <Card
         title={t('permissions.pointsTitle')}
         extra={

@@ -256,107 +256,118 @@ export default function Users() {
   ];
 
   return (
-    <Card
-      title={
-        <Space>
-          <UserAddOutlined aria-hidden />
-          <span>{t('users.title')}</span>
-        </Space>
-      }
-      extra={
-        <Space>
-          <Input
-            allowClear
-            prefix={<SearchOutlined aria-hidden />}
-            placeholder={t('users.searchPlaceholder')}
-            value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
-            aria-label={t('users.searchPlaceholder')}
-            style={{ width: 230 }}
-          />
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => load(page, pageSize)}
-            aria-label={t('users.refresh')}
-          >
-            {t('users.refresh')}
-          </Button>
-        </Space>
-      }
-    >
-      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-        {t('users.subtitle')}
-      </Typography.Paragraph>
-      <Table<PlatformUser>
-        rowKey="id"
-        size="middle"
-        loading={loading}
-        columns={columns}
-        dataSource={filtered}
-        locale={{ emptyText: t('users.empty') }}
-        pagination={{
-          current: page,
-          pageSize,
-          total,
-          showSizeChanger: true,
-          showTotal: (count) => `${count}`,
-          onChange: (nextPage, nextSize) => {
-            setPage(nextPage);
-            setPageSize(nextSize);
-            load(nextPage, nextSize);
-          },
-        }}
-      />
-      <Drawer
-        title={detail ? `${t('users.detail')} · ${detail.username}` : t('users.detail')}
-        open={!!detail}
-        onClose={() => setDetail(null)}
-        width={420}
-      >
-        {detail && (
-          <>
-            <Descriptions column={1} size="small" bordered>
-              <Descriptions.Item label={t('users.username')}>{detail.username}</Descriptions.Item>
-              <Descriptions.Item label={t('users.nickname')}>
-                <span data-i18n-ignore>{detail.nickname || '-'}</span>
-              </Descriptions.Item>
-              <Descriptions.Item label="Email">{detail.email || '-'}</Descriptions.Item>
-              <Descriptions.Item label={t('users.role')}>
-                {detail.role === 'admin' ? (
-                  t('users.admin')
-                ) : (
-                  <Select
-                    size="small"
-                    value={detail.role}
-                    loading={pendingId === detail.id}
-                    onChange={(value) => changeRole(detail, value)}
-                    aria-label={`${t('users.role')} ${detail.username}`}
-                    options={assignable.map((name) => ({ value: name, label: roleLabel(name) }))}
-                    style={{ width: 140 }}
-                  />
-                )}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('users.status')}>
-                {detail.status === 'active' ? t('users.active') : t('users.disabled')}
-              </Descriptions.Item>
-              <Descriptions.Item label={t('users.createdAt')}>
-                {formatTime(detail.created_at)}
-              </Descriptions.Item>
-              <Descriptions.Item label="ID">{detail.id}</Descriptions.Item>
-            </Descriptions>
+    <>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/users.jpg')" }}>
+        <div className="page-art-content">
+          <div className="page-art-kicker">Citizens · 城邦公民</div>
+          <h2 className="page-art-title">用户管理</h2>
+          <p className="page-art-sub">
+            如同市民大会上的名册——每一位公民，皆可在此登记、查证与除名。
+          </p>
+        </div>
+      </div>
+      <Card
+        title={
+          <Space>
+            <UserAddOutlined aria-hidden />
+            <span>{t('users.title')}</span>
+          </Space>
+        }
+        extra={
+          <Space>
+            <Input
+              allowClear
+              prefix={<SearchOutlined aria-hidden />}
+              placeholder={t('users.searchPlaceholder')}
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              aria-label={t('users.searchPlaceholder')}
+              style={{ width: 230 }}
+            />
             <Button
-              danger
-              block
-              style={{ marginTop: 16 }}
-              disabled={detail.id === me?.id || pendingId === detail.id}
-              onClick={() => confirmReset(detail)}
-              aria-label={`${t('users.resetPassword')} ${detail.username}`}
+              icon={<ReloadOutlined />}
+              onClick={() => load(page, pageSize)}
+              aria-label={t('users.refresh')}
             >
-              {t('users.resetPassword')}
+              {t('users.refresh')}
             </Button>
-          </>
-        )}
-      </Drawer>
-    </Card>
+          </Space>
+        }
+      >
+        <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+          {t('users.subtitle')}
+        </Typography.Paragraph>
+        <Table<PlatformUser>
+          rowKey="id"
+          size="middle"
+          loading={loading}
+          columns={columns}
+          dataSource={filtered}
+          locale={{ emptyText: t('users.empty') }}
+          pagination={{
+            current: page,
+            pageSize,
+            total,
+            showSizeChanger: true,
+            showTotal: (count) => `${count}`,
+            onChange: (nextPage, nextSize) => {
+              setPage(nextPage);
+              setPageSize(nextSize);
+              load(nextPage, nextSize);
+            },
+          }}
+        />
+        <Drawer
+          title={detail ? `${t('users.detail')} · ${detail.username}` : t('users.detail')}
+          open={!!detail}
+          onClose={() => setDetail(null)}
+          width={420}
+        >
+          {detail && (
+            <>
+              <Descriptions column={1} size="small" bordered>
+                <Descriptions.Item label={t('users.username')}>{detail.username}</Descriptions.Item>
+                <Descriptions.Item label={t('users.nickname')}>
+                  <span data-i18n-ignore>{detail.nickname || '-'}</span>
+                </Descriptions.Item>
+                <Descriptions.Item label="Email">{detail.email || '-'}</Descriptions.Item>
+                <Descriptions.Item label={t('users.role')}>
+                  {detail.role === 'admin' ? (
+                    t('users.admin')
+                  ) : (
+                    <Select
+                      size="small"
+                      value={detail.role}
+                      loading={pendingId === detail.id}
+                      onChange={(value) => changeRole(detail, value)}
+                      aria-label={`${t('users.role')} ${detail.username}`}
+                      options={assignable.map((name) => ({ value: name, label: roleLabel(name) }))}
+                      style={{ width: 140 }}
+                    />
+                  )}
+                </Descriptions.Item>
+                <Descriptions.Item label={t('users.status')}>
+                  {detail.status === 'active' ? t('users.active') : t('users.disabled')}
+                </Descriptions.Item>
+                <Descriptions.Item label={t('users.createdAt')}>
+                  {formatTime(detail.created_at)}
+                </Descriptions.Item>
+                <Descriptions.Item label="ID">{detail.id}</Descriptions.Item>
+              </Descriptions>
+              <Button
+                danger
+                block
+                style={{ marginTop: 16 }}
+                disabled={detail.id === me?.id || pendingId === detail.id}
+                onClick={() => confirmReset(detail)}
+                aria-label={`${t('users.resetPassword')} ${detail.username}`}
+              >
+                {t('users.resetPassword')}
+              </Button>
+            </>
+          )}
+        </Drawer>
+      </Card>
+    </>
   );
 }

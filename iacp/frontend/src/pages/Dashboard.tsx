@@ -1,13 +1,5 @@
 ﻿import { useEffect, useState } from 'react';
 import { Row, Col, Card, Statistic, Typography, Tag, List, Spin } from 'antd';
-import {
-  RobotOutlined,
-  EditOutlined,
-  ApartmentOutlined,
-  CheckCircleOutlined,
-  FolderOutlined,
-  CodeOutlined,
-} from '@ant-design/icons';
 import { agentApi, intentApi, taskApi, projectApi } from '../api';
 import type { Agent, Intent, Task, SubTask, Project } from '../types';
 
@@ -77,7 +69,6 @@ export default function Dashboard() {
   return (
     <div>
       <div className="hero-art">
-        <div className="hero-art-statue" />
         <div className="hero-art-content">
           <div className="hero-art-kicker">Intent-driven Agent Collaboration</div>
           <h1 className="hero-art-title">IACP · 智能体协作平台</h1>
@@ -93,74 +84,54 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <Row gutter={[16, 16]}>
-        <Col xs={24} sm={12} md={8} lg={4}>
-          <Card>
-            <Statistic
-              title="在线智能体"
-              value={onlineAgents}
-              suffix={`/ ${agents.length}`}
-              prefix={<RobotOutlined />}
-              valueStyle={{ color: '#7d8f69' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={8} lg={4}>
-          <Card>
-            <Statistic
-              title="已解析意图"
-              value={parsedIntents}
-              suffix={`/ ${intents.length}`}
-              prefix={<EditOutlined />}
-              valueStyle={{ color: '#a9825f' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={8} lg={4}>
-          <Card>
-            <Statistic
-              title="运行中任务"
-              value={runningTasks}
-              prefix={<ApartmentOutlined />}
-              valueStyle={{ color: '#b08a45' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={8} lg={4}>
-          <Card>
-            <Statistic
-              title="已完成任务"
-              value={completedTasks}
-              prefix={<CheckCircleOutlined />}
-              valueStyle={{ color: '#7d8f69' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={8} lg={4}>
-          <Card>
-            <Statistic
-              title="项目总数"
-              value={projectCount}
-              prefix={<FolderOutlined />}
-              valueStyle={{ color: '#8c7a5b' }}
-            />
-          </Card>
-        </Col>
-        <Col xs={24} sm={12} md={8} lg={4}>
-          <Card>
-            <Statistic
-              title="项目总大小"
-              value={formatSize(totalProjectSize)}
-              prefix={<CodeOutlined />}
-              valueStyle={{ color: '#a5574a', fontSize: totalProjectSize > 999999 ? 20 : 24 }}
-            />
-          </Card>
-        </Col>
-      </Row>
+      <div className="stat-gallery">
+        <div className="stat-card">
+          <Statistic
+            title="在线智能体"
+            value={onlineAgents}
+            suffix={`/ ${agents.length}`}
+            valueStyle={{ color: '#7d8f69' }}
+          />
+        </div>
+        <div className="stat-card">
+          <Statistic
+            title="已解析意图"
+            value={parsedIntents}
+            suffix={`/ ${intents.length}`}
+            valueStyle={{ color: '#a9825f' }}
+          />
+        </div>
+        <div className="stat-card">
+          <Statistic title="运行中任务" value={runningTasks} valueStyle={{ color: '#b08a45' }} />
+        </div>
+        <div className="stat-card">
+          <Statistic title="已完成任务" value={completedTasks} valueStyle={{ color: '#7d8f69' }} />
+        </div>
+        <div className="stat-card">
+          <Statistic title="项目总数" value={projectCount} valueStyle={{ color: '#8c7a5b' }} />
+        </div>
+        <div className="stat-card">
+          <Statistic
+            title="项目总大小"
+            value={formatSize(totalProjectSize)}
+            valueStyle={{ color: '#a5574a', fontSize: totalProjectSize > 999999 ? 20 : 28 }}
+          />
+        </div>
+      </div>
 
-      <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
+      <Row gutter={[16, 16]}>
         <Col xs={24} lg={8}>
-          <Card title="智能体概览" size="small">
+          <Card
+            title={
+              <div>
+                <div className="section-label">Agents</div>
+                <div className="section-head-title" style={{ marginTop: 4 }}>
+                  智能体概览
+                </div>
+              </div>
+            }
+            size="small"
+          >
             <List
               data-i18n-ignore
               dataSource={agents}
@@ -179,7 +150,17 @@ export default function Dashboard() {
           </Card>
         </Col>
         <Col xs={24} lg={8}>
-          <Card title="最近意图" size="small">
+          <Card
+            title={
+              <div>
+                <div className="section-label">Intents</div>
+                <div className="section-head-title" style={{ marginTop: 4 }}>
+                  最近意图
+                </div>
+              </div>
+            }
+            size="small"
+          >
             <List
               data-i18n-ignore
               dataSource={recentIntents}
@@ -210,7 +191,17 @@ export default function Dashboard() {
           </Card>
         </Col>
         <Col xs={24} lg={8}>
-          <Card title="最近项目" size="small">
+          <Card
+            title={
+              <div>
+                <div className="section-label">Projects</div>
+                <div className="section-head-title" style={{ marginTop: 4 }}>
+                  最近项目
+                </div>
+              </div>
+            }
+            size="small"
+          >
             <List
               data-i18n-ignore
               dataSource={recentProjects}
@@ -238,7 +229,17 @@ export default function Dashboard() {
 
       <Row gutter={[16, 16]} style={{ marginTop: 16 }}>
         <Col span={24}>
-          <Card title="最近任务" size="small">
+          <Card
+            title={
+              <div>
+                <div className="section-label">Tasks</div>
+                <div className="section-head-title" style={{ marginTop: 4 }}>
+                  最近任务
+                </div>
+              </div>
+            }
+            size="small"
+          >
             <List
               data-i18n-ignore
               dataSource={recentTasks}

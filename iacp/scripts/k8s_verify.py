@@ -153,6 +153,55 @@ def check_pvc(namespace: str) -> dict[str, Any]:
     return check("pvc_bound", not unbound, detail if not unbound else "未绑定: " + ", ".join(unbound))
 
 
+UPLOADS_PATH = "/app/uploads"
+
+
+def check_uploads_capacity(namespace: str) -> dict[str, Any]:
+    """共享上传卷使用率：应用层配额挡单租户写满，这一条兜整体容量。
+
+    >=90% 记为 error（新写入随时会被磁盘满打断，不应宣告发布成功）；
+    80%~90% 记为 info 提示扩容或清理。探测失败（无就绪 Pod 等）不阻断发布。
+    用容器内 python 的 disk_usage 而不是 df，避免依赖镜像里的 coreutils 输出格式。
+    """
+    probe = (
+        "import json,shutil;"
+        f"u=shutil.disk_usage('{UPLOADS_PATH}');"
+        "print(json.dumps({'total':u.total,'used':u.used}))"
+    )
+    proc = kubectl(
+        "exec", "-n", namespace, "deploy/iacp-api", "--",
+        "python", "-c", probe, check=False,
+    )
+    if proc.returncode != 0:
+        return check(
+            "uploads_capacity",
+            True,
+            f"无法读取 {UPLOADS_PATH} 容量，已跳过: {proc.stderr.strip()[:120]}",
+            severity="info",
+        )
+    try:
+        line = proc.stdout.strip().splitlines()[-1]
+        data = json.loads(line)
+        total = int(data["total"])
+        used = int(data["used"])
+    except Exception:  # noqa: BLE001 - 输出异常按跳过处理
+        return check(
+            "uploads_capacity", True, "容量探测输出不可解析，已跳过", severity="info"
+        )
+    if total <= 0:
+        return check("uploads_capacity", True, "容量探测返回 0，已跳过", severity="info")
+    percent = used / total * 100
+    detail = (
+        f"{UPLOADS_PATH} 已用 {used / 1024 ** 3:.2f}GiB / "
+        f"{total / 1024 ** 3:.2f}GiB（{percent:.0f}%）"
+    )
+    if percent >= 90:
+        return check("uploads_capacity", False, f"{detail}，接近写满，请扩容或清理项目")
+    if percent >= 80:
+        return check("uploads_capacity", True, f"{detail}，建议扩容或清理", severity="info")
+    return check("uploads_capacity", True, detail)
+
+
 def check_services(namespace: str) -> dict[str, Any]:
     data = kubectl_json("get", "service", "-n", namespace)
     names = {s["metadata"]["name"] for s in data.get("items", [])}
@@ -402,6 +451,7 @@ def main(argv: list[str]) -> int:
         checks.extend(wait_workloads(args.namespace, args.timeout))
         checks.append(check_migrate_job(args.namespace))
         checks.append(check_pvc(args.namespace))
+        checks.append(check_uploads_capacity(args.namespace))
         checks.append(check_services(args.namespace))
         checks.append(check_network_policy(args.namespace))
         checks.append(check_hpa(args.namespace, required=not args.skip_hpa))

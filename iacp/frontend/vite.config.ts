@@ -46,7 +46,11 @@ export default defineConfig(({ mode }) => {
       host: true,
       allowedHosts: ['.cpolar.cn', '.cpolar.io', '.cpolar.com', 'localhost'],
       proxy: {
-        '/api/v1': { target: backend, changeOrigin: true, ws: true },
+        // changeOrigin 必须为 false：后端 OriginGuard 在开发模式下按请求的
+        // Host 头放行同源来源。若改成 true，Host 会被重写成 backend 地址，
+        // 经 cpolar 等反代访问时浏览器 Origin 与白名单对不上，所有写请求
+        // 与 WebSocket 握手都会被 403/1008 拒绝。
+        '/api/v1': { target: backend, changeOrigin: false, ws: true },
         '/docs': { target: backend, changeOrigin: true },
         '/openapi.json': { target: backend, changeOrigin: true },
       },

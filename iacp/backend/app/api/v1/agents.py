@@ -12,6 +12,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
+from app.config import settings
 from app.core.time_utils import iso_utc
 from app.models.agent import Agent
 from app.schemas.agent import (
@@ -135,6 +136,45 @@ def _validate_llm_base_url(base_url: str) -> None:
         raise HTTPException(status_code=400, detail="模型 base_url 禁止链路本地/未指定地址")
 
 
+def _is_internal_host(host: str) -> bool:
+    """IP 是否属于内网/回环/链路本地；主机名与测试客户端无法判定时放行。"""
+    candidate = (host or "").strip().strip("[]").lower()
+    if not candidate:
+        return True
+    if candidate in ("localhost", "testclient"):
+        return True
+    try:
+        ip = ipaddress.ip_address(candidate)
+    except ValueError:
+        # 容器服务名（agent-code）或反向代理主机名：公网入站请求一定能在
+        # X-Real-IP 里拿到真实公网 IP，这里不误伤内网部署。
+        return True
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def _request_is_internal(request: Request) -> bool:
+    """请求是否来自内网。
+
+    同时检查 socket 对端与代理头：只信 X-Real-IP 会让直连后端的人伪造
+    "内网来源"；只看 socket 又会让经 Ingress 进来的公网请求显示为
+    ingress-nginx 的 Pod IP（内网）。两者都必须是内网地址。
+    """
+    if request.client is not None and not _is_internal_host(request.client.host):
+        return False
+    if not settings.trust_proxy_headers:
+        return True
+    real = (request.headers.get("x-real-ip") or "").strip()
+    if real and not _is_internal_host(real):
+        return False
+    forwarded = (request.headers.get("x-forwarded-for") or "").strip()
+    if forwarded:
+        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+        # 与登录限流一致取最后一跳：最左侧是客户端自报值，可伪造
+        if hops and not _is_internal_host(hops[-1]):
+            return False
+    return True
+
+
 def _verify_agent_self_service(request: Request, agent: Agent | None = None) -> bool:
     """Agent 自注册/心跳的令牌校验。
 
@@ -224,6 +264,18 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     # 若继续允许"内置名称 + 端点未变 + 共享令牌"恢复，任何拿到共享令牌的一方
     # 都能反复轮换五个内置 Agent 的专属令牌，让真 Agent 心跳全部 401。
     is_admin = _verify_agent_self_service(request, agent)
+
+    # 匿名自注册的门槛不止 AGENT_TOKEN：共享令牌泄露时，公网调用方也能拿它
+    # 抢占尚未注册的内置 Agent 名称（随后收到任务源码）。默认只允许内网来源。
+    if not is_admin and settings.agent_register_internal_only and not _request_is_internal(request):
+        logger.warning(
+            f"[AgentRegister] 拒绝来自非内网地址的 Agent 注册: {data.name} "
+            f"client={getattr(request.client, 'host', '')}"
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Agent 注册仅允许集群内网调用（AGENT_REGISTER_INTERNAL_ONLY=false 可关闭）",
+        )
 
     # 匿名自注册不得写入 API Key：密钥由 Agent 本地 .env 提供，避免被劫持注入
     raw_key = data.api_key.strip() if is_admin else ""

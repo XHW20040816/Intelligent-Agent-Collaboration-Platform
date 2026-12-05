@@ -16,8 +16,10 @@ import { EN_TEXT } from './locales/uiText';
 
 const CJK = /[\u4e00-\u9fff]/;
 const ATTRS = ['placeholder', 'title', 'aria-label', 'alt'] as const;
-// code 不在跳过列表：示例页的行内 code 片段（如页面名引用）也含界面文案
-const SKIP_SELECTOR = '[data-i18n-ignore], .monaco-editor, pre, script, style, textarea';
+// code 不在跳过列表：示例页的行内 code 片段（如页面名引用）也含界面文案。
+// textarea 也不跳过：它的正文由 value 属性控制、不会被文本翻译改动，
+// 但 placeholder 属于界面文案，跳过会导致弹窗里仍有中文占位符。
+const SKIP_SELECTOR = '[data-i18n-ignore], .monaco-editor, pre, script, style';
 
 /** 带数字的动态文案：整句无法做静态词条，用少量模式覆盖计数与汇总句。 */
 const PATTERNS: Array<[RegExp, string]> = [
@@ -39,11 +41,44 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/^依赖: (.+)$/, 'Depends on: $1'],
   // IDE 项目选择器的选项标签：项目名是业务数据，只翻译计数后缀
   [/^(.{1,60})[ ]{2}\((\d+) 文件\)$/, '$1  ($2 files)'],
+  // ── 页面内动态提示（toast / 状态条 / 分片进度等） ──────────────
+  [/^(\d+)\/(\d+) 片$/, '$1/$2 chunks'],
+  [/^启用 (.+)$/, 'Enable $1'],
+  [/^确定删除 (.+) 吗？$/, 'Delete $1?'],
+  [/^任务已创建: (.+)$/, 'Task created: $1'],
+  [/^任务已创建并启动执行：(.+)$/, 'Task created and started: $1'],
+  [/^任务执行结束，最终状态: (.+)$/, 'Task finished, final status: $1'],
+  [/^提交意图失败：(.+)$/, 'Failed to submit intent: $1'],
+  [/^项目 "(.+)" \((\d+) 个文件\) 上传成功$/, 'Project "$1" ($2 files) uploaded'],
+  [/^已导入技能: (.+)$/, 'Skill imported: $1'],
+  [/^已清空 (\d+) 条证据$/, 'Cleared $1 evidence items'],
+  [/^已审批 (\d+) 个待上线智能体$/, 'Approved $1 pending Agents'],
+  [
+    /^已提交修复：重跑 (\d+) 个节点，进度见任务页$/,
+    'Fix submitted: rerunning $1 nodes, see the task page for progress',
+  ],
+  [
+    /^已续跑：重跑 (\d+) 个节点，保留 (\d+) 个已完成节点$/,
+    'Resumed: rerunning $1 nodes, kept $2 completed nodes',
+  ],
+  [/^整理完成，生成 (\d+) 条知识条目$/, 'Organized: generated $1 knowledge entries'],
+  [/^智能体 (.+) 注册成功$/, 'Agent $1 registered'],
+  [/^智能体 (.+) 已更新$/, 'Agent $1 updated'],
+  [/^已启用 (.+)$/, 'Enabled $1'],
+  [/^已禁用 (.+)$/, 'Disabled $1'],
+  [/^已删除 (.+)$/, 'Deleted $1'],
+  [/^WebSocket 已断开，(\d+)s 后重连$/, 'WebSocket disconnected, reconnecting in $1s'],
+  [/^保存于 (.+)，可恢复上次输入的内容。$/, 'Saved at $1; your previous input can be restored.'],
 ];
 
 function lookup(text: string): string | undefined {
   const direct = EN_TEXT[text];
   if (direct) return direct;
+  // antd 会在两个汉字之间插入空格（如「注 册」「详 情」），
+  // 归一化空白后再查一次，避免因此漏译。
+  const compact = text.replace(/\s+/g, '');
+  const compactHit = EN_TEXT[compact];
+  if (compactHit) return compactHit;
   for (const [pattern, replacement] of PATTERNS) {
     const match = text.match(pattern);
     if (match) {
@@ -141,6 +176,7 @@ function scheduleTranslate(records: MutationRecord[]) {
     pendingRoots.clear();
     if (roots.length === 0) walk(document.body);
     else for (const root of roots) walk(root);
+    pruneDetached();
   });
 }
 
@@ -155,6 +191,22 @@ function restore() {
   }
   touchedText.length = 0;
   touchedAttrs.length = 0;
+}
+
+// 英文模式下这两个数组强引用被翻译过的节点；切换路由后旧节点已脱离文档，
+// 却仍被数组持有，长时间使用会持续涨内存。超过阈值时剔除游离节点，
+// 仍连在文档上的节点保留（切回中文时仍能恢复原文）。
+function pruneDetached() {
+  if (touchedText.length > 5000) {
+    const alive = touchedText.filter((node) => node.isConnected);
+    touchedText.length = 0;
+    for (const node of alive) touchedText.push(node);
+  }
+  if (touchedAttrs.length > 5000) {
+    const alive = touchedAttrs.filter((el) => el.isConnected);
+    touchedAttrs.length = 0;
+    for (const el of alive) touchedAttrs.push(el);
+  }
 }
 
 export function setDomLanguage(next: 'zh' | 'en') {

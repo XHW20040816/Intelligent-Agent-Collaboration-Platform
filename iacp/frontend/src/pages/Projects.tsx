@@ -414,7 +414,7 @@ export default function Projects() {
 
   return (
     <>
-      <div className="page-art" style={{ backgroundImage: "url('/art/courtyard.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/projects.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Project Space · 代码与产物的容器</div>
           <h2 className="page-art-title">项目列表</h2>

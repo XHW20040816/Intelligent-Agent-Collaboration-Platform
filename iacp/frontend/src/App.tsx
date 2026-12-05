@@ -19,6 +19,8 @@ import {
   GlobalOutlined,
   TeamOutlined,
   SafetyOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
 } from '@ant-design/icons';
 import {
   Codex,
@@ -87,6 +89,15 @@ function MainLayout() {
   const user = tokenStore.getUser();
   const isAdmin = user?.role === 'admin';
   const [permissions, setPermissions] = useState<string[]>(user?.permissions || []);
+
+  // 悬浮岛式侧边栏折叠状态（窄屏 breakpoint 自动折叠同样生效），localStorage 持久化
+  const [collapsed, setCollapsed] = useState<boolean>(
+    () => localStorage.getItem('iacp_sider_collapsed') === '1',
+  );
+
+  useEffect(() => {
+    localStorage.setItem('iacp_sider_collapsed', collapsed ? '1' : '0');
+  }, [collapsed]);
 
   const can = (permission: string) =>
     isAdmin || permissions.includes('*') || permissions.includes(permission);
@@ -168,7 +179,16 @@ function MainLayout() {
       <a className="skip-link" href="#main-content">
         {t('header.skip')}
       </a>
-      <Sider width={232} breakpoint="lg" collapsedWidth={0} className="app-sider">
+      <Sider
+        width={232}
+        collapsedWidth={78}
+        breakpoint="lg"
+        collapsible
+        collapsed={collapsed}
+        onCollapse={setCollapsed}
+        trigger={null}
+        className={`app-sider ${collapsed ? 'is-collapsed' : ''}`}
+      >
         <div className="app-logo">
           <div className="app-logo-badge">
             <ArgoMark size={30} />
@@ -177,16 +197,33 @@ function MainLayout() {
             <div className="logo-text">ARGO</div>
             <div className="logo-sub">阿尔戈号 · 多智能体协同</div>
           </div>
+          <Tooltip title={collapsed ? '展开侧边栏' : '收起侧边栏'} placement="right">
+            <Button
+              type="text"
+              className="sider-toggle"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed((v) => !v)}
+              aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            />
+          </Tooltip>
         </div>
         <Menu
           theme="dark"
           mode="inline"
+          inlineCollapsed={collapsed}
           selectedKeys={[selectedKey]}
           items={menuItems}
           onClick={({ key }) => navigate(key)}
           aria-label={t('nav.dashboard')}
         />
         <div className="sider-art" aria-hidden="true" />
+        {!collapsed && (
+          <div className="sider-footer" aria-hidden="true">
+            <div className="sider-footer-rule" />
+            <div className="sider-footer-caption">ARGO · IACP</div>
+            <div className="sider-footer-sub">意图驱动 · 众智同舟</div>
+          </div>
+        )}
       </Sider>
       <Layout>
         <Header
@@ -194,6 +231,9 @@ function MainLayout() {
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
         >
           <div className="app-header-title-group">
+            <div className="header-kicker" aria-hidden="true">
+              ARGO · IACP · CONSOLE
+            </div>
             <Typography.Title level={4} className="app-header-title" style={{ margin: 0 }}>
               {menuItems.find((i) => location.pathname.startsWith(i.key))?.label || 'IACP'}
             </Typography.Title>
@@ -244,51 +284,57 @@ function MainLayout() {
             </Button>
           </Space>
         </Header>
-        <Content className="app-content" id="main-content" tabIndex={-1}>
-          <Routes>
-            <Route path="/dashboard" element={<Dashboard />} />
-            <Route path="/agents" element={<Agents />} />
-            <Route path="/intents" element={<Intents />} />
-            <Route path="/projects" element={<Projects />} />
-            <Route
-              path="/ide"
-              element={
-                <Suspense fallback={<PageFallback />}>
-                  <IdeEditor />
-                </Suspense>
-              }
-            />
-            <Route path="/intent-manage" element={<IntentManage />} />
-            <Route path="/examples" element={<Examples />} />
-            <Route
-              path="/tasks"
-              element={
-                <Suspense fallback={<PageFallback />}>
-                  <Tasks />
-                </Suspense>
-              }
-            />
-            <Route path="/executions" element={<Executions />} />
-            <Route path="/knowledge" element={<Knowledge />} />
-            <Route
-              path="/messages"
-              element={can('message:read') ? <Messages /> : <Navigate to="/dashboard" replace />}
-            />
-            <Route path="/skills" element={<Skills />} />
-            <Route
-              path="/users"
-              element={can('user:manage') ? <Users /> : <Navigate to="/dashboard" replace />}
-            />
-            <Route
-              path="/permissions"
-              element={
-                can('config:manage') ? <PermissionsPage /> : <Navigate to="/dashboard" replace />
-              }
-            />
-            <Route path="/system-health" element={<Health />} />
-            <Route path="/api-docs" element={<ApiDocs />} />
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Routes>
+        <Content
+          className={`app-content page-${location.pathname.split('/')[1] || 'dashboard'}`}
+          id="main-content"
+          tabIndex={-1}
+        >
+          <div key={location.pathname} className="page-enter">
+            <Routes>
+              <Route path="/dashboard" element={<Dashboard />} />
+              <Route path="/agents" element={<Agents />} />
+              <Route path="/intents" element={<Intents />} />
+              <Route path="/projects" element={<Projects />} />
+              <Route
+                path="/ide"
+                element={
+                  <Suspense fallback={<PageFallback />}>
+                    <IdeEditor />
+                  </Suspense>
+                }
+              />
+              <Route path="/intent-manage" element={<IntentManage />} />
+              <Route path="/examples" element={<Examples />} />
+              <Route
+                path="/tasks"
+                element={
+                  <Suspense fallback={<PageFallback />}>
+                    <Tasks />
+                  </Suspense>
+                }
+              />
+              <Route path="/executions" element={<Executions />} />
+              <Route path="/knowledge" element={<Knowledge />} />
+              <Route
+                path="/messages"
+                element={can('message:read') ? <Messages /> : <Navigate to="/dashboard" replace />}
+              />
+              <Route path="/skills" element={<Skills />} />
+              <Route
+                path="/users"
+                element={can('user:manage') ? <Users /> : <Navigate to="/dashboard" replace />}
+              />
+              <Route
+                path="/permissions"
+                element={
+                  can('config:manage') ? <PermissionsPage /> : <Navigate to="/dashboard" replace />
+                }
+              />
+              <Route path="/system-health" element={<Health />} />
+              <Route path="/api-docs" element={<ApiDocs />} />
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Routes>
+          </div>
         </Content>
         <Modal
           title={t('users.notificationEmail')}

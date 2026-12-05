@@ -168,7 +168,7 @@ export default function MessagesPage() {
 
   return (
     <div>
-      <div className="page-art" style={{ backgroundImage: "url('/art/angel.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/messages.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Message Log · 智能体通信</div>
           <h2 className="page-art-title">消息日志</h2>

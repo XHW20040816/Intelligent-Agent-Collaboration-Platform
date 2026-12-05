@@ -134,6 +134,20 @@ async def init_upload(body: UploadInitRequest, request: Request, db: AsyncSessio
             detail=f"分片数不一致：按单片 {body.chunk_size} 字节应为 {expected_chunks} 片",
         )
 
+    # 分片目录同样占共享卷：按声明总量计入用户配额，避免"只 init 不 complete"
+    # 或大量并发会话把卷写满。进行中的会话在 complete/abort 后释放额度。
+    from app.services import storage_quota
+
+    try:
+        # 与 used_bytes 同口径：声明量 + 单片上限（末片可能顶到上限）
+        await storage_quota.assert_within_quota(
+            db,
+            user["id"],
+            body.total_size + max(0, int(settings.upload_chunk_max_bytes or 0)),
+        )
+    except storage_quota.StorageQuotaExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+
     session = UploadSession(
         id=str(uuid.uuid4()),
         owner_id=user["id"],
@@ -297,6 +311,9 @@ async def complete_upload(session_id: str, request: Request, db: AsyncSession = 
         try:
             if session.filename.lower().endswith(".zip"):
                 zip_path = _safe_project_path(project_dir, session.filename)
+                # 与 /projects/upload 一致：filename 可能带目录（src/a.zip），
+                # 缺父目录会让 copyfile 抛 FileNotFoundError → 500。
+                await asyncio.to_thread(zip_path.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(lambda: shutil.copyfile(final, zip_path))
                 try:
                     file_infos = await asyncio.to_thread(_extract_zip_to_dir, zip_path, project_dir)
@@ -308,12 +325,30 @@ async def complete_upload(session_id: str, request: Request, db: AsyncSession = 
             else:
                 _check_archive_member(session.filename)
                 dest = _safe_project_path(project_dir, session.filename)
+                await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(lambda: shutil.copyfile(final, dest))
                 file_infos = [{"path": session.filename, "size": dest.stat().st_size}]
                 project_name = session.filename
         except Exception:
             await asyncio.to_thread(shutil.rmtree, project_dir, True)
             raise
+
+        actual_total = sum(f["size"] for f in file_infos)
+        # init 时已按"声明量 + 单片上限"占额。这里只补超出声明量的部分：
+        # zip 会话声明的是压缩包大小，解压后可能膨胀一个量级，不补就会让
+        # "小 zip、大解压"绕过配额。
+        reserved = int(session.total_size or 0) + max(
+            0, int(settings.upload_chunk_max_bytes or 0)
+        )
+        from app.services import storage_quota
+
+        try:
+            await storage_quota.assert_within_quota(
+                db, user["id"], max(0, actual_total - reserved)
+            )
+        except storage_quota.StorageQuotaExceeded as exc:
+            await asyncio.to_thread(shutil.rmtree, project_dir, True)
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
 
         project = Project(
             id=project_id,
@@ -322,7 +357,7 @@ async def complete_upload(session_id: str, request: Request, db: AsyncSession = 
             owner_id=user["id"],
             files=file_infos,
             file_count=len(file_infos),
-            total_size=sum(f["size"] for f in file_infos),
+            total_size=actual_total,
         )
         db.add(project)
         session.status = "completed"

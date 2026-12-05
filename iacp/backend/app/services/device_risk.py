@@ -49,6 +49,20 @@ async def _trust(db: AsyncSession, device_hash: str) -> DeviceTrust:
     return row
 
 
+async def _lookup_trust(db: AsyncSession, device_hash: str) -> DeviceTrust | None:
+    """只读查询设备信誉：查不到返回 None，**不建行**。
+
+    设备指纹来自请求头 X-Device-Id（客户端可控）。若登录评估/成功登录都
+    顺手 insert，任何持有正确口令的账号都能靠每次换一个设备号往 device_trust
+    表里无限写行（存储放大）。未知设备按默认满信誉处理即可，只有真实失败
+    才值得落一行记录。
+    """
+    result = await db.execute(
+        select(DeviceTrust).where(DeviceTrust.device_hash == device_hash)
+    )
+    return result.scalars().first()
+
+
 def _score_from_trust(trust_score: float) -> float:
     # 信誉 100 → 0 风险；信誉 0 → 50 风险
     return max(0.0, min(50.0, (100.0 - trust_score) / 2.0))
@@ -78,8 +92,9 @@ async def assess(
 
     trust_score = 100.0
     if device_id and db is not None:
-        row = await _trust(db, hash_device(device_id))
-        trust_score = float(row.trust_score)
+        row = await _lookup_trust(db, hash_device(device_id))
+        if row is not None:
+            trust_score = float(row.trust_score)
 
     score = ip_failures * 5.0 + device_failures * 5.0 + _score_from_trust(trust_score)
     reasons: list[str] = []
@@ -114,11 +129,17 @@ def decide_challenge(risk: dict, mfa_enabled: bool) -> str:
 
 
 async def record_success(db: AsyncSession, device_id: str, ip: str = "") -> None:
-    """登录成功：信誉 +2 封顶 100，刷新最后活跃信息。"""
+    """登录成功：信誉 +2 封顶 100，刷新最后活跃信息。
+
+    未知设备不建行：默认信誉本来就是 100，加分没有意义，而设备指纹是
+    客户端可控值，建行等于给出一个无上限的写入通道。
+    """
     if not device_id or db is None:
         return
     try:
-        row = await _trust(db, hash_device(device_id))
+        row = await _lookup_trust(db, hash_device(device_id))
+        if row is None:
+            return
         row.trust_score = min(100.0, float(row.trust_score) + 2.0)
         row.success_count = int(row.success_count) + 1
         row.last_ip = (ip or "")[:64]

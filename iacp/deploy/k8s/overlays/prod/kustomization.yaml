@@ -68,6 +68,11 @@ patches:
       - op: replace
         path: /data/CORS_ORIGINS
         value: https://REPLACE_WITH_PROD_DOMAIN
+      # 通知邮件里的"查看执行"跳转地址：默认值是 http://localhost:5173，
+      # 生产必须与 Ingress 域名一致，否则用户点邮件里的按钮打开的是本机页面。
+      - op: add
+        path: /data/FRONTEND_BASE_URL
+        value: https://REPLACE_WITH_PROD_DOMAIN
   # 生产 Ingress 必须启用 TLS；证书 Secret 由部署方提前创建（cert-manager 或手工）。
   # ssl-redirect 让 80 端口只做跳转，避免 HttpOnly+Secure Cookie 走明文。
   - target:

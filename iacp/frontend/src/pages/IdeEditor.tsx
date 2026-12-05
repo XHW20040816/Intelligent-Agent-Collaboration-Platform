@@ -386,15 +386,32 @@ export default function IdeEditor() {
           <div
             style={{
               display: 'flex',
+              flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
+              gap: 14,
               height: '100%',
-              color: '#6b655a',
-              fontSize: 16,
-              background: '#1e1e1e',
+              color: '#d8cfc0',
+              fontSize: 15,
+              letterSpacing: '0.08em',
+              background:
+                "linear-gradient(180deg, rgba(24, 21, 17, 0.72), rgba(24, 21, 17, 0.92)), url('/art/gen/ide.jpg') no-repeat center / cover",
             }}
           >
-            选择项目后，点击文件树中的文件查看内容
+            <span
+              style={{
+                fontSize: 12,
+                color: '#b28d4f',
+                textTransform: 'uppercase',
+                letterSpacing: '0.28em',
+              }}
+            >
+              Scriptorium · 工作之案
+            </span>
+            <span>选择项目后，点击文件树中的文件查看内容</span>
+            <span style={{ fontSize: 12, color: '#8a8272' }}>
+              蜡板与铜笔静候于此——如昔日的缮写室，等待落笔。
+            </span>
           </div>
         )}
       </div>

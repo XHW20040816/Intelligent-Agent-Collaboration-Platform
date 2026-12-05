@@ -81,7 +81,7 @@ VITE_BACKEND_ORIGIN=http://localhost:8010
 
 | 隧道 | 公网地址 | 本地 | 结果 |
 |---|---|---|---|
-| iacp-backend | `https://34990db4.r6.cpolar.cn` | `127.0.0.1:8010` | `/health` 200、`/docs` 200（Swagger 标题 `IACP API`） |
+| iacp-backend | `https://34990db4.r6.cpolar.cn` | `127.0.0.1:8010` | `/health` 200（`DOCS_ENABLED=false` 时 `/docs` 为 404，属预期） |
 | iacp-frontend | `https://133bc405.r6.cpolar.cn` | `127.0.0.1:5173` | `/` 200（标题 `IACP - 意图驱动的多智能体协作平台`）、`/api/v1/health` 200 |
 
 `verify_public_urls.py` 结果：`通过 2/2 条隧道`（`deploy/cpolar/verify_result.json` 留档）。
@@ -97,6 +97,7 @@ VITE_BACKEND_ORIGIN=http://localhost:8010
 | 解析不到公网地址（exit 4） | 只解析 stdout，但 cpolar 把地址放在 4040 面板 | 用本脚本（已改为优先读 4040）；或手动开 `http://127.0.0.1:4040` |
 | 启动报“Tunnel 数超过限制” | 免费套餐上限 2 条 | 只留后端+前端；Agent 内网 |
 | 公网返回 403（前端） | Vite 拒绝非 localhost 的 Host 头 | `vite.config.ts` 已加 `allowedHosts: ['.cpolar.cn', ...]` |
+| 页面能打开，但登录/提交返回 403「跨站来源请求已被拒绝」 | 后端以 `ENVIRONMENT=production` 运行，OriginGuard 只认 `CORS_ORIGINS`，cpolar 随机域名不在白名单 | 开发演示直接以 development 运行（按请求 Host 放行）；确需 production 时把公网前端地址（含 https）加入 `CORS_ORIGINS` 后重启后端 |
 | 公网返回 401（后端） | 打到了别的服务，或路径不在 `PUBLIC_PATHS` | 核对 `-BackendPort`；只有 `/health`、`/docs`、`/openapi.json`、`/auth/*`、`/api/v1/ws` 与 Agent 注册/心跳免鉴权 |
 | 公网返回 502 | 本地端口没监听 | 先起服务，`Test-NetConnection 127.0.0.1 -Port 8010` |
 | 地址第二天变了 | 随机域名 24 小时失效 | 申请固定二级子域名 |

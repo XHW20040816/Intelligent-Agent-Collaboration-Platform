@@ -1027,6 +1027,41 @@ async def _persist_planned(
 
         project_dir.mkdir(parents=True, exist_ok=True)
 
+        # 共享卷配额：模型产物是主要磁盘写入方，不设上限时一个账号可以靠
+        # 反复提交任务把卷写满，拖垮所有租户的落盘与 DB 写入。
+        # 覆盖写只计净增量；超限让任务以明确原因失败（而不是静默不落盘）。
+        existing_sizes = {
+            info.get("path"): int(info.get("size") or 0)
+            for info in (project.files or [])
+            if isinstance(info, dict) and info.get("path")
+        }
+        incoming_bytes = 0
+        for rel, slot in planned.items():
+            try:
+                incoming_bytes += max(
+                    0,
+                    len(str(slot.get("content") or "").encode("utf-8"))
+                    - existing_sizes.get(rel, 0),
+                )
+            except Exception:  # noqa: BLE001 - 估算失败按 0 处理，不阻断落盘
+                continue
+        from app.services.storage_quota import (
+            StorageQuotaExceeded,
+            assert_within_quota,
+        )
+
+        try:
+            await assert_within_quota(db, project.owner_id, incoming_bytes)
+        except StorageQuotaExceeded as exc:
+            logger.error(f"[ProjectSave] {exc}")
+            # 上面可能已经拿到项目行的 FOR UPDATE 锁：不释放的话，后续用
+            # 独立会话收敛/失败落库会等这把锁，表现为任务卡在 running。
+            try:
+                await db.rollback()
+            except Exception:  # noqa: BLE001 - 回滚失败由连接关闭兜底
+                pass
+            raise
+
         file_infos: list[dict] = []
         for rel, slot in sorted(planned.items()):
             content = slot["content"]
@@ -1621,6 +1656,10 @@ async def stream_via_agent(
     from app.core.redis_client import publish_subtask_stream
 
     url = endpoint.rstrip("/") + "/task/stream"
+    # 流式响应同样要设上限：恶意/异常 Agent 可以持续发 data: 行而不发空行，
+    # data_lines 会无限增长直至打爆 worker 内存；即使正常分事件，无限 delta
+    # 也会把 Redis 发布通道刷满。口径与 /task 回包一致（8MB）。
+    streamed_bytes = 0
     async with client.stream("POST", url, json=envelope, headers=headers) as resp:
         if resp.status_code in (404, 405):
             return None
@@ -1628,6 +1667,12 @@ async def stream_via_agent(
         event = ""
         data_lines: list[str] = []
         async for line in resp.aiter_lines():
+            streamed_bytes += len(line) + 1
+            if streamed_bytes > _MAX_AGENT_RESPONSE_BYTES:
+                raise ValueError(
+                    f"Agent 流式响应超过 "
+                    f"{_MAX_AGENT_RESPONSE_BYTES // (1024 * 1024)}MB，已中止"
+                )
             if line.startswith("event:"):
                 event = line[len("event:"):].strip()
             elif line.startswith("data:"):

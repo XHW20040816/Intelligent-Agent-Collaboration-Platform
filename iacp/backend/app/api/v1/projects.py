@@ -267,6 +267,7 @@ async def upload_project(
     project_dir.mkdir(parents=True, exist_ok=True)
 
     file_infos = []
+    total_size = 0
 
     try:
         if file and file.filename:
@@ -276,6 +277,9 @@ async def upload_project(
             await _scan_or_reject(file.filename, content)
             if file.filename.lower().endswith(".zip"):
                 zip_path = _safe_project_path(project_dir, file.filename)
+                # multipart 的 filename 可以由脚本带目录（filename=src/a.zip）。
+                # 不建父目录会直接 FileNotFoundError → 500，而多文件分支已处理。
+                await asyncio.to_thread(zip_path.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(zip_path.write_bytes, content)
                 try:
                     file_infos = await asyncio.to_thread(_extract_zip_to_dir, zip_path, project_dir)
@@ -287,6 +291,7 @@ async def upload_project(
             else:
                 _check_archive_member(file.filename)
                 dest = _safe_project_path(project_dir, file.filename)
+                await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(dest.write_bytes, content)
                 size = (await asyncio.to_thread(dest.stat)).st_size
                 file_infos.append({"path": file.filename, "size": size})
@@ -313,12 +318,20 @@ async def upload_project(
             project_name = name or "多文件项目"
         else:
             raise HTTPException(status_code=400, detail="请上传文件（zip 或普通文件）")
+
+        total_size = sum(f["size"] for f in file_infos)
+        # 共享卷配额：按项目 owner 累计（含进行中分片会话）。超限时在这里
+        # 拒绝，由下面的 except 清理刚写出的半成品目录。
+        from app.services import storage_quota
+
+        try:
+            await storage_quota.assert_within_quota(db, user["id"], total_size)
+        except storage_quota.StorageQuotaExceeded as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
     except Exception:
         # 上传/解压失败时清理半成品目录
         await asyncio.to_thread(shutil.rmtree, project_dir, True)
         raise
-
-    total_size = sum(f["size"] for f in file_infos)
 
     project = Project(
         id=project_id,
@@ -620,6 +633,21 @@ async def write_project_file(
     # 并拒绝脚本宿主扩展名，避免编辑器变成任意文件落盘通道。
     _check_writable_path(file_path)
     full_path = _safe_project_path(PROJECTS_DIR / project_id, file_path)
+
+    # 覆盖写只按净增量计入配额，避免"编辑一个字"被当成新增整文件
+    old_size = 0
+    for info in (project.files or []):
+        if isinstance(info, dict) and info.get("path") == file_path:
+            old_size = int(info.get("size") or 0)
+            break
+    from app.services import storage_quota
+
+    try:
+        await storage_quota.assert_within_quota(
+            db, project.owner_id, max(0, content_bytes - old_size)
+        )
+    except storage_quota.StorageQuotaExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     full_path.parent.mkdir(parents=True, exist_ok=True)
     await asyncio.to_thread(full_path.write_text, body.content, encoding="utf-8")

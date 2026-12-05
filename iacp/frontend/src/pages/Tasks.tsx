@@ -381,7 +381,7 @@ export default function Tasks() {
 
   return (
     <div>
-      <div className="page-art" style={{ backgroundImage: "url('/art/athena.jpg')" }}>
+      <div className="page-art" style={{ backgroundImage: "url('/art/gen/tasks.jpg')" }}>
         <div className="page-art-content">
           <div className="page-art-kicker">Task Orchestration · DAG 编排</div>
           <h2 className="page-art-title">任务编排</h2>
