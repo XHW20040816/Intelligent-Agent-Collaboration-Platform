@@ -179,6 +179,19 @@ jobs:
           kubectl logs -n iacp job/iacp-migrate --tail=200 || true
           kubectl describe pods -n iacp | tail -200 || true
           kubectl logs -n iacp -l app=iacp-api --tail=100 --all-containers || true
+          # Worker 与 Kafka 的日志曾经不在收集范围里，结果"消费者 0/2"这类
+          # 失败只剩探针报错，看不到 broker 有没有组出 quorum、客户端连的是哪个地址。
+          kubectl logs -n iacp -l app=pro-worker --tail=200 || true
+          kubectl logs -n iacp -l app=knowledge-worker --tail=100 || true
+          kubectl logs -n iacp -l app=notification-worker --tail=100 || true
+          for i in 0 1 2; do
+            echo "=== kafka-$i ==="
+            kubectl logs -n iacp kafka-$i --tail=120 || true
+          done
+          kubectl describe statefulset kafka -n iacp | tail -60 || true
+          kubectl get svc,endpoints -n iacp || true
+          kubectl top pods -n iacp || true
+          free -m || true
           kubectl get events -n iacp --sort-by=.lastTimestamp | tail -40 || true
           df -h / || true
 
