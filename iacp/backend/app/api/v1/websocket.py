@@ -14,6 +14,7 @@ from loguru import logger
 from sqlalchemy import select
 
 from app.core import jwt_keys
+from app.config import settings
 from app.core.auth_cookies import ACCESS_COOKIE
 from app.core.origin_guard import allowed_origins
 from app.core.redis_client import (
@@ -21,12 +22,43 @@ from app.core.redis_client import (
     CHANNEL_SUBTASK_STREAM,
     CHANNEL_TASK_STATUS,
     get_pubsub_redis,
+    get_redis,
     subscribe_channel,  # noqa: F401 - 保留给测试/外部订阅复用
 )
 from app.db import async_session
 from app.models.task import Task
 
 router = APIRouter(tags=["websocket"])
+
+
+async def _acquire_ws_slot(user_id: str) -> str | None:
+    """占用一个连接名额，超限返回 None。Redis 不可用时放行（避免全站断线）。"""
+    limit = settings.ws_max_connections_per_user
+    if limit <= 0:
+        return "disabled"
+    key = f"ws:conn:{user_id}"
+    try:
+        r = await get_redis()
+        count = await r.incr(key)
+        await r.expire(key, 3600)
+        if count > limit:
+            await r.decr(key)
+            return None
+        return str(count)
+    except Exception as exc:
+        logger.warning(f"[WebSocket] 连接计数不可用，放行: {exc}")
+        return "degraded"
+
+
+async def _release_ws_slot(user_id: str) -> None:
+    key = f"ws:conn:{user_id}"
+    try:
+        r = await get_redis()
+        remain = await r.decr(key)
+        if remain <= 0:
+            await r.delete(key)
+    except Exception:
+        pass
 
 
 def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
@@ -178,6 +210,13 @@ async def websocket_status(
         await websocket.close(code=1008)
         return
 
+    # 连接数闸门：每条连接开一个 Redis pubsub，无上限可被单账号耗尽。
+    ws_slot = await _acquire_ws_slot(str(user.get("id") or "anonymous"))
+    if ws_slot is None:
+        logger.warning(f"[WebSocket] 用户连接数超限: {user.get('username')}")
+        await websocket.close(code=1008)
+        return
+
     # 跨站握手校验：WS Cookie 不受 SameSite 约束（握手不是 HTTP 导航），
     # 带 Origin 但不在白名单的握手直接 1008；无 Origin 的脚本客户端不受影响。
     origin = (websocket.headers.get("origin") or "").strip().rstrip("/")
@@ -185,6 +224,7 @@ async def websocket_status(
         allowed = {o.lower() for o in allowed_origins(websocket.headers.get("host", ""))}
         if origin.lower() not in allowed:
             logger.warning(f"[WebSocket] 拒绝跨站来源握手: {origin}")
+            await _release_ws_slot(str(user.get("id") or "anonymous"))
             await websocket.close(code=1008)
             return
 
@@ -291,6 +331,7 @@ async def websocket_status(
                 await close()
             except Exception:
                 pass
+        await _release_ws_slot(str(user.get("id") or "anonymous"))
         try:
             await websocket.close()
         except Exception:

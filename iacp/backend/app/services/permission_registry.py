@@ -93,6 +93,28 @@ async def list_path_rules(db: AsyncSession) -> list[dict]:
     return list(_rules_cache or [])
 
 
+# 内置权限规则已覆盖的路径前缀：这些路径的权限由代码常量决定，不允许
+# 数据库规则覆盖或禁用。否则持 config:manage 的运维管理员可把 /agents、
+# /knowledge 等中间件保护的路由改成自己的权限（或直接 enabled=false），
+# 实现权限模型自破。动态规则只服务于"新增业务资源"，不得改写内置保护。
+_PROTECTED_PREFIXES = (
+    "/api/v1/config", "/api/v1/agents", "/api/v1/skills",
+    "/api/v1/users", "/api/v1/knowledge", "/api/v1/audit-logs",
+    "/api/v1/messages", "/api/v1/auth",
+)
+
+
+def _assert_rule_allowed(prefix: str, enabled: bool) -> None:
+    normalized = (prefix or "").strip().rstrip("/")
+    for protected in _PROTECTED_PREFIXES:
+        if normalized == protected or normalized.startswith(protected + "/"):
+            raise ValueError(
+                f"路径 {prefix} 由内置权限规则保护，禁止用动态规则覆盖或禁用"
+            )
+    if not enabled:
+        raise ValueError("禁止创建禁用状态的路径规则（会关闭该路径的权限保护）")
+
+
 async def upsert_path_rule(
     db: AsyncSession,
     rule_id: str,
@@ -103,6 +125,7 @@ async def upsert_path_rule(
 ) -> dict:
     if method_scope not in ("GET", "WRITE", "ALL"):
         raise ValueError("method_scope 必须是 GET/WRITE/ALL")
+    _assert_rule_allowed(prefix, enabled)
     row = (
         await db.execute(select(PathRule).where(PathRule.id == rule_id))
     ).scalars().first()

@@ -1039,7 +1039,9 @@ async def _compile_node(root: Path, timeout: int) -> StageResult:
         return stage
 
     for rel in js_files[:80]:
-        code, _out, err = await _run_cmd(["node", "--check", rel], cwd=root, timeout=20)
+        code, _out, err = await _run_cmd(
+            ["node", "--check", rel], cwd=root, timeout=20, limited=True
+        )
         if code != 0:
             stage.ok = False
             stage.errors.append(f"{rel}: {_truncate(err or _out, _MAX_ERROR_CHARS)}")
@@ -1112,10 +1114,12 @@ async def _typecheck_ts(
             "未安装 TypeScript，没做类型检查",
         )
 
+    # 类型检查同样执行的是用户可写目录里的脚本，必须限资源。
     code, out, err = await _run_cmd(
         [*tsc, "--noEmit", "--pretty", "false", "-p", config.name],
         cwd=project_root,
         timeout=timeout,
+        limited=True,
     )
     text = (out or "") + "\n" + (err or "")
 

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import io
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -91,8 +92,12 @@ def inspect_zip_safety(
                         detail=f"嵌套归档过大，检查中止: {name}",
                     )
                 suffix = ".zip" if (info.filename or "").lower().endswith(".zip") else ".tar"
-                tmp = Path(zip_path).parent if _current_depth == 0 else Path(".")
-                probe = tmp / f"_zip_probe_{_current_depth}_{abs(hash(name))}{suffix}"
+                # 探针写进程 CWD 时，容器根只读会 500，也可能与业务文件撞名。
+                # 统一写系统临时目录，并保留临时文件名避免并发冲突。
+                with tempfile.NamedTemporaryFile(
+                    prefix=f"_zip_probe_{_current_depth}_", suffix=suffix, delete=False
+                ) as handle:
+                    probe = Path(handle.name)
                 try:
                     probe.write_bytes(data)
                     nested = inspect_zip_safety(

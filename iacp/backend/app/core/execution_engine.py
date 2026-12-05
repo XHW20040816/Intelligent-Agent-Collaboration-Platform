@@ -557,10 +557,41 @@ from app.core.paths import projects_root  # noqa: E402
 
 PROJECTS_DIR = projects_root()
 
+# Agent 回包上限：恶意 Agent 可返回超大 JSON 打爆 worker 内存。
+# 8MB 足够正常产物（信封里的技能文本已另走落库省略），超限直接判失败。
+_MAX_AGENT_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
+async def _read_response_json(resp: httpx.Response) -> dict:
+    """按字节上限读取响应体，避免恶意 Agent 的无上限 JSON 耗尽内存。"""
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in resp.aiter_bytes():
+        total += len(chunk)
+        if total > _MAX_AGENT_RESPONSE_BYTES:
+            raise ValueError(
+                f"Agent 响应超过 {_MAX_AGENT_RESPONSE_BYTES // (1024 * 1024)}MB，已拒绝"
+            )
+        chunks.append(chunk)
+    return json.loads(b"".join(chunks).decode("utf-8"))
+
+
+# 模型产出禁止写入的目录：node_modules 里的 tsc 会被验证流程当编译器执行，
+# 允许模型写入等于把"生成项目"变成主机任意代码执行。manifest 的 .iacp
+# 由 _write_manifest 直接拼路径，不走这里，因此无需例外。
+_PROTECTED_DIRS = {
+    "node_modules", "venv", ".venv", "env", "__pycache__", ".git",
+    ".sandbox", ".iacp", ".pytest_cache", ".mypy_cache",
+}
+
 
 def _safe_project_path(root: Path, rel_path: str) -> Path:
-    """将模型返回的相对路径安全地拼接到项目目录，拒绝路径穿越。"""
+    """将模型返回的相对路径安全地拼接到项目目录，拒绝路径穿越与保留目录。"""
     rel = str(rel_path).replace("\\", "/").lstrip("/")
+    parts = [p for p in rel.split("/") if p and p != "."]
+    for part in parts:
+        if part.lower() in _PROTECTED_DIRS:
+            raise ValueError(f"禁止写入保留目录: {part}")
     root_resolved = root.resolve()
     candidate = (root_resolved / rel).resolve()
     if os.path.commonpath([str(candidate), str(root_resolved)]) != str(root_resolved):
@@ -1860,7 +1891,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
             if data is None:
                 resp = await client.post(url, json=envelope, headers=headers)
                 resp.raise_for_status()
-                data = resp.json()
+                data = await _read_response_json(resp)
 
         # 校验响应信封结构
         try:

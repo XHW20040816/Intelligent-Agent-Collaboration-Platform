@@ -50,6 +50,14 @@ ALLOWED_EXTENSIONS = {
     ".woff", ".woff2", ".ttf", ".otf", ".eot",
 }
 
+# 禁止写入的项目内目录：这些目录会被验证/构建流程当作"可信工具路径"执行
+# （典型是 node_modules/typescript/bin/tsc）。允许用户写进去等于把一次点击
+# "重新验证"变成主机任意代码执行，必须在写入侧堵死。
+PROTECTED_PROJECT_DIRS = {
+    "node_modules", "venv", ".venv", "env", "__pycache__", ".git",
+    ".sandbox", ".iacp", ".pytest_cache", ".mypy_cache",
+}
+
 # 明确按二进制处理的扩展名，避免把图片/jar 等当作文本读取
 BINARY_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svgz",
@@ -62,7 +70,12 @@ BINARY_EXTENSIONS = {
 
 def _check_archive_member(member: str) -> None:
     """压缩包条目白名单校验；目录条目与无扩展名的点文件放行。"""
-    name = member.replace("\\", "/").rsplit("/", 1)[-1]
+    parts = [p for p in member.replace("\\", "/").split("/") if p]
+    # 保留目录整段禁止：tsc 木马就藏在 node_modules/typescript/bin/tsc
+    for part in parts:
+        if part.lower() in PROTECTED_PROJECT_DIRS:
+            raise HTTPException(status_code=400, detail=f"压缩包包含保留目录: {member}")
+    name = parts[-1] if parts else ""
     if not name:
         return
     suffix = Path(name).suffix.lower()
@@ -70,6 +83,18 @@ def _check_archive_member(member: str) -> None:
         return
     if suffix not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail=f"压缩包包含不允许的文件类型: {member}")
+
+
+def _check_writable_path(rel_path: str) -> None:
+    """在线写入路径校验：保留目录整段禁止，扩展名必须在白名单内。"""
+    parts = [p for p in str(rel_path).replace("\\", "/").split("/") if p and p != "."]
+    for part in parts:
+        if part.lower() in PROTECTED_PROJECT_DIRS:
+            raise HTTPException(status_code=403, detail=f"禁止写入保留目录: {part}")
+    name = parts[-1] if parts else ""
+    suffix = Path(name).suffix.lower() if name else ""
+    if suffix and suffix not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail=f"不允许写入的文件类型: {suffix}")
 
 
 def _is_binary_path(path: Path) -> bool:
@@ -160,6 +185,9 @@ async def _read_upload_capped(file: UploadFile, budget: int) -> bytes:
                 detail=f"文件过大，单次上传上限 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB",
             )
         chunks.append(chunk)
+    # 注意：最终 join 会让整文件同时驻留内存，50MB × 并发上传数即峰值。
+    # 上线时 WEB_CONCURRENCY 与 nginx client_max_body_size 需按此容量规划；
+    # 超过 50MB 的弱网场景应走 /uploads 分片通道（单片落盘，不驻留整文件）。
     return b"".join(chunks)
 
 
@@ -232,6 +260,8 @@ async def upload_project(
     db: AsyncSession = Depends(get_db),
 ):
     user = require_user(request)
+    # 单次上传即建项目目录，无配额时一个账号可循环打满磁盘。
+    await check_submit_quota(user["id"], "upload")
     project_id = str(uuid.uuid4())
     project_dir = PROJECTS_DIR / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
@@ -582,6 +612,9 @@ async def write_project_file(
             detail=f"文件内容过大，单次写入上限 {MAX_UPLOAD_BYTES // (1024 * 1024)}MB",
         )
 
+    # 与上传白名单同源：禁止写入 node_modules 等保留目录（tsc 木马入口），
+    # 并拒绝脚本宿主扩展名，避免编辑器变成任意文件落盘通道。
+    _check_writable_path(file_path)
     full_path = _safe_project_path(PROJECTS_DIR / project_id, file_path)
 
     full_path.parent.mkdir(parents=True, exist_ok=True)
