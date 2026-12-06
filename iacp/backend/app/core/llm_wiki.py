@@ -98,7 +98,7 @@ async def _organize_locked(
         f"[证据 {e['id'][:8]}] {e['document']}" for e in pending
     )
 
-    model_config = await resolve_first_agent_config(db)
+    model_config = await resolve_first_agent_config(db, owner_id=owner_id)
     messages = [
         {"role": "system", "content": ORGANIZE_PROMPT},
         {"role": "user", "content": docs},

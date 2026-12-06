@@ -152,21 +152,30 @@ async def _enforce_rate_limit(agent_id: str) -> None:
 
 
 async def _resolve_proxy_config(db, agent_id: str):
-    """令牌里的 agent_id 决定用哪套模型配置；取不到才回退默认配置。
+    """令牌里的 agent_id 决定用哪套模型配置；取不到才回退"该 Agent 主人的"配置。
 
     只校验 type 就按"第一个注册的模型"调用，会让任一被攻破的低成本 Agent
     借用后端最贵的模型，绕过"便宜 Agent 配便宜模型"的成本策略。
+    回退范围也按 owner 限定：不会落到别的用户注册的智能体上。
     """
+    owner_id: str | None = None
+    if agent_id and db is not None:
+        from app.models.agent import Agent
+
+        agent = await db.get(Agent, agent_id)
+        owner_id = agent.owner_id if agent else None
     if agent_id:
         try:
             from app.core.llm_client import resolve_agent_config_by_id
 
-            bound = await resolve_agent_config_by_id(db, agent_id)
+            bound = await resolve_agent_config_by_id(
+                db, agent_id, owner_id=owner_id or None
+            )
         except Exception:  # noqa: BLE001 - 取不到就按默认配置继续
             bound = None
         if bound is not None:
             return bound
-    return await resolve_registered_agent_config(db)
+    return await resolve_registered_agent_config(db, owner_id=owner_id or None)
 
 
 @router.post("/chat")

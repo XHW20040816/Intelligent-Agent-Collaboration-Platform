@@ -169,8 +169,8 @@ async def parse_intent(
         {"role": "system", "content": full_system_prompt},
         {"role": "user", "content": user_content},
     ]
-    # 意图解析：从已注册的 Agent 中获取模型配置
-    model_config = await resolve_first_agent_config(db)
+    # 意图解析：只用发起者自己配置的智能体模型（严格按 owner 取，不借用他人密钥）
+    model_config = await resolve_first_agent_config(db, owner_id=owner_id)
 
     # 只读检索到此结束。此处显式结束事务，把连接还给连接池：
     # 后面是一次几十秒的 LLM 调用，若让读事务一直挂着，这个同步接口在

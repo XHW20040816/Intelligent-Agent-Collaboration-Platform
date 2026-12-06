@@ -32,7 +32,8 @@ from app.services.maintenance import purge_refresh_tokens, run_message_cleanup
 REQUIRED_TABLES = {"agents", "projects", "intents", "tasks", "subtasks", "messages"}
 # 关键列用于识别“表存在但结构过旧”的库
 REQUIRED_COLUMNS = {
-    "agents": {"base_url", "api_key_prefix", "last_error", "auth_token_enc"},
+    # owner_id：智能体按用户隔离（缺列会让"我的智能体"列表直接抛 SQL 错误）
+    "agents": {"base_url", "api_key_prefix", "last_error", "auth_token_enc", "owner_id"},
     "intents": {"semantic_context", "project_id", "owner_id"},
     # status/status_detail/verify 是项目状态机依赖的列。早期版本只检查 owner_id，
     # 库停在旧迁移时启动会"通过"，随后所有项目接口都因缺列 500。

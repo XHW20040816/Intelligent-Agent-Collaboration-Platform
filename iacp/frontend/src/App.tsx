@@ -107,7 +107,9 @@ function MainLayout() {
   const MENU_ITEMS = [
     { key: '/examples', icon: <Codex />, label: t('nav.examples') },
     { key: '/dashboard', icon: <Dial />, label: t('nav.dashboard') },
-    { key: '/agents', icon: <Automaton />, label: t('nav.agents'), perm: 'agent:manage' },
+    // 智能体按用户隔离：每个登录用户都能看到自己的 4 个默认智能体并新增，
+    // 因此这一项不再要求 agent:manage（管理员的审批等动作在页面内单独判断）
+    { key: '/agents', icon: <Automaton />, label: t('nav.agents') },
     { key: '/projects', icon: <FolderGeometric />, label: t('nav.projects') },
     { key: '/ide', icon: <CodeBrackets />, label: t('nav.ide') },
     { key: '/intents', icon: <EyeOfInsight />, label: t('nav.intents') },

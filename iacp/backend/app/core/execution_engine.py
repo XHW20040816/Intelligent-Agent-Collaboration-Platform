@@ -1771,12 +1771,15 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         # 取不到才回退到默认（第一个可用）配置；否则下发给 Agent 的 model 名
         # 与代理实际调用的模型会不一致。
         _cfg = (
-            await resolve_agent_config_by_id(db, _llm_agent_id)
+            await resolve_agent_config_by_id(
+                db, _llm_agent_id, owner_id=owner_id or None
+            )
             if _llm_agent_id
             else None
         )
         if _cfg is None:
-            _cfg = await resolve_registered_agent_config(db)
+            # 严格按任务归属取配置：绝不回落到别的用户的智能体密钥
+            _cfg = await resolve_registered_agent_config(db, owner_id=owner_id or None)
     except Exception as exc:  # noqa: BLE001 - 未注册模型时由 Agent 本地配置兜底
         logger.warning(f"[LLM] 解析前端注册模型配置失败: {exc}")
         _cfg = None
@@ -2010,9 +2013,11 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         # ── 从 Agent 注册信息获取模型配置 ────────────────
         agent_config = resolve_model_config(agent) if agent else None
         if agent_config is None:
-            # 兜底：查找任意已注册的 Agent 配置
+            # 兜底：只找任务所属用户自己的智能体配置（看不到就用环境变量/报错）
             try:
-                agent_config = await resolve_first_agent_config(db)
+                agent_config = await resolve_first_agent_config(
+                    db, owner_id=owner_id or None
+                )
             except RuntimeError as e:
                 logger.error(f"[LLMFallback] {e}")
                 raise

@@ -218,6 +218,20 @@ def _safe_project_path(root: Path, rel_path: str) -> Path:
     return candidate
 
 
+def _dict_field(value, key: str = "message") -> dict:
+    """把 JSON 列里的历史遗留值统一成 dict。
+
+    早期版本往 status_detail / verify 里写过纯字符串（如"沙箱不可用，未执行
+    启动验证"），而响应模型要求 dict；只要列表里混进一条这样的旧数据，
+    整个 /projects 就会 500（表现为前端"加载项目列表失败"）。
+    """
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and value.strip():
+        return {key: value}
+    return {}
+
+
 def _to_response(p: Project) -> dict:
     return {
         "id": p.id,
@@ -229,8 +243,8 @@ def _to_response(p: Project) -> dict:
         "created_at": iso_utc(p.created_at),
         # 旧数据的 status 为 NULL：当时是"整任务成功才提交"，等价于 ready
         "status": getattr(p, "status", None) or "ready",
-        "status_detail": getattr(p, "status_detail", None) or {},
-        "verify": getattr(p, "verify", None) or {},
+        "status_detail": _dict_field(getattr(p, "status_detail", None)),
+        "verify": _dict_field(getattr(p, "verify", None), key="detail"),
     }
 
 

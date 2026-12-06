@@ -133,6 +133,10 @@ def _builtin_required_permission(path: str, method: str) -> str | None:
         return "user:manage"
     if path.startswith("/api/v1/config"):
         return "config:manage"
+    if path.startswith("/api/v1/agents/mine"):
+        # 本人智能体：路由内部按 owner_id 校验，普通用户也能增删改自己的
+        # 智能体并配置各自的模型/密钥，不需要 agent:manage。
+        return None
     if path.startswith("/api/v1/agents"):
         return "agent:manage"
     if path.startswith("/api/v1/skills"):

@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from loguru import logger
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,6 +37,24 @@ router = APIRouter(prefix="/agents", tags=["agents"])
 def _is_admin_request(request: Request) -> bool:
     user = getattr(request.state, "user", None)
     return bool(user and user.get("role") == "admin")
+
+
+def _user_scope(request: Request) -> tuple[bool, str | None]:
+    """返回 (是否管理员, 当前用户 id)。管理员可跨用户管理，普通用户只看自己。"""
+    user = getattr(request.state, "user", None) or {}
+    return user.get("role") == "admin", user.get("id")
+
+
+def _ensure_agent_access(agent: Agent, request: Request) -> None:
+    """普通用户只能访问自己的智能体；NULL 归属（内置/进程自注册）仅管理员。
+
+    越权时统一返回 404 而不是 403，避免泄露"这个 id 确实存在"。
+    """
+    is_admin, uid = _user_scope(request)
+    if is_admin:
+        return
+    if not agent.owner_id or agent.owner_id != uid:
+        raise HTTPException(status_code=404, detail="Agent not found")
 
 
 def _trusted_agent_names() -> set[str]:
@@ -255,8 +274,12 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     Agent 自动注册时可不带 api_key/model（留空），用户稍后通过 PUT 或前端填写。
     用户通过 API 注册时应提供完整的 model/api_key（用于 LLM 调用）。
     """
-    # 先按名称载入已有记录，才能用它的专属令牌做校验
-    existing = await db.execute(select(Agent).where(Agent.name == data.name))
+    # 先按名称载入已有记录，才能用它的专属令牌做校验。
+    # 只匹配全局智能体（owner_id 为空）：每个用户都有同名的 CodeAgent-01，
+    # 不限定归属就会拿到别人的记录、用别人的令牌做校验。
+    existing = await db.execute(
+        select(Agent).where(Agent.name == data.name, Agent.owner_id.is_(None))
+    )
     agent = existing.scalars().first()
     endpoint = data.endpoint.strip() if data.endpoint else ""
 
@@ -389,6 +412,67 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
     return result
 
 
+class MyAgentCreate(BaseModel):
+    """用户自建智能体：模型与密钥由本人填写。"""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    type: str = "code"
+    description: str = ""
+    model: str = ""
+    api_key: str = ""
+    base_url: str = ""
+    api_format: str = "openai_chat"
+
+
+@router.post("/mine", status_code=201)
+async def create_my_agent(
+    data: MyAgentCreate, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """在当前用户名下新增一个智能体（私有），可同时写入该智能体的模型配置。
+
+    与 POST /agents 的区别：那条路径是 Agent 进程自注册（走 X-Agent-Token），
+    这条走登录态并按 owner_id 归属，普通用户因此可以自由增删改自己的智能体。
+    """
+    _is_admin, uid = _user_scope(request)
+    if not uid:
+        raise HTTPException(status_code=401, detail="未登录")
+    name = (data.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="名称不能为空")
+    dup = await db.execute(
+        select(Agent.id).where(Agent.owner_id == uid, Agent.name == name).limit(1)
+    )
+    if dup.first() is not None:
+        raise HTTPException(status_code=400, detail="同名智能体已存在")
+
+    base_url = (data.base_url or "").strip()
+    if base_url:
+        _validate_llm_base_url(base_url)
+    api_key = (data.api_key or "").strip()
+    encrypted_key, key_prefix = encrypt_api_key(api_key) if api_key else ("", "")
+
+    agent = Agent(
+        name=name,
+        type=(data.type or "code").strip().lower(),
+        description=data.description or "",
+        capabilities=[],
+        model=(data.model or "").strip(),
+        api_format=data.api_format or "openai_chat",
+        api_key_hash=encrypted_key,
+        api_key_prefix=key_prefix,
+        base_url=base_url,
+        # 没有独立 Agent 进程，只有模型配置：默认离线，不参与调度器派单
+        status=AgentStatus.OFFLINE.value,
+        endpoint="",
+        owner_id=uid,
+    )
+    db.add(agent)
+    await db.commit()
+    await db.refresh(agent)
+    schedule_discovery_index_rebuild()
+    return _to_response(agent)
+
+
 @router.get("")
 async def list_agents(
     request: Request,
@@ -398,9 +482,16 @@ async def list_agents(
 ):
     await refresh_all_agent_status(db)
     offset = (page - 1) * page_size
-    result = await db.execute(
+    is_admin, uid = _user_scope(request)
+    stmt = (
         select(Agent).order_by(Agent.created_at.desc()).offset(offset).limit(page_size)
     )
+    if not is_admin:
+        # 普通用户只看自己的智能体；NULL 归属的系统内置智能体不对其可见
+        if not uid:
+            return []
+        stmt = stmt.where(Agent.owner_id == uid)
+    result = await db.execute(stmt)
     agents = result.scalars().all()
     include_internal = _is_admin_request(request)
     return [_to_response(a, include_internal=include_internal) for a in agents]
@@ -412,6 +503,7 @@ async def get_agent(agent_id: str, request: Request, db: AsyncSession = Depends(
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
+    _ensure_agent_access(agent, request)
     effective = await check_heartbeat_and_update(db, agent)
     return _to_response(
         agent,
@@ -427,6 +519,7 @@ async def update_agent(agent_id: str, data: AgentUpdate, request: Request, db: A
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
+    _ensure_agent_access(agent, request)
 
     try:
         if data.endpoint is not None and data.endpoint.strip():
@@ -569,12 +662,16 @@ async def approve_agent(agent_id: str, request: Request, db: AsyncSession = Depe
 
 
 @router.delete("/{agent_id}")
-async def delete_agent(agent_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_agent(
+    agent_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
     """强制删除 Agent 及其关联的子任务和消息记录。"""
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
+    # 用户只能删自己的智能体；全局智能体只有管理员能删
+    _ensure_agent_access(agent, request)
 
     from app.models.message import Message
     from app.models.task import SubTask

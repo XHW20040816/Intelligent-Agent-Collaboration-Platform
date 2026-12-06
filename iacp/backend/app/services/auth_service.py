@@ -336,6 +336,10 @@ async def register(
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status_code=400, detail="用户名已存在")
+    # 新用户默认拥有 4 个私有智能体（模型/密钥留空，由本人配置）
+    from app.core.default_agents import seed_default_agents
+
+    await seed_default_agents(db, user.id)
     return await _issue_tokens(db, user)
 
 

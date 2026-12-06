@@ -200,11 +200,17 @@ def resolve_env_model_config() -> ModelConfig | None:
     )
 
 
-async def _registered_agent_configs(db) -> list[ModelConfig]:
-    """按优先级返回所有可用 Agent 的模型配置（不读环境变量）。
+async def _registered_agent_configs(
+    db, owner_id: str | None = None
+) -> list[ModelConfig]:
+    """按优先级返回可用 Agent 的模型配置（不读环境变量）。
 
     在线/忙碌的 Agent 优先，近期模型调用报错的 Agent 排到最后，避免首选
     配置失效时每次都先撞一次 401/404。
+
+    owner_id 为空时只取全局智能体（owner_id IS NULL，管理员或 Agent 进程
+    注册），不再回落"任意用户配置的第一个"——否则平台级流程会读到别人的
+    密钥，用户之间也能互相借用模型额度。
     """
     from sqlalchemy import case, or_, select
 
@@ -214,6 +220,9 @@ async def _registered_agent_configs(db) -> list[ModelConfig]:
     healthy_first = case(
         (or_(Agent.last_error.is_(None), Agent.last_error == ""), 0), else_=1
     )
+    owner_filter = (
+        Agent.owner_id == owner_id if owner_id else Agent.owner_id.is_(None)
+    )
     result = await db.execute(
         select(Agent)
         # 只取"在服"的 Agent：paused（被管理员停用）与 pending（待审核）即使
@@ -221,7 +230,11 @@ async def _registered_agent_configs(db) -> list[ModelConfig]:
         # 时会把用户源码和提示词发到一个已被停用/未审核的地址。
         # error 保留但排在最后（healthy_first）：它是任务失败标记，不代表
         # 模型凭据失效，直接剔除会让"任务失败后彻底没有可用模型"。
-        .where(Agent.model != "", Agent.status.notin_(("paused", "pending")))
+        .where(
+            Agent.model != "",
+            Agent.status.notin_(("paused", "pending")),
+            owner_filter,
+        )
         .order_by(online_first, healthy_first, Agent.created_at)
     )
     configs: list[tuple] = []
@@ -235,20 +248,25 @@ async def _registered_agent_configs(db) -> list[ModelConfig]:
     return healthy + unhealthy
 
 
-async def _first_registered_agent_config(db) -> ModelConfig | None:
+async def _first_registered_agent_config(db, owner_id: str | None = None) -> ModelConfig | None:
     """从数据库里第一个有模型配置的可用 Agent 解析配置（不读环境变量）。"""
-    configs = await _registered_agent_configs(db)
+    configs = await _registered_agent_configs(db, owner_id)
     return configs[0] if configs else None
 
 
-async def resolve_registered_agent_config(db) -> ModelConfig | None:
+async def resolve_registered_agent_config(
+    db, owner_id: str | None = None
+) -> ModelConfig | None:
     """只从「前端 Agents 页注册」的数据库配置解析模型（不读 .env）。
 
     Pro 的 AutoGen/CrewAI 真实后端用这个入口：凭据必须来自用户注册，
     backend/.env 不再需要任何 LLM 密钥。返回的首选配置会附带其余候选，
     调用失败时可自动切换。
+
+    owner_id 传任务所属用户：严格只用该用户自己的智能体，取不到就返回
+    None 由调用方回退（内置流程 / Agent 本地配置），绝不借用他人的密钥。
     """
-    configs = await _registered_agent_configs(db)
+    configs = await _registered_agent_configs(db, owner_id)
     if not configs:
         return None
     primary, fallbacks = configs[0], configs[1:]
@@ -260,12 +278,17 @@ async def resolve_registered_agent_config(db) -> ModelConfig | None:
     return primary
 
 
-async def resolve_agent_config_by_id(db, agent_id: str) -> ModelConfig | None:
+async def resolve_agent_config_by_id(
+    db, agent_id: str, owner_id: str | None = None
+) -> ModelConfig | None:
     """按 Agent id 解析"它自己"注册的模型配置；取不到时返回 None 由调用方回退。
 
     令牌里带 agent_id 却仍用"第一个注册的模型"，等于给低成本 Agent 开了
     借用最贵模型的通道（成本与模型策略越权）。这里按 id 精确取，并把其余
     Agent 作为故障转移候选。
+
+    owner_id 非空时会校验该 Agent 的归属：子任务里出现别人的 agent_id 时
+    直接返回 None，避免用他人密钥执行本次任务。
     """
     if not agent_id:
         return None
@@ -275,16 +298,22 @@ async def resolve_agent_config_by_id(db, agent_id: str) -> ModelConfig | None:
     agent = await db.get(Agent, agent_id)
     if agent is None or not (agent.model or "").strip():
         return None
+    if owner_id and agent.owner_id != owner_id:
+        return None
     config = resolve_model_config(agent)
     if config is None:
         return None
     config.fallbacks = [
-        c for c in await _registered_agent_configs(db) if c.agent_id != str(agent.id)
+        c
+        for c in await _registered_agent_configs(db, owner_id)
+        if c.agent_id != str(agent.id)
     ]
     return config
 
 
-async def resolve_first_agent_config(db) -> ModelConfig:
+async def resolve_first_agent_config(
+    db, owner_id: str | None = None
+) -> ModelConfig:
     """解析意图解析用的模型配置。
 
     优先级：
@@ -301,7 +330,7 @@ async def resolve_first_agent_config(db) -> ModelConfig:
         logger.info(f"[LLM] 意图解析使用环境变量专用模型: {env_config.model}")
         return env_config
 
-    configs = await _registered_agent_configs(db)
+    configs = await _registered_agent_configs(db, owner_id)
     if configs:
         primary, fallbacks = configs[0], configs[1:]
         primary.fallbacks = fallbacks

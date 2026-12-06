@@ -289,7 +289,7 @@ export const agentApi = {
     description?: string;
     capabilities?: unknown[];
     endpoint?: string;
-  }) => api.post('/agents', data).then((r) => r.data),
+  }) => api.post('/agents/mine', data).then((r) => r.data),
   update: (
     id: string,
     data: {

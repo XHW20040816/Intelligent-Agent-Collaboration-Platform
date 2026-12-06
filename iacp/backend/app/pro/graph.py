@@ -279,11 +279,12 @@ def _pro_model_caller() -> Callable[[list[dict]], Awaitable[str]]:
     return call
 
 
-def _pro_extension_model_config():
+def _pro_extension_model_config(owner_id: str = ""):
     """为 AutoGen 真实后端解析模型配置；未启用/未配置时返回 None。
 
     凭据来源与 Flash 一致：前端 Agents 页注册的 model/api_key/base_url
     加密入库，这里解密后交给 AutoGen，不依赖 backend/.env 的 LLM_* 变量。
+    owner_id 用于锁定到任务所属用户自己的智能体，避免借用他人密钥。
     """
     from app.pro.extensions import autogen_available
 
@@ -295,7 +296,9 @@ def _pro_extension_model_config():
         from app.db import async_session
 
         async with async_session() as db:
-            config = await resolve_registered_agent_config(db)
+            config = await resolve_registered_agent_config(
+                db, owner_id=owner_id or None
+            )
         if config is None:
             return None
         # AutoGen 0.4.9+ 同时支持 OpenAI 兼容与 Anthropic 两种格式；
@@ -445,7 +448,9 @@ async def _phase_build_or_load_plan(state: ProState) -> ProState:
 
     state["plan_reviewed"] = True  # 无论成败，一个 execution 只审查一次
     try:
-        model_config = await _pro_extension_model_config()
+        model_config = await _pro_extension_model_config(
+            state.get("owner_id") or ""
+        )
         result = await asyncio.wait_for(
             plan_with_review(
                 "任务规划确认",
@@ -557,7 +562,9 @@ async def _phase_validate_output(state: ProState) -> ProState:
         from app.pro.extensions import review_failure
 
         try:
-            model_config = await _pro_extension_model_config()
+            model_config = await _pro_extension_model_config(
+                state.get("owner_id") or ""
+            )
             diagnosis = await asyncio.wait_for(
                 review_failure(
                     "code_agent",

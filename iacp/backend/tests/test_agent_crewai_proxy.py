@@ -44,7 +44,8 @@ def llm_proxy(monkeypatch):
     async def _no_rate_limit(agent_id: str) -> None:
         return None
 
-    async def _registered(_db):
+    async def _registered(_db, owner_id=None):
+        # owner_id 是"只用本人配置"的收紧参数，桩函数需要接受它
         return SimpleNamespace(model="mock-chat", provider="custom")
 
     async def _completion(_config, messages, temperature=0.3, profile="flash"):

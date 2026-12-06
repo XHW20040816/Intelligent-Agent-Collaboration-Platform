@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button, Card, Form, Input, Segmented, Typography, App } from 'antd';
 import { GlobalOutlined, LockOutlined, UserOutlined } from '@ant-design/icons';
@@ -20,38 +20,8 @@ export default function Login() {
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
 
-  // 卡片 tilt 交互：鼠标位置归一化写入 --mx/--my（rAF 缓动），
-  // 仅驱动登录卡片 3D 俯仰；背景保持恒定不与鼠标交互
-  const pageRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const page = pageRef.current;
-    if (!page) return;
-    const s = { tx: 0, ty: 0, x: 0, y: 0, raf: 0 };
-    const onMove = (e: MouseEvent) => {
-      const r = page.getBoundingClientRect();
-      s.tx = ((e.clientX - r.left) / r.width) * 2 - 1;
-      s.ty = ((e.clientY - r.top) / r.height) * 2 - 1;
-    };
-    const onLeave = () => {
-      s.tx = 0;
-      s.ty = 0;
-    };
-    const tick = () => {
-      s.x += (s.tx - s.x) * 0.07;
-      s.y += (s.ty - s.y) * 0.07;
-      page.style.setProperty('--mx', s.x.toFixed(3));
-      page.style.setProperty('--my', s.y.toFixed(3));
-      s.raf = requestAnimationFrame(tick);
-    };
-    window.addEventListener('mousemove', onMove, { passive: true });
-    page.addEventListener('mouseleave', onLeave);
-    s.raf = requestAnimationFrame(tick);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      page.removeEventListener('mouseleave', onLeave);
-      cancelAnimationFrame(s.raf);
-    };
-  }, []);
+  // 登录卡片固定不动：原先这里用 mousemove + rAF 写入 --mx/--my 驱动卡片
+  // 3D 俯仰，鼠标一动整块表单跟着晃、字还会发虚。已整体移除，卡片保持正对。
 
   // 金色浮尘粒子：确定性伪随机（避免每次渲染闪变），上浮 + 横向摇曳
   const particles = useMemo(() => {
@@ -143,7 +113,7 @@ export default function Login() {
   };
 
   return (
-    <div className="login-page" ref={pageRef}>
+    <div className="login-page">
       <div className="login-stage-clip" aria-hidden="true">
         <div className="login-stage" />
         <div className="login-rays" />

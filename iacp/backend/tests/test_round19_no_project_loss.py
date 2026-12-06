@@ -206,7 +206,7 @@ async def test_parse_intent_releases_db_before_llm(tmp_path, monkeypatch):
         await db.execute(text("SELECT 1"))
         return ""
 
-    async def _model_config(db):
+    async def _model_config(db, owner_id=None):
         await db.execute(text("SELECT 1"))
         return object()
 
@@ -240,7 +240,7 @@ async def test_parse_intent_tolerates_db_none(monkeypatch):
     async def _skills(db, **kwargs):
         return ""
 
-    async def _model_config(db):
+    async def _model_config(db, owner_id=None):
         return object()
 
     async def _chat(config, messages, temperature=0.3, profile="flash"):

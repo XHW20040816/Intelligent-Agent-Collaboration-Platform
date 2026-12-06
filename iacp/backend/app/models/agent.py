@@ -24,3 +24,6 @@ class Agent(Base, TimestampMixin):
     last_error = Column(String, nullable=True)
     # 每个 Agent 的专属令牌（加密存储），空字符串表示沿用共享 AGENT_TOKEN
     auth_token_enc = Column(String, nullable=False, default="")
+    # 归属用户：新用户注册时拷贝 4 个默认智能体，模型与密钥由本人配置。
+    # NULL 表示系统内置/进程自注册的全局智能体，仅管理员可见可改。
+    owner_id = Column(String, nullable=True, index=True)

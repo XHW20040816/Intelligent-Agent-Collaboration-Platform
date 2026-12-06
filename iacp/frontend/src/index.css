@@ -1119,7 +1119,7 @@ h5.ant-typography,
 /* ═══════════ 登录页 · 爱琴晨光 3D 舞台 ═══════════
    背景层 fixed 锚定视口：登录/注册两个 Tab、页面任意滚动，背景都是同一张、同一大小；
    「生机」环境动画：暖金光晕漂移 + 光束扫过 + 云影掠过 + 金色浮尘上浮 + 微雾呼吸；
-   鼠标交互仅保留登录卡片 tilt（--mx/--my 由 Login.tsx rAF 写入） */
+   卡片固定正对屏幕，不随鼠标移动（原 tilt 交互已移除） */
 .login-page {
   min-height: 100vh;
   display: flex;
@@ -1303,15 +1303,26 @@ h5.ant-typography,
 }
 
 .login-hero-kicker {
-  font-size: 12px;
+  /* 用无衬线系统字体：原来 12px + 3.4px 字距 + 深金色，在深色舞台背景上
+     又小又糊，投影仪上几乎看不清。放大字号、收紧字距、换成浅金提高对比。 */
+  font-family:
+    'Inter',
+    'Segoe UI',
+    system-ui,
+    -apple-system,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 3.4px;
-  color: #8a6a2f;
+  letter-spacing: 1.2px;
+  color: #f0dcae;
   text-transform: uppercase;
   margin-bottom: 18px;
   display: flex;
   align-items: center;
   gap: 14px;
+  text-shadow: 0 1px 6px rgba(18, 16, 12, 0.55);
   animation: rise-3d 0.9s 0.05s cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 
@@ -1376,28 +1387,12 @@ h5.ant-typography,
   background: rgba(251, 249, 242, 0.97);
   border: 1px solid rgba(227, 220, 203, 0.9);
   box-shadow: 0 24px 60px rgba(18, 16, 12, 0.4);
-  transform: rotateX(calc(var(--my, 0) * -4.5deg)) rotateY(calc(var(--mx, 0) * 6.5deg));
-  transform-style: preserve-3d;
-  will-change: transform;
+  /* 卡片固定正对屏幕：不再跟随鼠标做 rotateX/rotateY。
+     斜置时整块表单会随鼠标漂移、文字发虚，输入体验很差。 */
 }
 
-/* 卡片内容按 translateZ 分层悬浮 → tilt 时产生真实纵深错位 */
-.login-card .ant-card-body {
-  transform-style: preserve-3d;
-}
-.login-card .ant-segmented {
-  transform: translateZ(16px);
-}
-.login-card .ant-typography h4,
-.login-card h4.ant-typography {
-  transform: translateZ(26px);
-}
-.login-card .ant-form {
-  transform: translateZ(10px);
-}
-.login-card .login-foot {
-  transform: translateZ(6px);
-}
+/* 卡片内容不再做 translateZ 分层：没有 3D 倾斜后这些位移只会让文字
+   落在非整数像素上，反而变糊。 */
 
 .login-foot {
   margin-top: 22px;

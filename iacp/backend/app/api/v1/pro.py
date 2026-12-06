@@ -42,7 +42,7 @@ def _model_caller(db: AsyncSession):
 
 
 async def _extension_model_config(
-    db: AsyncSession, enabled: bool, dependency_available: bool
+    db: AsyncSession, enabled: bool, dependency_available: bool, owner_id: str = ""
 ):
     """扩展真实后端需要模型配置；未启用/依赖缺失/未配置时返回 None（走内置后端）。
 
@@ -57,7 +57,7 @@ async def _extension_model_config(
     try:
         from app.core.llm_client import resolve_registered_agent_config
 
-        return await resolve_registered_agent_config(db)
+        return await resolve_registered_agent_config(db, owner_id=owner_id or None)
     except Exception:  # noqa: BLE001 - 模型未配置时内置后端仍可用
         return None
 
@@ -77,7 +77,7 @@ async def draft_plan(
             _model_caller(db),
             max_rounds=body.max_rounds,
             model_config=await _extension_model_config(
-                db, settings.pro_autogen_enabled, autogen_available()
+                db, settings.pro_autogen_enabled, autogen_available(), user["id"]
             ),
         )
     except Exception:  # noqa: BLE001 - 详细原因只进服务端日志
@@ -102,7 +102,7 @@ async def draft_document(
             _model_caller(db),
             filename=body.filename,
             model_config=await _extension_model_config(
-                db, settings.pro_crewai_enabled, crewai_available()
+                db, settings.pro_crewai_enabled, crewai_available(), user["id"]
             ),
         )
     except Exception:  # noqa: BLE001 - 详细原因只进服务端日志
