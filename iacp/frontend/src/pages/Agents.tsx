@@ -152,6 +152,11 @@ export default function Agents() {
     setEditingAgent(agent);
     const caps = (agent.capabilities || []).map((c) => ({
       ...c,
+      // 后端历史数据里的 runtime 能力没有 description（值为 null），
+      // 原样塞进表单会让"能力描述"这个必填项校验失败，表现为保存时
+      // 只弹一句"编辑失败，请检查后端服务"，且请求根本没发出去。
+      name: c.name || '',
+      description: c.description || '',
       tags: Array.isArray(c.tags) ? c.tags.join(', ') : c.tags || '',
     }));
     editForm.setFieldsValue({
@@ -204,6 +209,13 @@ export default function Agents() {
       fetchAgents();
     } catch (err: unknown) {
       console.error('[编辑失败]', err);
+      // 表单校验失败时 antd 抛的是 { errorFields }（没有 response/message），
+      // 之前会被当成后端错误，提示成"请检查后端服务"，实际请求根本没发出去。
+      const fields = (err as { errorFields?: { name: (string | number)[] }[] })?.errorFields;
+      if (Array.isArray(fields) && fields.length) {
+        message.error(`请检查表单必填项：${fields.map((f) => f.name.join('.')).join('、')}`);
+        return;
+      }
       const detail =
         (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
           ?.detail ||
@@ -511,12 +523,7 @@ export default function Agents() {
                     }
                   >
                     <Space direction="vertical" style={{ width: '100%' }}>
-                      <Form.Item
-                        {...rest}
-                        name={[name, 'description']}
-                        noStyle
-                        rules={[{ required: true }]}
-                      >
+                      <Form.Item {...rest} name={[name, 'description']} noStyle>
                         <Input placeholder="能力描述" />
                       </Form.Item>
                       <Form.Item
@@ -703,12 +710,7 @@ export default function Agents() {
                     }
                   >
                     <Space direction="vertical" style={{ width: '100%' }}>
-                      <Form.Item
-                        {...rest}
-                        name={[name, 'description']}
-                        noStyle
-                        rules={[{ required: true }]}
-                      >
+                      <Form.Item {...rest} name={[name, 'description']} noStyle>
                         <Input placeholder="能力描述" />
                       </Form.Item>
                       <Form.Item
