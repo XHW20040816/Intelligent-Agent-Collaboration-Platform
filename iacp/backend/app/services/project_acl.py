@@ -171,7 +171,18 @@ async def transfer_owner(
     new_owner_id: str,
 ) -> Project:
     """转交所有权；原所有者可选择性降级为 manage 授权（由调用方决定）。"""
+    old_owner_id = project.owner_id
     project.owner_id = new_owner_id
+    if old_owner_id and old_owner_id != new_owner_id:
+        # 原 owner 若还留着一条 grantee 授权行，转交后会继续能访问：
+        # 等于"项目交出去了，钥匙还在自己手里"。转交时一并清掉。
+        await db.execute(
+            delete(ProjectAcl).where(
+                ProjectAcl.project_id == project.id,
+                ProjectAcl.grantee_type == "user",
+                ProjectAcl.grantee_id == old_owner_id,
+            )
+        )
     await db.commit()
     await db.refresh(project)
     return project

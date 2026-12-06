@@ -378,10 +378,10 @@ npm run test:coverage   # 生成 coverage/
   - `src/pages/__tests__/Login.test.tsx`（6 项）：登录页默认态、切注册后出现昵称与引导令牌、必填与长度校验、中英文切换与 `iacp_lang` 持久化。
   - `src/pages/__tests__/Users.test.tsx`（4 项）：用户列表渲染、管理员行禁用按钮为 disabled、禁用普通用户时二次确认后调用状态接口、关键词过滤。
   - `src/__tests__/useDraft.test.ts`（4 项）：输入 500ms 后落盘、重新挂载检测草稿且不覆盖输入、restore/discard、超 7 天过期清理。
-  - `src/__tests__/tokenStore.test.ts`（4 项）：三键落盘、refresh 为空不覆盖、clear 清空、`iacp_user` 非法 JSON 容错。
+  - `src/__tests__/tokenStore.test.ts`（3 项）：仅持久化用户快照（token 不落 localStorage）、clear 只清用户快照、`iacp_user` 非法 JSON 容错。
   - `src/__tests__/uploader.test.ts`（5 项）：分片上传通道的 init/分片/complete 契约、单片 sha256 头、整文件 sha256 声明、断点续传跳过已收分片、会话失效后重新 init、signal 中止不发分片且保留续传记录。
   - `src/__tests__/i18nRuntime.test.ts`（2 项）：MutationObserver 变更根去重合并为单次 rAF 扫描、仅扫描变更根而非全量 body。
-  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx` / `Health.test.tsx`（各 1 项）：首页统计、任务状态与子任务、三层知识视图、系统健康页的基础渲染。
+  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）与 `Health.test.tsx`（2 项）：首页统计、任务状态与子任务、三层知识视图、系统健康页的基础渲染与降级态。
 - 覆盖边界：当前以登录/注册、用户管理、离线草稿、登录态存储和核心页面基础渲染为主，复杂 DAG 交互与完整执行链路主要由 E2E 覆盖。
 
 ### 首屏加载与分包

@@ -74,7 +74,73 @@ async function refreshAccessToken(): Promise<boolean> {
 async function ensureFreshAccessToken(): Promise<boolean> {
   if (!tokenStore.getUser()) return false;
   if (Date.now() - lastRefreshAt < REFRESH_COOLDOWN_MS) return true;
-  return refreshAccessToken();
+  return refreshAccessTokenCrossTab();
+}
+
+// 跨标签页刷新协调：refresh token 是一次性轮换的（旧值再次使用会被判定为重放，
+// 后端会撤销该用户的全部会话），而 Cookie 由所有标签页共享。上面的
+// refreshPromise 只能串行化同一个页面内的请求；两个标签页同时 401 时仍会
+// 各拿一次旧 token，把彼此踢下线。这里用 localStorage 的短租约锁串行化：
+// 抢到锁的标签页负责刷新，其余标签页等它写完 Cookie 后直接重试原请求。
+const REFRESH_LOCK_KEY = 'iacp_refresh_lock';
+const REFRESH_LOCK_TTL_MS = 8000;
+const REFRESH_LOCK_WAIT_MS = 3000;
+const TAB_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+function readRefreshLock(): { owner: string; at: number } | null {
+  try {
+    const raw = localStorage.getItem(REFRESH_LOCK_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { owner?: unknown; at?: unknown };
+    if (typeof parsed?.owner !== 'string' || typeof parsed?.at !== 'number') return null;
+    return { owner: parsed.owner, at: parsed.at };
+  } catch {
+    return null;
+  }
+}
+
+function tryAcquireRefreshLock(): boolean {
+  const held = readRefreshLock();
+  if (held && held.owner !== TAB_ID && Date.now() - held.at < REFRESH_LOCK_TTL_MS) {
+    return false;
+  }
+  try {
+    localStorage.setItem(REFRESH_LOCK_KEY, JSON.stringify({ owner: TAB_ID, at: Date.now() }));
+  } catch {
+    // 隐私模式下 localStorage 不可用：退化为单页行为
+  }
+  return true;
+}
+
+function releaseRefreshLock(): void {
+  const held = readRefreshLock();
+  if (!held || held.owner === TAB_ID) {
+    try {
+      localStorage.removeItem(REFRESH_LOCK_KEY);
+    } catch {
+      /* 忽略：锁已随 TTL 过期 */
+    }
+  }
+}
+
+/** 跨标签页安全地刷新一次：别的标签页正在刷新时等它完成，不重复消耗旧 token。 */
+async function refreshAccessTokenCrossTab(): Promise<boolean> {
+  if (refreshPromise) return refreshPromise;
+  if (!tryAcquireRefreshLock()) {
+    const deadline = Date.now() + REFRESH_LOCK_WAIT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (!readRefreshLock()) return true;
+    }
+    // 等不到也交给调用方重试：若对方已刷新成功，这次请求就会直接通过；
+    // 若仍然 401，拦截器会按失败路径清理登录态。
+    return true;
+  }
+  try {
+    return await refreshAccessToken();
+  } finally {
+    releaseRefreshLock();
+  }
 }
 
 api.interceptors.response.use(
@@ -105,7 +171,7 @@ api.interceptors.response.use(
     if (err.response?.status === 401 && original && !isAuthRequest) {
       if (!original._retry && tokenStore.getUser()) {
         original._retry = true;
-        const ok = await refreshAccessToken();
+        const ok = await refreshAccessTokenCrossTab();
         if (ok) return api(original);
       }
       // 无本地登录态、刷新失败或重试后仍 401：清理登录态并回到登录页

@@ -1,8 +1,24 @@
 import os
 import sys
+from urllib.parse import urlparse
 
 from loguru import logger
 from pydantic_settings import BaseSettings
+
+# HuggingFace 端点与缓存目录只在这里决定一次。embedding.py 与 rag.py 原来各写
+# 一个 os.environ.setdefault，谁先被导入谁生效：先导入 embedding 就会把 rag 设的
+# 镜像站覆盖回官方域名，表现为"模型下载卡住/超时"随机出现。
+# 国内 ECS 建议在部署环境显式设 HF_ENDPOINT=https://hf-mirror.com，或把模型
+# 预热到 HF_HOME 后置 HF_HUB_OFFLINE=1。
+os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
+# 缓存目录默认落在 backend/.cache/huggingface（容器内 /app/.cache/huggingface），
+# compose 里把它挂成共享卷：多个 worker 只下载一次模型，不会各自拉一份。
+os.environ.setdefault(
+    "HF_HOME",
+    os.path.abspath(
+        os.path.join(os.path.dirname(__file__), "..", ".cache", "huggingface")
+    ),
+)
 
 
 class Settings(BaseSettings):
@@ -343,6 +359,9 @@ class Settings(BaseSettings):
 
     # ── 审计日志 ───────────────────────────────────────────────────────
     audit_retention_days: int = 90      # 保留期，超期由 purge 任务清理
+    # refresh_tokens 保留期：过期行一定删；已撤销且超过该天数的行一并删。
+    # 这张表每次登录/刷新都新增一行，代码里没有别处删除，必须靠保留策略收敛。
+    refresh_token_retention_days: int = 30
 
     # ── JWT KMS 密钥源 ────────────────────────────────────────────────
     # 空 = 沿用 jwt_keys 内建逻辑；file/env 显式指定密钥源
@@ -550,6 +569,34 @@ def _ensure_event_signing_key() -> None:
     )
 
 
+_LOOPBACK_ORIGIN_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _warn_loopback_only_cors() -> None:
+    """生产环境 CORS 白名单仍只有回环地址时显式告警。
+
+    production 下 OriginGuard 不再信任请求 Host，只认 CORS_ORIGINS 与
+    FRONTEND_BASE_URL。用真实域名部署但忘了改这两个变量时，表现是"页面能
+    打开、所有 POST/PUT/DELETE 一律 403（跨站来源请求已被拒绝）"，从报错
+    很难看出是配置问题，所以在启动时把话说清楚。
+    """
+    if not is_production():
+        return
+    origins = [o.strip() for o in (settings.cors_origins or "").split(",") if o.strip()]
+    extra = (settings.frontend_base_url or "").strip()
+    if extra:
+        origins.append(extra)
+    hosts = {(urlparse(item).hostname or "").lower() for item in origins}
+    hosts.discard("")
+    if hosts and hosts <= _LOOPBACK_ORIGIN_HOSTS:
+        logger.warning(
+            "[Config] 生产环境的 CORS 白名单只包含回环地址"
+            f"（{', '.join(sorted(hosts))}）：用真实域名访问时所有写请求会被"
+            " OriginGuard 判为跨站并返回 403。请把 CORS_ORIGINS / "
+            "FRONTEND_BASE_URL 改成浏览器实际访问的 origin。"
+        )
+
+
 def get_worker_count() -> int:
     """推断当前部署的 worker 数；无法判断时按单进程处理。
 
@@ -593,3 +640,4 @@ _ensure_encryption_key()
 _ensure_cookie_security()
 _ensure_event_signing_key()
 _ensure_bootstrap_admin_token()
+_warn_loopback_only_cors()

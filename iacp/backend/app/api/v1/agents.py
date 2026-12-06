@@ -456,6 +456,11 @@ async def update_agent(agent_id: str, data: AgentUpdate, request: Request, db: A
 
         await db.commit()
         await db.refresh(agent)
+    except HTTPException:
+        # _validate_agent_endpoint / _validate_llm_base_url 抛的 400 是给用户看的
+        # 真实原因，不能被下面的兜底改写成 500，否则排障时只看到"更新失败"。
+        await db.rollback()
+        raise
     except Exception:
         await db.rollback()
         logger.exception(f"PUT {agent_id} 更新失败")

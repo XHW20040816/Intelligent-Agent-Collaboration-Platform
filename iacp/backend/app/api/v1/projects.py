@@ -39,10 +39,13 @@ _EXTRACT_CHUNK = 1024 * 1024
 # 在线预览的最大文本大小，避免把超大文件读进内存
 MAX_TEXT_PREVIEW_BYTES = 1024 * 1024
 
-# 压缩包内允许的扩展名（白名单）；可执行文件、脚本宿主与未知二进制一律拒绝
+# 压缩包内允许的扩展名（白名单）；可执行文件、脚本宿主与未知二进制一律拒绝。
+# 刻意不含 .sh/.ps1/.bat：写入侧（文件树编辑、上传、zip 解压）是同一个白名单，
+# 放进来等于允许落一个"双击就能运行"的宿主脚本；当前执行开关全关，但一旦有人
+# 打开自动执行或接入 CI，这就是现成的代码执行链。
 ALLOWED_EXTENSIONS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".vue", ".java", ".kt", ".go", ".rs",
-    ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".rb", ".swift", ".scala", ".sh", ".ps1", ".bat",
+    ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".rb", ".swift", ".scala",
     ".html", ".htm", ".css", ".scss", ".less", ".xml", ".json", ".json5", ".yaml", ".yml",
     ".toml", ".ini", ".cfg", ".conf", ".properties", ".md", ".rst", ".txt", ".csv", ".sql",
     ".gradle", ".pom", ".lock", ".env", ".gitignore", ".dockerignore", ".editorconfig",
@@ -119,6 +122,9 @@ def _extract_zip_to_dir(zip_path: Path, project_dir: Path) -> list[dict]:
     )
     file_infos: list[dict] = []
     total_written = 0
+    # 重名条目会被后者静默覆盖：攻击者可以先放一份合规文件通过检查，再用同名
+    # 条目覆盖成另一份内容。直接拒绝重复条目，避免"检查的和落盘的不是同一个"。
+    seen_members: set[str] = set()
     with zipfile.ZipFile(zip_path, "r") as zf:
         infos = [i for i in zf.infolist() if not i.is_dir()]
         if len(infos) > MAX_ARCHIVE_ENTRIES:
@@ -128,6 +134,12 @@ def _extract_zip_to_dir(zip_path: Path, project_dir: Path) -> list[dict]:
             )
         for info in infos:
             member = info.filename
+            normalized = member.replace("\\", "/")
+            if normalized in seen_members:
+                raise HTTPException(
+                    status_code=400, detail=f"压缩包包含重复条目: {member}"
+                )
+            seen_members.add(normalized)
             _check_archive_member(member)
             try:
                 extracted_path = _safe_project_path(project_dir, member)
@@ -153,7 +165,8 @@ def _extract_zip_to_dir(zip_path: Path, project_dir: Path) -> list[dict]:
                             detail=f"压缩包解压后过大（上限 {MAX_EXTRACT_BYTES // (1024 * 1024)}MB）",
                         )
                     out.write(chunk)
-            file_infos.append({"path": member, "size": written})
+            # 落库路径统一用 /：Windows 上 zip 条目可能带 \，与磁盘/前端不一致
+            file_infos.append({"path": normalized, "size": written})
     return file_infos
 
 
@@ -265,6 +278,10 @@ async def upload_project(
     project_id = str(uuid.uuid4())
     project_dir = PROJECTS_DIR / project_id
     project_dir.mkdir(parents=True, exist_ok=True)
+    # _safe_project_path 返回的是 resolve 过的绝对路径，而 PROJECTS_DIR 在
+    # 配置成相对路径（如 PROJECTS_ROOT=uploads/projects）时不是绝对路径，
+    # 直接 relative_to 会抛 ValueError。统一用 resolve 后的根算相对路径。
+    project_root_resolved = project_dir.resolve()
 
     file_infos = []
     total_size = 0
@@ -294,7 +311,12 @@ async def upload_project(
                 await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(dest.write_bytes, content)
                 size = (await asyncio.to_thread(dest.stat)).st_size
-                file_infos.append({"path": file.filename, "size": size})
+                # 记录的是规范化后的相对路径（与磁盘一致）。直接存 file.filename
+                # 会在 ./a.py、a//b.py、Windows 客户端传来的 dir\a.py 上产生
+                # "库里有、盘上没有"的条目，文件树与下载随即 404。
+                file_infos.append(
+                    {"path": dest.relative_to(project_root_resolved).as_posix(), "size": size}
+                )
                 project_name = name or file.filename
         elif files:
             uploaded_total = 0
@@ -314,7 +336,11 @@ async def upload_project(
                 await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(dest.write_bytes, content)
                 size = (await asyncio.to_thread(dest.stat)).st_size
-                file_infos.append({"path": f.filename, "size": size})
+                # 与单文件分支一致：存规范化后的相对路径，避免库内路径与磁盘
+                # 不一致（Windows 的反斜杠、./ 前缀、重复斜杠）。
+                file_infos.append(
+                    {"path": dest.relative_to(project_root_resolved).as_posix(), "size": size}
+                )
             project_name = name or "多文件项目"
         else:
             raise HTTPException(status_code=400, detail="请上传文件（zip 或普通文件）")
@@ -650,9 +676,31 @@ async def write_project_file(
         raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     full_path.parent.mkdir(parents=True, exist_ok=True)
-    await asyncio.to_thread(full_path.write_text, body.content, encoding="utf-8")
+
+    # 原子写：先写同目录临时文件再 os.replace。直接 write_text 覆盖时，进程
+    # 中断会留下截断文件（磁盘上是一个"语法正确的空文件"或半截内容），
+    # 生成链路 execution_engine._write 已是这个模式，这里保持一致。
+    def _atomic_write() -> None:
+        tmp = full_path.with_name(f".{full_path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(body.content, encoding="utf-8")
+            os.replace(tmp, full_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    await asyncio.to_thread(_atomic_write)
 
     new_size = await asyncio.to_thread(lambda: full_path.stat().st_size)
+    # 行锁 + 强制重读：project.files 是"读-改-写"的 JSON 快照，两个标签页
+    # 同时保存不同文件时，后提交者会拿旧快照覆盖前者的条目（磁盘上有、
+    # 文件树里没有）。锁住这一行并刷新后再合并，避免丢条目。
+    locked = await db.execute(
+        select(Project)
+        .where(Project.id == project_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    project = locked.scalars().first() or project
     files = list(project.files or [])
     for f in files:
         if f.get("path") == file_path:
@@ -820,7 +868,26 @@ async def grant_project_acl(
         raise HTTPException(status_code=403, detail="仅所有者或管理员可以管理授权")
     from datetime import datetime
 
+    from app.core import permissions as perm_matrix
+    from app.models.user import User
     from app.services import project_acl
+
+    # 授权对象必须真实存在：grantee_id 是自由字符串，手滑写成角色名或错别字
+    # 的后果是"授权给一个不存在的人"；写成合法角色名（如 "user"）则是把项目
+    # 开放给该角色下所有人。这两类都要在入口拦住。
+    grantee_id = (body.grantee_id or "").strip()
+    if not grantee_id:
+        raise HTTPException(status_code=400, detail="grantee_id 不能为空")
+    if body.grantee_type == "user":
+        exists = (
+            await db.execute(select(User.id).where(User.id == grantee_id))
+        ).first()
+        if exists is None:
+            raise HTTPException(status_code=400, detail="被授权用户不存在")
+    elif body.grantee_type == "role":
+        known_roles = set(perm_matrix.ALL_ROLES) | set(perm_matrix.assignable_roles())
+        if grantee_id not in known_roles:
+            raise HTTPException(status_code=400, detail=f"未知角色: {grantee_id}")
 
     expires = None
     if body.expires_at:
@@ -830,7 +897,7 @@ async def grant_project_acl(
             raise HTTPException(status_code=400, detail="expires_at 需为 ISO 时间格式")
     try:
         item = await project_acl.grant(
-            db, project_id, body.grantee_type, body.grantee_id, body.perm, expires
+            db, project_id, body.grantee_type, grantee_id, body.perm, expires
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

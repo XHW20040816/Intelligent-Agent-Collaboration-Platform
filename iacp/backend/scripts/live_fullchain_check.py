@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import time
+from urllib.parse import urlparse
 
 import httpx
 
@@ -45,6 +46,13 @@ def _fail(msg: str, code: int = 1) -> int:
 
 def main() -> int:
     print(f"[live] API_BASE={API_BASE} input={INPUT[:40]}…")
+    # 演示默认口令只允许在本机实例使用：对着远程/预发环境跑时，默认口令等于
+    # 把"仓库里公开的管理员密码"直接当凭据用。
+    host = (urlparse(API_BASE).hostname or "").lower()
+    if host not in ("localhost", "127.0.0.1", "::1") and PASSWORD == "Admin@12345":
+        return _fail(
+            f"目标 {API_BASE} 不是本机地址，禁止使用默认演示口令；请设置 ADMIN_PASSWORD"
+        )
     with httpx.Client(timeout=180.0) as client:
         # 1) 登录
         resp = client.post(

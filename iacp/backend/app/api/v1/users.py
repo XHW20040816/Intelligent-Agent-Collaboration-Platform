@@ -59,10 +59,12 @@ async def update_user_status(
     user_id: str,
     data: UserStatusUpdate,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(require_permission("user:manage")),
+    actor: dict = Depends(require_permission("user:manage")),
 ):
     """启用/禁用用户。"""
-    return await user_service.update_user_status(db, user_id, data.status)
+    return await user_service.update_user_status(
+        db, user_id, data.status, actor_role=str(actor.get("role") or "")
+    )
 
 
 @router.put("/{user_id}/role")

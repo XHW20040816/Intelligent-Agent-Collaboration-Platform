@@ -52,7 +52,7 @@ COPY scripts ./scripts
 # 运行时目录（compose 会挂卷持久化；这里先建好保证权限归属）
 # 末尾切换为非 root（uid/gid 10001，与 deploy/k8s 的 securityContext 对齐）：
 # 进程被攻破时无法以 root 身份改写挂载卷或进一步逃逸。
-RUN mkdir -p uploads/projects chroma_db logs backups \
+RUN mkdir -p uploads/projects chroma_db logs backups .cache/huggingface \
     && groupadd --gid 10001 app \
     && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin app \
     && chown -R 10001:10001 /app

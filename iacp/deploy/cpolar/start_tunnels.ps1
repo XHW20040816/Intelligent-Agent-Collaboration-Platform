@@ -188,6 +188,17 @@ $rows | Format-Table -AutoSize | Out-String | Write-Output
 $rows | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $UrlFile -Encoding utf8
 Write-Output "公网地址已保存：$UrlFile"
 
+# 免误用：隧道直连的是 uvicorn 与 Vite 开发服务器，中间没有 nginx，
+# 入口层的限流（auth 10r/m、api 120r/m）、安全响应头、/docs 屏蔽全部失效；
+# 叠加上 TRUST_PROXY_HEADERS=true，伪造 X-Forwarded-For 即可绕过按 IP 的
+# 登录锁定与注册限流；Vite 还带 /@fs/ 读工程文件的能力。仅用于演示。
+Write-Output ''
+Write-Output '!! 这些地址只用于演示，不能当作正式服务地址对外发布：'
+Write-Output '   - 隧道绕过 nginx，认证/接口限流与 /docs 屏蔽均不生效'
+Write-Output '   - TRUST_PROXY_HEADERS=true 下可伪造 X-Forwarded-For 绕过 IP 锁定'
+Write-Output '   - 5173 是 Vite 开发服务器（含 /@fs/ 读本地文件能力）'
+Write-Output '   演示结束务必执行：.\start_tunnels.ps1 -Stop'
+
 # ---------- 6. 自检 ----------
 $py = Join-Path $Repo 'iacp\backend\venv\Scripts\python.exe'
 if ((Test-Path -LiteralPath $py) -and (Test-Path -LiteralPath (Join-Path $Here 'verify_public_urls.py'))) {

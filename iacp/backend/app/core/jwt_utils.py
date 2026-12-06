@@ -10,13 +10,20 @@ from app.config import settings
 from app.core import jwt_keys
 
 
-def create_access_token(user_id: str, role: str, username: str | None) -> str:
-    """生成 access_token (15分钟有效期)。"""
+def create_access_token(
+    user_id: str, role: str, username: str | None, token_version: int = 0
+) -> str:
+    """生成 access_token (15分钟有效期)。
+
+    token_version 写入 tv 声明：改密/重置密码后用户级自增，中间件比对
+    数据库值即可让旧 access token 立刻失效（无需等 15 分钟过期）。
+    """
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
         "role": role,
         "username": username or "",
+        "tv": int(token_version or 0),
         "exp": now + timedelta(minutes=settings.access_token_expire_minutes),
         "iat": now,
         "jti": uuid.uuid4().hex,

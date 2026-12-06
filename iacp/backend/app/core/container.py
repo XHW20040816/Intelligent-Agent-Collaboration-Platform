@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import shutil
 import time
@@ -167,12 +168,85 @@ def _walk(root: Path):
         yield Path(base), dirs, names
 
 
+def _requirement_line_reason(line: str) -> str:
+    """requirements.txt 单行是否把安装源指向任意位置；是则返回该片段。"""
+    text = (line or "").strip()
+    if not text or text.startswith("#"):
+        return ""
+    # 选项行（-i / --index-url / --extra-index-url / -r / -e …）都能改写安装源
+    if text.startswith("-"):
+        return text.split(None, 1)[0]
+    lowered = text.lower()
+    for token in ("://", "git+", "file:"):
+        if token in lowered:
+            return text[:60]
+    # 本地路径依赖（相对/绝对/家目录）
+    if text.startswith(("/", "./", "../", "~", "\\")):
+        return text[:60]
+    return ""
+
+
+def _dependency_manifest_reason(language: str, root: Path) -> str:
+    """检查依赖清单是否把安装源指向任意远程/本地位置。
+
+    ``docker build`` 阶段有网络且以镜像内 root 运行，构建输入却是用户上传的
+    依赖清单：只要允许 ``--extra-index-url`` / ``git+`` / 本地路径，上传者就能
+    让构建容器去打内网或云元数据地址。这里只接受"包名 + 版本"的普通声明，
+    真正的依赖下载仍走公共注册表。
+    """
+    if language == "python":
+        req_path = root / "requirements.txt"
+        if not req_path.is_file():
+            return ""
+        try:
+            lines = req_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return ""
+        for line in lines:
+            bad = _requirement_line_reason(line)
+            if bad:
+                return f"requirements.txt 含不允许的安装源声明: {bad}"
+        return ""
+
+    if language in ("javascript", "typescript"):
+        pkg_path = root / "package.json"
+        if not pkg_path.is_file():
+            return ""
+        try:
+            data = json.loads(pkg_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(data, dict):
+            return ""
+        for field in ("dependencies", "devDependencies", "optionalDependencies"):
+            deps = data.get(field)
+            if not isinstance(deps, dict):
+                continue
+            for name, spec in deps.items():
+                spec_text = str(spec or "").strip().lower()
+                if "://" in spec_text or spec_text.startswith(
+                    (
+                        "git+", "git:", "file:", "link:", "workspace:", "npm:",
+                        "/", "./", "../", "~",
+                    )
+                ):
+                    return (
+                        f"package.json 的 {field}.{name} 指向非注册表来源: {spec}"
+                    )
+        return ""
+    return ""
+
+
 async def ensure_image(
     language: str, context: Path, build_timeout: int
 ) -> tuple[str | None, str]:
     """确保项目镜像存在，返回 (tag, 失败原因)。tag 为 None 表示拿不到。"""
     if not await docker_ready():
         return None, "Docker 不可用"
+    manifest_reason = _dependency_manifest_reason(language, context)
+    if manifest_reason:
+        logger.warning(f"[Container] 拒绝构建：{manifest_reason}")
+        return None, manifest_reason
     dockerfile = _dockerfile_for(language, context)
     if dockerfile is None:
         return None, f"{language} 项目缺少依赖清单，无法构建容器镜像"

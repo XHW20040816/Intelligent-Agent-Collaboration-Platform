@@ -8,14 +8,38 @@ import json
 import os
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 API_BASE = os.getenv("API_BASE", "http://127.0.0.1:8010").rstrip("/")
 BOOTSTRAP = os.getenv("BOOTSTRAP_ADMIN_TOKEN", "").strip()
 
+# 演示默认口令只允许在本机测试库使用：脚本可能被顺手对着远程实例执行，
+# 那样线上就会多出一个"口令写在仓库里"的管理员账号。
+_DEMO_DEFAULTS = {"admin": "Admin@12345", "demo_user": "Demo@12345"}
+
 ACCOUNTS = [
-    ("admin", "Admin@12345", "系统管理员", True),
-    ("demo_user", "Demo@12345", "演示用户", False),
+    ("admin", os.getenv("ADMIN_PASSWORD", _DEMO_DEFAULTS["admin"]), "系统管理员", True),
+    ("demo_user", os.getenv("DEMO_PASSWORD", _DEMO_DEFAULTS["demo_user"]), "演示用户", False),
 ]
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _guard_target() -> None:
+    """非本机目标禁止使用演示默认口令。"""
+    host = (urlparse(API_BASE).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        return
+    weak = [
+        username
+        for username, password, _nickname, _token in ACCOUNTS
+        if password == _DEMO_DEFAULTS.get(username)
+    ]
+    if weak:
+        raise SystemExit(
+            f"拒绝在非本机目标 {API_BASE} 上使用演示默认口令（{', '.join(weak)}）："
+            "请通过 ADMIN_PASSWORD / DEMO_PASSWORD 显式指定强口令。"
+        )
 
 
 def register(username: str, password: str, nickname: str, need_token: bool) -> None:
@@ -40,6 +64,7 @@ def register(username: str, password: str, nickname: str, need_token: bool) -> N
 
 
 def main() -> None:
+    _guard_target()
     for username, password, nickname, need_token in ACCOUNTS:
         register(username, password, nickname, need_token)
 

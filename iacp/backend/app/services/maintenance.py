@@ -208,6 +208,64 @@ async def purge_messages(
     return stats
 
 
+async def purge_refresh_tokens(
+    *,
+    session_factory=None,
+    retention_days: Optional[int] = None,
+    dry_run: bool = False,
+) -> dict:
+    """清理 refresh_tokens：已过期的行 + 已撤销且超过保留期的行。
+
+    每次登录与刷新都会 insert 一行，代码里没有其它删除路径；不清理时这张表
+    会随登录次数单向增长，最终拖慢按 token 的查询与备份。保留期只作用于
+    "已撤销"的行：仍然有效的令牌无论多老都不能删。
+    """
+    from app.models.refresh_token import RefreshToken
+
+    if session_factory is None:
+        from app.db import async_session as session_factory
+
+    days = (
+        settings.refresh_token_retention_days
+        if retention_days is None
+        else retention_days
+    )
+    now = _utcnow_naive()
+    stats = {"expired": 0, "stale_revoked": 0, "dry_run": dry_run}
+
+    async with session_factory() as db:
+        expired_ids = (
+            await db.execute(
+                select(RefreshToken.id).where(RefreshToken.expires_at < now)
+            )
+        ).scalars().all()
+        stale_ids: list[str] = []
+        if days and days > 0:
+            cutoff = now - timedelta(days=int(days))
+            stale_ids = (
+                await db.execute(
+                    select(RefreshToken.id).where(
+                        RefreshToken.revoked.is_(True),
+                        RefreshToken.expires_at >= now,
+                        RefreshToken.created_at < cutoff,
+                    )
+                )
+            ).scalars().all()
+
+        stats["expired"] = len(expired_ids)
+        stats["stale_revoked"] = len(stale_ids)
+        if dry_run or not (expired_ids or stale_ids):
+            return stats
+
+        if expired_ids:
+            await db.execute(delete(RefreshToken).where(RefreshToken.id.in_(expired_ids)))
+        if stale_ids:
+            await db.execute(delete(RefreshToken).where(RefreshToken.id.in_(stale_ids)))
+        await db.commit()
+
+    return stats
+
+
 async def run_message_cleanup() -> dict:
     """周期性清理入口：多 worker 下只让一个进程动手。
 

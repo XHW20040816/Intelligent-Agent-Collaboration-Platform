@@ -103,9 +103,9 @@ async def _ws_user(token: str) -> dict | None:
         from app.models.user import User
         async with async_session() as session:
             result = await session.execute(
-                select(User.id, User.role, User.status, User.username).where(
-                    User.id == payload.get("sub")
-                )
+                select(
+                    User.id, User.role, User.status, User.username, User.token_version
+                ).where(User.id == payload.get("sub"))
             )
             row = result.first()
     except Exception as e:
@@ -113,6 +113,10 @@ async def _ws_user(token: str) -> dict | None:
         return None
 
     if row is None or row.status != "active":
+        return None
+    if int(payload.get("tv", 0) or 0) != int(row.token_version or 0):
+        # 与 HTTP 中间件一致：改密/重置密码后旧 access token 立即失效，
+        # 否则旧 token 还能建 WS 连接继续收任务事件，直到 15 分钟自然过期。
         return None
     return {
         "id": row.id,

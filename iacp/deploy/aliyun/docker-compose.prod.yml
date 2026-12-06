@@ -22,9 +22,14 @@ x-prod-worker: &prod-worker
     - /mnt/iacp/projects:/app/uploads/projects
     - /mnt/iacp/chroma:/app/chroma_db
     - /mnt/iacp/logs:/app/logs
+    # embedding 模型缓存落 NAS：ECS 重装/容器重建都不必重新下载（HF_HOME）
+    - /mnt/iacp/hf:/app/.cache/huggingface
   depends_on:
     backend:
       condition: service_healthy
+  # 每个 Worker 一个进程；限额防止某类 Worker 异常膨胀后把 4C8G 打满
+  mem_limit: ${WORKER_MEM_LIMIT:-1g}
+  cpus: ${WORKER_CPUS:-1.0}
   restart: unless-stopped
   networks:
     - iacp
@@ -44,6 +49,12 @@ services:
     build:
       context: ../../backend
       dockerfile: Dockerfile
+      args:
+        # 生产镜像默认不装 Pro 可选依赖（langgraph/crewai/autogen/aiokafka），
+        # 而 Pro 开关默认 true、还起了 neo4j-sync-worker：不装这些包时 Pro
+        # 一律静默降级，EVENT_BUS=kafka 时缺 aiokafka 直接不可用。
+        # 明确不启用 Pro 时用 INSTALL_PRO_EXTRAS=0 覆盖，并在部署文档写清。
+        INSTALL_PRO_EXTRAS: ${INSTALL_PRO_EXTRAS:-1}
     image: iacp-backend
     env_file:
       - ${ENV_FILE:-.env.production}
@@ -72,12 +83,17 @@ services:
       - /mnt/iacp/projects:/app/uploads/projects
       - /mnt/iacp/chroma:/app/chroma_db
       - /mnt/iacp/logs:/app/logs
+      - /mnt/iacp/hf:/app/.cache/huggingface
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"]
       interval: 30s
       timeout: 5s
       retries: 5
       start_period: 90s
+    # 4 个 uvicorn worker 各自懒加载 embedding 模型（数百 MB / 进程），
+    # 不设上限时一次并发向量检索就可能触发整机 OOM。
+    mem_limit: ${BACKEND_MEM_LIMIT:-3g}
+    cpus: ${BACKEND_CPUS:-2.0}
     restart: unless-stopped
     networks:
       - iacp
@@ -123,6 +139,8 @@ services:
       timeout: 15s
       retries: 3
       start_period: 30s
+    mem_limit: ${AGENTS_MEM_LIMIT:-1g}
+    cpus: ${AGENTS_CPUS:-1.0}
     restart: unless-stopped
     networks:
       - iacp
@@ -181,6 +199,8 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    mem_limit: ${WEB_MEM_LIMIT:-256m}
+    cpus: ${WEB_CPUS:-0.5}
     restart: unless-stopped
     networks:
       - iacp

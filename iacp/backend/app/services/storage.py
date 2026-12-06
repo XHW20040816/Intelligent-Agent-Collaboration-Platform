@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import tarfile
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -370,8 +371,9 @@ def archive_directory(src_dir: Path | str, key_prefix: str, storage: BaseStorage
     src = Path(src_dir)
     if not src.is_dir():
         raise StorageError(f"目录不存在: {src}")
-    work = Path(os.environ.get("TEMP") or "/tmp") / f"iacp-archive-{int(time.time())}"
-    work.mkdir(parents=True, exist_ok=True)
+    # 临时目录名必须唯一：用秒级时间戳做名字时，同一秒内的两个归档请求会
+    # 复用同一个目录，后一个把前一个的 tar.gz 覆盖/删掉，表现为"归档随机丢失"。
+    work = Path(tempfile.mkdtemp(prefix="iacp-archive-"))
     try:
         archive_path = work / (name or f"{src.name}.tar.gz")
         with tarfile.open(archive_path, "w:gz") as tar:

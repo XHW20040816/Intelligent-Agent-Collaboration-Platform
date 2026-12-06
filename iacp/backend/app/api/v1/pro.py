@@ -41,17 +41,23 @@ def _model_caller(db: AsyncSession):
     return call
 
 
-def _extension_model_config(db: AsyncSession, enabled: bool, dependency_available: bool):
+async def _extension_model_config(
+    db: AsyncSession, enabled: bool, dependency_available: bool
+):
     """扩展真实后端需要模型配置；未启用/依赖缺失/未配置时返回 None（走内置后端）。
 
     凭据只取前端 Agents 页注册并加密入库的配置，不读 backend/.env。
+    注意：resolve_registered_agent_config 是 async，这里必须 await——
+    漏写时返回的是协程对象（非 None），调用方会误判"已配置"并走进扩展分支，
+    随后拿协程当 ModelConfig 用直接 AttributeError，被兜底 except 吞掉后
+    静默降级成内置流程，日志里只剩 "coroutine was never awaited"。
     """
     if not enabled or not dependency_available:
         return None
     try:
         from app.core.llm_client import resolve_registered_agent_config
 
-        return resolve_registered_agent_config(db)
+        return await resolve_registered_agent_config(db)
     except Exception:  # noqa: BLE001 - 模型未配置时内置后端仍可用
         return None
 
@@ -70,7 +76,9 @@ async def draft_plan(
             body.context,
             _model_caller(db),
             max_rounds=body.max_rounds,
-            model_config=_extension_model_config(db, settings.pro_autogen_enabled, autogen_available()),
+            model_config=await _extension_model_config(
+                db, settings.pro_autogen_enabled, autogen_available()
+            ),
         )
     except Exception:  # noqa: BLE001 - 详细原因只进服务端日志
         import logging
@@ -93,7 +101,9 @@ async def draft_document(
             body.context,
             _model_caller(db),
             filename=body.filename,
-            model_config=_extension_model_config(db, settings.pro_crewai_enabled, crewai_available()),
+            model_config=await _extension_model_config(
+                db, settings.pro_crewai_enabled, crewai_available()
+            ),
         )
     except Exception:  # noqa: BLE001 - 详细原因只进服务端日志
         import logging

@@ -1,6 +1,7 @@
 import hashlib
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
@@ -19,6 +20,9 @@ from app.services import auth_service
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+_warned_proxy_header_ignored = False
+
+
 def _client_ip(request: Request) -> str:
     """取真实客户端 IP，作为注册/登录风控的桶维度。
 
@@ -26,6 +30,7 @@ def _client_ip(request: Request) -> str:
     的 X-Real-IP / X-Forwarded-For（取最后一跳，避免伪造最左侧头绕过限流）。
     后端被直接访问时保持 False，否则任意调用方都能伪造请求头绕过 IP 封禁。
     """
+    global _warned_proxy_header_ignored
     if settings.trust_proxy_headers:
         real = (request.headers.get("x-real-ip") or "").strip()
         if real:
@@ -35,6 +40,17 @@ def _client_ip(request: Request) -> str:
             hops = [h.strip() for h in forwarded.split(",") if h.strip()]
             if hops:
                 return hops[-1]
+    elif not _warned_proxy_header_ignored:
+        # 实际收到了代理头却配置为不信任：说明部署在代理后面但开关没开，
+        # 此时所有用户共用代理地址一个桶（20 次失败即全站登录被锁）。
+        # 只提示一次，避免每条请求刷日志。
+        if request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip"):
+            _warned_proxy_header_ignored = True
+            logger.warning(
+                "[Auth] 收到 X-Forwarded-For/X-Real-IP 但 TRUST_PROXY_HEADERS=false："
+                "按 IP 的登录限流与封禁会退化成全站共享一个桶，"
+                "确认部署在反向代理后请置 true（并保证只有代理能直连后端）"
+            )
     return request.client.host if request.client else "unknown"
 
 

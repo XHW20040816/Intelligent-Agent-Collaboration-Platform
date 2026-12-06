@@ -27,7 +27,7 @@ from app.db import async_session, engine
 from app.models.task import Task
 from app.services.agent_service import schedule_discovery_index_rebuild
 from app.services.intent_service import fail_stale_parsing_intents
-from app.services.maintenance import run_message_cleanup
+from app.services.maintenance import purge_refresh_tokens, run_message_cleanup
 
 REQUIRED_TABLES = {"agents", "projects", "intents", "tasks", "subtasks", "messages"}
 # 关键列用于识别“表存在但结构过旧”的库
@@ -39,6 +39,10 @@ REQUIRED_COLUMNS = {
     "projects": {"owner_id", "status", "status_detail", "verify"},
     "tasks": {"owner_id"},
     "knowledge_articles": {"owner_id"},
+    # token_version 是中间件每个认证请求都要读的列（改密后作废旧 access token）。
+    # 库停在旧迁移时必须启动即失败：否则服务正常起来，但所有鉴权请求都因
+    # 缺列抛 SQL 错误，表现是"整站 503"，排查成本极高。
+    "users": {"token_version"},
 }
 # 必须与 alembic head 一致——不再手写迁移号，而是启动时从迁移脚本目录动态
 # 解析 head（新增迁移后自动跟随，不会出现"常量停在上一版"的假告警）。
@@ -58,7 +62,16 @@ def _alembic_head() -> str | None:
         heads = ScriptDirectory(migrations_dir).get_heads()
     except Exception:
         return None
-    return heads[0] if len(heads) == 1 else None
+    if len(heads) != 1:
+        # 迁移链分叉（两个分支各自加了迁移）时无法确定目标版本，_check_schema
+        # 会降级成"只查列"，版本漂移被静默掩盖。这里必须喊出来，否则要等到
+        # 某个接口因为缺表/缺列 500 才会发现。
+        logger.warning(
+            f"[Startup] 迁移链存在 {len(heads)} 个 head：{sorted(heads)}，"
+            "请先执行 alembic merge 合并，否则不校验迁移版本"
+        )
+        return None
+    return heads[0]
 
 
 async def _check_schema() -> bool:
@@ -382,6 +395,23 @@ async def _message_cleanup_loop() -> None:
             raise
         except Exception as e:
             logger.warning(f"[Maintenance] messages 清理失败: {e}")
+
+        # refresh_tokens 每次登录/刷新都新增一行，过期与已撤销的行必须定期清理，
+        # 否则表会随登录次数线性膨胀。与 messages 清理解耦：关掉 messages
+        # 清理不应该顺带让这张表无限增长。
+        try:
+            token_stats = await purge_refresh_tokens()
+            if token_stats.get("expired") or token_stats.get("stale_revoked"):
+                logger.info(
+                    "[Maintenance] refresh_tokens 清理完成："
+                    f"过期 {token_stats['expired']} 条，"
+                    f"撤销超期 {token_stats['stale_revoked']} 条"
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.warning(f"[Maintenance] refresh_tokens 清理失败: {e}")
+
         from app.services.maintenance import run_upload_gc
 
         try:
@@ -409,6 +439,23 @@ async def lifespan(app: FastAPI):
         f"[Startup] 实例 {instance_id()} 启动（workload={workload_kind()}，"
         f"workers={get_worker_count()}）"
     )
+    # 非生产模式意味着整套安全兜底失效：自助注册默认开放、/docs 可访问、
+    # Cookie 不要求 Secure、关键密钥缺失不再 fail-fast。通过隧道或公网域名
+    # 对外时这就是线上配置，必须在启动日志里说清楚。
+    if not is_production():
+        logger.warning(
+            f"[Startup] ENVIRONMENT={settings.environment}（非生产模式）："
+            "自助注册与 /docs 默认开放、密钥 fail-fast 不生效。"
+            "对外提供访问请改用 ENVIRONMENT=production + deploy/aliyun/.env.production"
+        )
+    if not settings.trust_proxy_headers:
+        # 经 nginx/cpolar 转发时 request.client.host 恒为代理地址，所有用户共用
+        # 一个 IP 桶：登录失败 20 次/5 分钟即锁死全站，50 次/小时封禁 24 小时，
+        # 而且封禁发生在密码校验之前，管理员也进不来。
+        logger.warning(
+            "[Startup] TRUST_PROXY_HEADERS=false：前面若有反向代理，按 IP 的"
+            "登录限流/封禁会退化成全站共享一个桶（20 次失败即全站无法登录）"
+        )
     schema_ready = await _check_schema()
     if not schema_ready:
         raise RuntimeError("数据库结构检查失败，请执行 alembic upgrade head 后重启")
@@ -548,14 +595,6 @@ _docs_kwargs = (
 )
 app = FastAPI(title="IACP API", version="1.0.0", lifespan=lifespan, **_docs_kwargs)
 
-_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_cors_origins,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.add_middleware(OriginGuardMiddleware)
 app.add_middleware(BearerAuthMiddleware)
 
@@ -569,6 +608,19 @@ async def security_headers(request: Request, call_next):
     response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
     return response
+
+
+# CORS 必须最后注册：Starlette 里后注册的中间件在更外层，只有 CORS 在最外层，
+# BearerAuth / OriginGuard 直接返回的 401、403 才会带上 Access-Control-* 头。
+# 否则跨域部署时浏览器把 401 当成网络错误，前端的刷新续期链路会直接断掉。
+_cors_origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 app.include_router(api_router, prefix="/api/v1")
 

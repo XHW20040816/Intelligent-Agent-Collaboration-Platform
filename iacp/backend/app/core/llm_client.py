@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import os
 from dataclasses import dataclass, field
 from enum import Enum
@@ -41,9 +42,38 @@ _MAX_CACHED_CLIENTS = 32
 _bad_agent_ids: set[str] = set()
 
 
+_BLOCKED_BASE_URL_HOSTS = {"metadata", "metadata.google.internal", "instance-data"}
+
+
+def _assert_safe_base_url(base_url: str) -> None:
+    """校验 base_url：只允许 http(s)，拒绝云元数据地址。
+
+    私网与回环地址保持放行（本机 Ollama、内网模型网关都是合法用法），但
+    169.254.0.0/16（AWS/GCP/阿里云元数据）与 metadata 主机名必须拒绝：
+    能访问它就等于能拿实例角色凭据，属于典型 SSRF 提权面。
+    """
+    from urllib.parse import urlparse
+
+    parsed = urlparse(base_url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"base_url 必须是 http/https：{base_url}")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError(f"base_url 缺少主机名：{base_url}")
+    if host in _BLOCKED_BASE_URL_HOSTS:
+        raise ValueError(f"base_url 指向云元数据服务，已拒绝：{base_url}")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        raise ValueError(f"base_url 指向元数据/不可用地址，已拒绝：{base_url}")
+
+
 def _get_or_create_openai_client(config: ModelConfig) -> AsyncOpenAI:
     if not (config.base_url or "").strip():
         raise ValueError("OpenAI 兼容接口必须显式配置 base_url，禁止使用库默认端点")
+    _assert_safe_base_url(config.base_url)
     # 用完整密钥的哈希做指纹，避免不同密钥前 8 位相同导致复用旧客户端
     digest = hashlib.sha256(config.api_key.encode("utf-8")).hexdigest()[:16]
     key = f"{config.base_url}|{digest}"
@@ -186,7 +216,12 @@ async def _registered_agent_configs(db) -> list[ModelConfig]:
     )
     result = await db.execute(
         select(Agent)
-        .where(Agent.model != "")
+        # 只取"在服"的 Agent：paused（被管理员停用）与 pending（待审核）即使
+        # 还留着 model/api_key/base_url，也不能进入兜底链——否则主配置 401/404
+        # 时会把用户源码和提示词发到一个已被停用/未审核的地址。
+        # error 保留但排在最后（healthy_first）：它是任务失败标记，不代表
+        # 模型凭据失效，直接剔除会让"任务失败后彻底没有可用模型"。
+        .where(Agent.model != "", Agent.status.notin_(("paused", "pending")))
         .order_by(online_first, healthy_first, Agent.created_at)
     )
     configs: list[tuple] = []

@@ -327,8 +327,11 @@ async def complete_upload(session_id: str, request: Request, db: AsyncSession = 
                 dest = _safe_project_path(project_dir, session.filename)
                 await asyncio.to_thread(dest.parent.mkdir, parents=True, exist_ok=True)
                 await asyncio.to_thread(lambda: shutil.copyfile(final, dest))
-                file_infos = [{"path": session.filename, "size": dest.stat().st_size}]
-                project_name = session.filename
+                # 落库路径取自磁盘上的实际相对路径（统一 /），不用原始 filename：
+                # 后者可能带 ./、\ 或大小写差异，与解压/读取接口拼出的路径不一致。
+                rel_path = dest.relative_to(project_dir).as_posix()
+                file_infos = [{"path": rel_path, "size": dest.stat().st_size}]
+                project_name = Path(session.filename).name
         except Exception:
             await asyncio.to_thread(shutil.rmtree, project_dir, True)
             raise

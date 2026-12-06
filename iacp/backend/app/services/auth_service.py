@@ -166,7 +166,9 @@ def _seconds_since(value: datetime | None) -> float | None:
 
 async def _issue_tokens(db: AsyncSession, user: User) -> dict:
     """签发 access/refresh token，refresh token 仅存哈希。"""
-    access_token = create_access_token(user.id, user.role, user.username)
+    access_token = create_access_token(
+        user.id, user.role, user.username, getattr(user, "token_version", 0) or 0
+    )
     refresh_token_str = create_refresh_token(user.id)
     db.add(RefreshToken(
         user_id=user.id,
@@ -450,12 +452,16 @@ async def login(
             await recovery_service.recover_login(db, user.id, recovery_code)
             verified = True
         if not verified and mfa_code:
-            # TOTP 码错误且未提供有效恢复码：尝试当作恢复码消费，仍失败则拒绝
-            try:
-                await recovery_service.recover_login(db, user.id, mfa_code)
-                verified = True
-            except HTTPException:
-                pass
+            # 6 位纯数字是 TOTP 的定长格式，不可能是恢复码（8 位十六进制）。
+            # 以前无条件再走一次恢复码校验：白跑一次 HMAC/查询，还会让
+            # "手抖输错动态码"看起来像在试恢复码。只有格式不像 TOTP 时才兜底。
+            code_text = mfa_code.strip()
+            if not (len(code_text) == 6 and code_text.isdigit()):
+                try:
+                    await recovery_service.recover_login(db, user.id, mfa_code)
+                    verified = True
+                except HTTPException:
+                    pass
         if not verified:
             await _record_login_failure(username, client_id, device_id)
             await device_risk.record_failure(db, device_id, client_id)
@@ -610,6 +616,9 @@ async def change_password(
     if current_password == new_password:
         raise HTTPException(status_code=400, detail="新密码不能与当前密码相同")
     user.password_hash = await asyncio.to_thread(_hash_password, new_password)
+    # 自增会话版本：改密前签发出去的 access token 立即作废，不必再等
+    # 15 分钟过期（与"禁用账号立即生效"保持同一语义）。
+    user.token_version = (user.token_version or 0) + 1
     await db.execute(
         update(RefreshToken)
         .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
@@ -628,6 +637,8 @@ async def reset_password(db: AsyncSession, user_id: str) -> dict:
         raise HTTPException(status_code=404, detail="用户不存在")
     temporary = "Tmp" + secrets.token_hex(6)
     user.password_hash = await asyncio.to_thread(_hash_password, temporary)
+    # 同 change_password：重置后旧 access token 立即失效
+    user.token_version = (user.token_version or 0) + 1
     await db.execute(
         update(RefreshToken)
         .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))

@@ -31,8 +31,16 @@ runcmd:
   - mkdir -p /mnt/iacp
   - systemctl daemon-reload
   - systemctl enable --now iacp-nas.mount || true
-  - mkdir -p /mnt/iacp/projects /mnt/iacp/chroma /mnt/iacp/logs
+  - mkdir -p /mnt/iacp/projects /mnt/iacp/chroma /mnt/iacp/logs /mnt/iacp/hf
   - chmod 755 /mnt/iacp
+  # 属主必须对齐容器内的运行用户：backend/Dockerfile 末尾是 USER 10001，
+  # 而 NAS 上看不到这个 uid 时会落到 root 归属，容器内既写不了产物目录，
+  # 也写不了 /app/logs（config.py 在 import 阶段就 makedirs + 挂文件日志
+  # sink，不可写会直接抛异常导致 uvicorn 起不来）。缺这一步的表现不是
+  # "权限报错很明确"，而是后端容器反复重启。
+  # 注意：若 NAS 权限组开了 root_squash，root 无法 chown，请在 NAS 控制台
+  # 改成 no_root_squash，或先用 uid=10001 的账号建好这三个目录。
+  - chown -R 10001:10001 /mnt/iacp/projects /mnt/iacp/chroma /mnt/iacp/logs /mnt/iacp/hf
   # Docker + compose 插件（官方脚本）
   - curl -fsSL https://get.docker.com | sh
   - systemctl enable --now docker

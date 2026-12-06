@@ -137,6 +137,11 @@ def _builtin_required_permission(path: str, method: str) -> str | None:
         return "agent:manage"
     if path.startswith("/api/v1/skills"):
         return "agent:manage"
+    if path.startswith("/api/v1/knowledge/articles"):
+        # 知识条目是"本人数据"：路由内部已按 owner 过滤（越权访问返回 404），
+        # 这里再要求 knowledge:manage 会让普通用户连删自己的条目都 403，
+        # 与接口文档写的"仅限自己的条目"直接矛盾。
+        return None
     if path.startswith("/api/v1/knowledge") and not path.startswith("/api/v1/knowledge/organize"):
         return "knowledge:manage"
     if path.startswith("/api/v1/audit-logs"):

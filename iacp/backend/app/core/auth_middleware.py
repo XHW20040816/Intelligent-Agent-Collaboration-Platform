@@ -38,6 +38,9 @@ PUBLIC_PATHS = {
     "/health", "/api/v1/health", "/docs", "/openapi.json", "/favicon.ico",
     "/api/v1/auth/register", "/api/v1/auth/login", "/api/v1/auth/refresh",
     "/api/v1/auth/captcha",
+    # 恢复码登录：验证器丢失时的唯一自救入口，本身就是"未登录"状态。
+    # 不放行会在中间件直接 401，handler 永远走不到，功能等于不存在。
+    "/api/v1/auth/totp/recovery",
     # 注销仅凭 refresh_token 本身即可完成，access token 过期时也应可用
     "/api/v1/auth/logout",
     "/api/v1/ws",
@@ -65,7 +68,7 @@ async def _load_active_user(payload: dict) -> dict | None:
     try:
         async with async_session() as session:
             result = await session.execute(
-                select(User.id, User.role, User.status, User.username).where(
+                select(User.id, User.role, User.status, User.username, User.token_version).where(
                     User.id == payload.get("sub")
                 )
             )
@@ -74,6 +77,9 @@ async def _load_active_user(payload: dict) -> dict | None:
         logger.error(f"[Auth] 用户状态校验失败: {exc}")
         return None
     if row is None or row.status != "active":
+        return None
+    if int(payload.get("tv", 0) or 0) != int(row.token_version or 0):
+        # 改密/重置密码后自增 token_version，旧 token 立即失效
         return None
     return {"id": row.id, "role": row.role, "username": row.username or ""}
 
@@ -190,14 +196,24 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
             from app.db import async_session
             from app.models.user import User
+            from app.services.permission_registry import ensure_loaded
             try:
                 async with async_session() as session:
                     result = await session.execute(
-                        select(User.id, User.role, User.status, User.username).where(
-                            User.id == payload.get("sub")
-                        )
+                        select(
+                            User.id, User.role, User.status, User.username, User.token_version
+                        ).where(User.id == payload.get("sub"))
                     )
                     row = result.first()
+                    # 规则缓存 TTL/失效通知兜底：必须复用这个尚未关闭的会话。
+                    # 在 with 之外调用会拿到已关闭的 session（隐式重开事务且不释放），
+                    # 异常更不能静默吞掉——权限规则是安全边界，加载失败要留痕。
+                    try:
+                        await ensure_loaded(session)
+                    except Exception as exc:
+                        logger.warning(
+                            f"[Auth] 权限规则加载失败，本请求回退内置规则: {exc}"
+                        )
             except Exception as exc:
                 logger.error(f"[Auth] 用户状态校验失败: {exc}")
                 return JSONResponse(
@@ -211,6 +227,14 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
                     content={"detail": "用户不存在或已被禁用", "code": "user_inactive"},
                 )
 
+            if int(payload.get("tv", 0) or 0) != int(row.token_version or 0):
+                # 改密/重置密码后自增 token_version：旧 access token 立即作废，
+                # 前端收到 401 会走 refresh 换新 token（新 token 带新 tv）。
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "凭据已失效，请重新登录", "code": "token_revoked"},
+                )
+
             # 角色以数据库为准，避免 JWT 中的旧 role 继续提权
             current_role = row.role
             request.state.user = {
@@ -221,13 +245,6 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
             # 角色-权限矩阵（配置化）：按路径/方法映射所需权限点
             from app.core.permissions import has_permission, required_permission
-            from app.services.permission_registry import ensure_loaded
-
-            # 规则缓存 TTL/失效通知兜底：借用当前会话按需重载
-            try:
-                await ensure_loaded(session)
-            except Exception:
-                pass
 
             needed = required_permission(path, method)
             if needed and not has_permission(current_role, needed):

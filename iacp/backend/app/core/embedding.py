@@ -5,14 +5,11 @@ RAG 与 Agent 语义发现共用同一份模型，避免内存占用翻倍、
 """
 from __future__ import annotations
 
-import os
 import threading
 
-# 官方端点：hf-mirror.com 在当前锁定的 huggingface_hub 版本下会因元数据校验
-# （FileMetadataError）拒绝下载，导致 RAG 首次加载 embedding 模型失败。
-# 若部署网络到 huggingface.co 不通，可在部署环境显式设置 HF_ENDPOINT 覆盖
-# （setdefault 不会覆盖已有值），或预先离线放置模型缓存。
-os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
+# HF_ENDPOINT / HF_HOME 统一由 app.config 设定（单一来源，避免与 rag.py 的
+# setdefault 因导入顺序互相覆盖）。这里若需要单独覆盖，请在部署环境设置
+# 环境变量，而不是在本模块里再写一份 setdefault。
 
 MODEL_NAME = "paraphrase-multilingual-MiniLM-L12-v2"
 

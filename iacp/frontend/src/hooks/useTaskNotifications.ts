@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { App as AntApp } from 'antd';
-import { createStatusWebSocket } from '../api';
+import { createStatusWebSocket, tokenStore } from '../api';
 
 /** 任务终态：完成 / 失败 / 取消 */
 const FINAL_STATUS = new Set(['completed', 'failed', 'canceled', 'cancelled']);
@@ -72,7 +72,19 @@ export function useTaskNotifications(enabled: boolean) {
       }
     };
 
-    const connect = () => {
+    const connect = async () => {
+      if (closed) return;
+      // access Cookie 只有 15 分钟有效期：空闲超过该时长后直接握手会 403，
+      // 而 onclose 重连又不会刷新登录态，结果是全局通知一直在 403 循环里。
+      // 每次建连前先静默续期（内部有 10 分钟冷却，不会频繁打 /auth/refresh）。
+      const sessionOk = await tokenStore.ensureFreshAccessToken();
+      if (closed) return;
+      if (!sessionOk) {
+        const delay = Math.min(30000, 1000 * 2 ** retry);
+        retry += 1;
+        timer = window.setTimeout(connect, delay);
+        return;
+      }
       ws = createStatusWebSocket();
       ws.onopen = () => {
         retry = 0;

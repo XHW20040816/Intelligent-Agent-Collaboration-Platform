@@ -73,14 +73,23 @@ async def update_notification_email(db: AsyncSession, user_id: str, email: str) 
     return {"id": user.id, "email": user.email}
 
 
-async def update_user_status(db: AsyncSession, user_id: str, status: str) -> dict:
-    """启用或禁用用户。"""
+async def update_user_status(
+    db: AsyncSession, user_id: str, status: str, actor_role: str = "admin"
+) -> dict:
+    """启用或禁用用户。
+
+    ``user:manage`` 同时被 biz_admin 与 admin 持有，而不同管理线之间没有隶属
+    关系：若允许 biz_admin 停用 ops_admin，任一业务管理员就能把运维线整体打掉
+    （横向 DoS）。因此停用 ops_admin 收口到系统管理员。
+    """
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalars().first()
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
     if user.role == "admin":
         raise HTTPException(status_code=400, detail="不能禁用管理员账户")
+    if status == "disabled" and user.role == "ops_admin" and actor_role != "admin":
+        raise HTTPException(status_code=403, detail="只有系统管理员可以禁用运维管理员")
     user.status = status
     if status == "disabled":
         # 禁用后立即撤销所有 refresh token，避免其继续续期

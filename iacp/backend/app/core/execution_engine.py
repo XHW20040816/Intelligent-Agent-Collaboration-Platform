@@ -1088,9 +1088,15 @@ async def _persist_planned(
 
             def _write(target: Path = filepath, text: str = content) -> int:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                tmp = target.with_name(target.name + ".tmp")
-                tmp.write_text(text, encoding="utf-8")
-                os.replace(tmp, target)
+                # 临时名带 pid + 随机后缀：固定 ".tmp" 在同一项目并发写入
+                # （两个子任务改同一批文件）时会互相覆盖，写出半截内容；
+                # finally 里清理，避免进程中断把临时文件留在项目树里。
+                tmp = target.with_name(f".{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+                try:
+                    tmp.write_text(text, encoding="utf-8")
+                    os.replace(tmp, target)
+                finally:
+                    tmp.unlink(missing_ok=True)
                 return target.stat().st_size
 
             try:
