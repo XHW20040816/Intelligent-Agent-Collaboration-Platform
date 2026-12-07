@@ -351,7 +351,11 @@ async def register_agent(data: AgentCreate, request: Request, db: AsyncSession =
         else:
             # 自注册 upsert 只允许更新运行态信息，禁止改写端点/类型/模型/密钥，
             # 否则知道 Agent 名称即可把任务流量劫持到自己的服务。
-            if endpoint and endpoint != agent.endpoint:
+            # 例外：用户注册时会落库 4 条默认智能体占位行（endpoint 为空），
+            # 真实 Agent 首次自注册必须能绑定端点；已有非空端点仍然不可改写。
+            if endpoint and not agent.endpoint:
+                agent.endpoint = endpoint
+            elif endpoint and endpoint != agent.endpoint:
                 logger.warning(
                     f"[AgentRegister] 拒绝匿名修改 {data.name} 的 endpoint: "
                     f"{agent.endpoint} -> {endpoint}"

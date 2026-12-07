@@ -35,6 +35,14 @@ PERSIST_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "chroma_db")
 _LOCK_DIR = os.path.join(PERSIST_DIR, ".locks")
 _GENERATION_FILE = os.path.join(PERSIST_DIR, ".generation")
 
+# 统计读缓存：/knowledge/stats 会被前端轮询，且 count 走 SQLite。
+# 原先每次调用都抢跨进程写锁（50ms 轮询），并发时 p95 出现 ~200ms 长尾；
+# 统计是只读的、允许秒级延迟，这里按 (collection, owner) 做短 TTL 缓存，
+# 并让统计不再参与写锁竞争（写锁仍由 add/delete 持有）。
+_STATS_CACHE_TTL = 2.0
+_stats_cache: dict[tuple[str, str | None], tuple[float, int]] = {}
+_stats_cache_lock = threading.Lock()
+
 
 class ChromaLockTimeout(TimeoutError):
     """多 worker 场景下跨进程 ChromaDB 锁等待超时。"""
@@ -356,24 +364,37 @@ def get_recent_evidence(limit: int = 20, owner_id: str | None = None) -> list[di
 # ─── 管理 ────────────────────────────────────────────────────────────
 
 def get_knowledge_stats(owner_id: str | None = None) -> dict:
-    """获取知识库统计信息；owner_id 不为 None 时只统计该用户的证据。"""
-    with _cross_process_lock():
-        collection = _get_collection()
+    """获取知识库统计信息；owner_id 不为 None 时只统计该用户的证据。
+
+    统计是只读操作，不参与跨进程写锁；结果按 (collection, owner) 缓存
+    `_STATS_CACHE_TTL` 秒，避免前端轮询把 SQLite count 放大成锁竞争长尾。
+    """
+    collection = _get_collection()
+    key = (collection.name, owner_id)
+    now = time.monotonic()
+    with _stats_cache_lock:
+        hit = _stats_cache.get(key)
+        count = hit[1] if hit and now - hit[0] < _STATS_CACHE_TTL else None
+    if count is None:
         if owner_id is None:
             count = collection.count()
         else:
             count = len(collection.get(where=_build_where(None, owner_id))["ids"])
-        return {
-            "total_documents": count,
-            "collection_name": COLLECTION_NAME,
-            # 不返回绝对路径：普通登录用户不需要知道 NAS/容器挂载拓扑。
-            "persist_dir": "chroma_db",
-        }
+        with _stats_cache_lock:
+            _stats_cache[key] = (time.monotonic(), count)
+    return {
+        "total_documents": count,
+        "collection_name": COLLECTION_NAME,
+        # 不返回绝对路径：普通登录用户不需要知道 NAS/容器挂载拓扑。
+        "persist_dir": "chroma_db",
+    }
 
 
 def clear_knowledge_base() -> int:
     """清空知识库，返回删除的文档数。"""
     global _client, _collection, _cached_generation
+    with _stats_cache_lock:
+        _stats_cache.clear()
     with _cross_process_lock():
         count = _get_collection().count()
         if _client is not None:

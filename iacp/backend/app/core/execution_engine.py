@@ -1123,6 +1123,51 @@ async def _persist_planned(
         if not file_infos:
             return out
 
+        # 节点重跑后，上一轮产出的文件可能已经不在这次的产物里（典型：模型上轮
+        # 把 "<tool_call>" 写成了 4.py，这轮改成 tests/test_auth.py）。旧文件留在
+        # 磁盘上会让沙箱一直编译失败，"修复坏节点"永远修不好，所以这里把
+        # 本次跑过、且本轮不再产出的旧文件清掉。
+        touched_nodes = {
+            str(n) for slot in planned.values() for n in (slot.get("nodes") or [])
+        }
+        current_paths = {info["path"] for info in file_infos}
+        pruned: list[dict] = []
+        for info in list(project.files or []):
+            if not isinstance(info, dict) or not info.get("path"):
+                continue
+            path = info["path"]
+            if path in current_paths:
+                continue
+            record_nodes = {
+                n.strip() for n in str(info.get("node") or "").split(",") if n.strip()
+            }
+            # 只清理「本轮重跑节点独占」的旧文件：多节点共用的、或别的节点产出
+            # 的文件一律保留，避免修复一个节点把别的节点成果删掉。
+            if not record_nodes or not record_nodes.issubset(touched_nodes):
+                continue
+            try:
+                stale = _safe_project_path(project_dir, path)
+            except ValueError:
+                continue
+            try:
+                if stale.is_file():
+                    stale.unlink()
+            except OSError as exc:
+                logger.warning(f"[ProjectSave] 清理旧产物 {path} 失败: {exc}")
+                continue
+            pruned.append(info)
+        if pruned:
+            logger.info(
+                f"[ProjectSave] 清理节点重跑后的旧产物 {len(pruned)} 个: "
+                f"{', '.join(str(i.get('path')) for i in pruned[:5])}"
+            )
+            pruned_paths = {str(i.get("path")) for i in pruned}
+            project.files = [
+                info
+                for info in (project.files or [])
+                if not (isinstance(info, dict) and str(info.get("path")) in pruned_paths)
+            ]
+
         # 以 path 为键合并：重复执行同一任务时覆盖旧记录，避免文件列表膨胀
         by_path: dict[str, dict] = {}
         for info in list(project.files or []):

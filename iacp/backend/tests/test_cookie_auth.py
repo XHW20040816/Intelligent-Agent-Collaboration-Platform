@@ -55,6 +55,70 @@ async def test_login_sets_httponly_cookies(seed_users):
 
 
 @pytest.mark.asyncio
+async def test_task_detail_cross_user_idor_blocked(seed_users):
+    """任务数据已存在时的跨用户 IDOR 端到端验证。
+
+    此前只核对了代码层 ``can_access_owned``，没有真实任务行做黑盒验证。
+    这里直接落一条属于 demo_user 的任务，再用另一个普通账号登录读取：
+    必须拿不到详情，而所有者本人可以拿到。
+    """
+    import asyncio
+    import uuid
+
+    from app.db import async_session
+    from app.models.task import Task
+    from app.models.user import User
+    from app.services.auth_service import _hash_password
+
+    suffix = uuid.uuid4().hex[:8]
+    task_id = f"task-idor-e2e-{suffix}"
+    username = f"idor_intruder_{suffix}"
+    _admin, owner = seed_users
+    async with async_session() as db:
+        intruder = User(
+            username=username,
+            password_hash=await asyncio.to_thread(_hash_password, "Intruder@12345"),
+            nickname="越权访问者",
+            role="user",
+            status="active",
+        )
+        db.add(intruder)
+        db.add(
+            Task(
+                id=task_id,
+                owner_id=owner.id,
+                status="completed",
+                runtime_profile="flash",
+                engine_version="flash-dag-v1",
+                execution_id=f"exec-idor-e2e-{suffix}",
+                dag_definition={"nodes": [], "edges": []},
+            )
+        )
+        await db.commit()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        login = await client.post(
+            "/api/v1/auth/login",
+            json={"username": username, "password": "Intruder@12345"},
+        )
+        assert login.status_code == 200, login.text
+        forbidden = await client.get(f"/api/v1/tasks/{task_id}")
+        assert forbidden.status_code in (403, 404), forbidden.text
+        assert task_id not in forbidden.text
+
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        login = await client.post(
+            "/api/v1/auth/login",
+            json={"username": "demo_user", "password": "Demo@12345"},
+        )
+        assert login.status_code == 200, login.text
+        own = await client.get(f"/api/v1/tasks/{task_id}")
+        assert own.status_code == 200, own.text
+        assert own.json()["id"] == task_id
+
+
+@pytest.mark.asyncio
 async def test_bearer_compat_switch_returns_tokens_in_body(seed_users, monkeypatch):
     """AUTH_TOKENS_IN_BODY=true：脚本/CLI 显式开关，响应体回传 token 明文。"""
     from app.config import settings

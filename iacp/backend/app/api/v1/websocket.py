@@ -7,6 +7,7 @@ WebSocket 端点 — 实时推送任务和子任务状态变更。
 import asyncio
 import json
 import time
+from uuid import uuid4
 
 import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -31,32 +32,58 @@ from app.models.task import Task
 router = APIRouter(tags=["websocket"])
 
 
+# 名额集合的空闲过期时间：进程被强杀/网络分区导致 finally 没机会执行时，
+# 整个集合最多这么久后自动消失，账号不会被残留计数永久锁死。
+_WS_SLOT_TTL = 300
+
+# 不占真实名额的兜底返回值（限额关闭 / Redis 不可用）
+_NO_SLOT = ("disabled", "degraded")
+
+
 async def _acquire_ws_slot(user_id: str) -> str | None:
-    """占用一个连接名额，超限返回 None。Redis 不可用时放行（避免全站断线）。"""
+    """占用一个连接名额，返回名额标识；超限返回 None。
+
+    用 Redis Set 记录在线名额（成员是随机 slot id）而不是单纯计数器：
+    正常断开时按 slot 精确 SREM，进程被强杀时整个 Set 在 _WS_SLOT_TTL 后
+    自动过期，不会像 INCR/DECR 那样泄漏出「永远差几个名额」的死锁。
+    Redis 不可用时放行（避免全站断线）。
+    """
     limit = settings.ws_max_connections_per_user
     if limit <= 0:
         return "disabled"
     key = f"ws:conn:{user_id}"
+    slot = uuid4().hex
     try:
         r = await get_redis()
-        count = await r.incr(key)
-        await r.expire(key, 3600)
-        if count > limit:
-            await r.decr(key)
+        await r.sadd(key, slot)
+        await r.expire(key, _WS_SLOT_TTL)
+        if await r.scard(key) > limit:
+            await r.srem(key, slot)
             return None
-        return str(count)
+        return slot
     except Exception as exc:
         logger.warning(f"[WebSocket] 连接计数不可用，放行: {exc}")
         return "degraded"
 
 
-async def _release_ws_slot(user_id: str) -> None:
+async def _release_ws_slot(user_id: str, slot: str) -> None:
+    if slot in _NO_SLOT:
+        return
     key = f"ws:conn:{user_id}"
     try:
         r = await get_redis()
-        remain = await r.decr(key)
-        if remain <= 0:
-            await r.delete(key)
+        await r.srem(key, slot)
+    except Exception:
+        pass
+
+
+async def _touch_ws_slot(user_id: str, slot: str) -> None:
+    """保活期间续期名额集合，避免活跃连接被自身的 TTL 过期掉。"""
+    if slot in _NO_SLOT:
+        return
+    try:
+        r = await get_redis()
+        await r.expire(f"ws:conn:{user_id}", _WS_SLOT_TTL)
     except Exception:
         pass
 
@@ -216,7 +243,8 @@ async def websocket_status(
         return
 
     # 连接数闸门：每条连接开一个 Redis pubsub，无上限可被单账号耗尽。
-    ws_slot = await _acquire_ws_slot(str(user.get("id") or "anonymous"))
+    user_key = str(user.get("id") or "anonymous")
+    ws_slot = await _acquire_ws_slot(user_key)
     if ws_slot is None:
         logger.warning(f"[WebSocket] 用户连接数超限: {user.get('username')}")
         await websocket.close(code=1008)
@@ -229,7 +257,7 @@ async def websocket_status(
         allowed = {o.lower() for o in allowed_origins(websocket.headers.get("host", ""))}
         if origin.lower() not in allowed:
             logger.warning(f"[WebSocket] 拒绝跨站来源握手: {origin}")
-            await _release_ws_slot(str(user.get("id") or "anonymous"))
+            await _release_ws_slot(user_key, ws_slot)
             await websocket.close(code=1008)
             return
 
@@ -297,6 +325,7 @@ async def websocket_status(
                 if current.get("role") != user.get("role"):
                     user.update(current)
                     auth_cache.clear()
+                await _touch_ws_slot(user_key, ws_slot)
                 await safe_send({"type": "ping"})
         except asyncio.CancelledError:
             pass
@@ -336,7 +365,7 @@ async def websocket_status(
                 await close()
             except Exception:
                 pass
-        await _release_ws_slot(str(user.get("id") or "anonymous"))
+        await _release_ws_slot(user_key, ws_slot)
         try:
             await websocket.close()
         except Exception:

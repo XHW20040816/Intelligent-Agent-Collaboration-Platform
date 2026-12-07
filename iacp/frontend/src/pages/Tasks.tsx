@@ -75,16 +75,19 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
 
   if (dag?.nodes?.length > 0) {
     dag.nodes.forEach((n, i) => {
-      const st = task.subtasks.find((s) => s.description === n.description);
+      const nodeId = n.node_id;
+      const agent = n.agent_type || '';
+      const label = n.description || '';
+      const st = task.subtasks.find((s) => s.description === label);
       const status = st?.status || 'pending';
       nodes.push({
-        id: n.node_id,
+        id: nodeId,
         position: { x: 250 * (i % 3), y: 180 * Math.floor(i / 3) },
         data: {
           label: (
             <div>
-              <div style={{ fontSize: 12, color: '#8f8677' }}>{n.agent_type}</div>
-              <div style={{ fontWeight: 600 }}>{n.description.slice(0, 30)}</div>
+              <div style={{ fontSize: 12, color: '#8f8677' }}>{agent}</div>
+              <div style={{ fontWeight: 600 }}>{label.slice(0, 30)}</div>
               {n.files && n.files.length > 0 && (
                 <div style={{ marginTop: 2, fontSize: 11, color: '#6b7f5e' }}>
                   {n.files.slice(0, 2).map((f) => (
@@ -109,11 +112,12 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
     });
 
     dag.nodes.forEach((n) => {
+      const nid = n.node_id;
       (n.dependencies || []).forEach((depId) => {
         edges.push({
-          id: `${depId}-${n.node_id}`,
+          id: `${depId}-${nid}`,
           source: depId,
-          target: n.node_id,
+          target: nid,
           animated: true,
           style: { stroke: '#a9825f' },
         });
@@ -127,8 +131,8 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
         data: {
           label: (
             <div>
-              <div style={{ fontSize: 12, color: '#8f8677' }}>{st.id.slice(0, 8)}</div>
-              <div style={{ fontWeight: 600 }}>{st.description.slice(0, 30)}</div>
+              <div style={{ fontSize: 12, color: '#8f8677' }}>{(st.id || '').slice(0, 8)}</div>
+              <div style={{ fontWeight: 600 }}>{(st.description || '').slice(0, 30)}</div>
               <div style={{ marginTop: 4 }}>
                 <Tag color={STATUS_COLORS[st.status] || 'default'} style={{ fontSize: 11 }}>
                   {st.status}

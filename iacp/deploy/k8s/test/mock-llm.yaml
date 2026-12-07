@@ -257,3 +257,30 @@ spec:
     - name: http
       port: 8000
       targetPort: 8000
+---
+# 测试夹具也按最小暴露面收口：只有平台 API 与 Agent 需要调用 mock 模型。
+# 如果不加这条，集群内任意 Pod 都能访问一个"接受任意 prompt、回固定内容"
+# 的端点，端口扫描会把它读成一条真实的横向可达路径。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mock-llm-ingress
+  namespace: iacp
+  labels:
+    iacp.io/role: test-fixture
+spec:
+  podSelector:
+    matchLabels:
+      app: mock-llm
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [iacp-api, iacp-agents, pro-worker, flash-worker]
+      ports:
+        - protocol: TCP
+          port: 8000

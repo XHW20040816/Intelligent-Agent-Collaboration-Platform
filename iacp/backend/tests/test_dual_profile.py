@@ -479,6 +479,73 @@ def test_graph_pick_next_respects_dependencies():
 # ─── 4.5 Pro 图执行与恢复 ────────────────────────────────────────────
 
 @pytest.mark.asyncio
+async def test_pro_graph_plan_review_writes_backend_to_checkpoint(tmp_path, monkeypatch):
+    """图内计划审查串联探针：规划/审查节点 → plan_backend → Checkpoint。
+
+    此前探针只单独验证 ``plan_with_review``，图的 ``build_or_load_plan`` 节点
+    没有一条用例把两者串起来；这里打开 ``pro_plan_review_enabled``，走真实的
+    节点函数并回读 Checkpoint，防止节点字段改名或没写回状态。
+    """
+    engine, Session = await _session(tmp_path, name="plan-review.db")
+    from app.pro import checkpoint as checkpoint_store
+    from app.pro import extensions, graph
+
+    async def fake_config(owner_id):
+        return SimpleNamespace(model="fake-model", api_key="sk-test", base_url="")
+
+    async def fake_plan_with_review(topic, context, call_model, **kwargs):
+        assert "任务规划确认" in topic
+        return {
+            "backend": "autogen-agentchat",
+            "rounds": 1,
+            "accepted": True,
+            "degraded": "",
+            "plan": "阶段一：确认输入\n阶段二：执行",
+        }
+
+    monkeypatch.setattr(settings, "pro_plan_review_enabled", True)
+    monkeypatch.setattr("app.db.async_session", Session)
+    monkeypatch.setattr(graph, "_pro_extension_model_config", fake_config)
+    monkeypatch.setattr(extensions, "plan_with_review", fake_plan_with_review)
+
+    async with Session() as db:
+        db.add(
+            Task(
+                id="t-review",
+                owner_id="u-1",
+                status="running",
+                runtime_profile="pro",
+                engine_version="pro-langgraph-v1",
+                execution_id="exec-review",
+                state_version=1,
+                dag_definition={"nodes": [], "edges": []},
+            )
+        )
+        await db.commit()
+
+    state = {
+        "task_id": "t-review",
+        "owner_id": "u-1",
+        "execution_id": "exec-review",
+        "current_node": "build_or_load_plan",
+        "done": False,
+        "skip_invoke": False,
+        "plan_reviewed": False,
+        "node_results": {},
+    }
+    out = await graph._phase_build_or_load_plan(state)
+    assert out["plan_backend"] == "autogen-agentchat"
+    assert out["node_results"]["__plan_review__"]["status"] == "ok"
+    assert out["node_results"]["__plan_review__"]["accepted"] is True
+
+    async with Session() as db:
+        saved = await checkpoint_store.load(db, "exec-review")
+        assert saved["plan_backend"] == "autogen-agentchat"
+        assert saved["node_results"]["__plan_review__"]["backend"] == "autogen-agentchat"
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_pro_graph_runs_nodes_and_writes_checkpoint(tmp_path, monkeypatch):
     engine, Session = await _session(tmp_path)
     from app.core import execution_engine

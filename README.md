@@ -50,14 +50,14 @@
 | --- | --- |
 | Web 框架 | FastAPI + Uvicorn |
 | 前端 | React 18 + Vite + TypeScript + Ant Design + React Flow（DAG 可视化）+ Monaco Editor |
-| ORM / 数据库 | SQLAlchemy (async) + PostgreSQL（默认）/ SQLite（开发）+ Alembic 迁移 |
+| ORM / 数据库 | SQLAlchemy (async) + PostgreSQL（默认，Alembic 完整迁移）/ SQLite（仅轻量单测，`create_all`） |
 | 缓存 / 状态 | Redis（断路器、任务取消、心跳） |
 | 向量检索 | ChromaDB + sentence-transformers + faiss-cpu（FAISS 用于智能体发现） |
 | 知识库 | 三层架构：RAG 证据层 + LLMWiki 知识整理层 + Ontology 业务本体层 |
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 72 个测试文件、579 条用例，CI 有覆盖率门禁）；Vitest + Testing Library（前端 10 个测试文件、29 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
+| 测试 | pytest + pytest-asyncio（后端 pytest 722 passed / 1 skipped，CI 有覆盖率门禁）；Vitest + Testing Library（前端 10 个测试文件、29 项用例，含覆盖率阈值）；Playwright 端到端 26 条（功能/国际化/axe/键盘/移动端） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -105,7 +105,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（72 个 test_*.py，579 条用例：578 通过 + 1 环境条件跳过）
+│   │   ├── tests/                   # 单元测试（pytest 722 passed / 1 skipped）
 │   │   ├── docs/                    # 质量基线、变异测试与双执行面设计文档
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
@@ -148,7 +148,7 @@ Intelligent-Agent-Collaboration-Platform/
 - Node.js 22 LTS（推荐，与 CI 一致；Vite 最低要求为 20.19+ 或 22.12+）
 - Redis（自愈、心跳、任务状态依赖）
   - 兼容性提示：redis-py 8.x 同步客户端默认 RESP3（HELLO 指令），Redis 5 及更早版本不支持，项目内所有同步客户端已固定 `protocol=2`；本地演示可直接使用便携版 `redis-server.exe`（无需 Docker/WSL）。
-- PostgreSQL（生产及 Compose 默认）或 SQLite（开发，`iacp.db`）
+- PostgreSQL（生产、Compose 默认，Alembic 完整迁移）；SQLite 仅用于轻量单测（`create_all`），不支持完整迁移
 - 可用的 LLM API Key（OpenAI 兼容或 Anthropic）
 - 可选：Docker Desktop / Docker Engine（启动依赖、全栈编排及生成代码的容器隔离验证）
 
@@ -254,7 +254,7 @@ uvicorn app.main:app --reload --port 8010
   生产环境（`ENVIRONMENT=production`）默认关闭公开注册（`ALLOW_REGISTRATION=false`），
   首个管理员仍可用 `/auth/register` + `X-Bootstrap-Token` 引导创建，之后由管理员在 Users 页开通账号。
 - 数据隔离：项目、意图、任务按创建者隔离；普通用户只能看到/操作自己的数据，管理员可查看全部。历史数据（`owner_id` 为空）仅管理员可见。
-- 知识库、技能库、智能体配置为全局共享资源：所有用户可读，只有管理员可写。
+- 知识库按用户归属隔离（普通用户只见自己的，管理员可查看全部）；技能库、智能体配置为全局共享资源：所有用户可读，只有管理员可写。
 
 ### 5. 安装前端依赖并启动两套前端
 
@@ -358,9 +358,9 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-对照/消融实验（固定评测集 `exp-ds-v2`、四臂对比、判定器版本与重算说明）见 `docs/文档汇编/20_对照与消融实验.md`；结论按实测数字写，未观察到编排在规划通过率上优于直接调 AutoGen。
+对照/消融实验（固定评测集 `exp-ds-v3`、四臂对比、判定器版本与口径说明）见 `docs/文档汇编/20_对照与消融实验.md`；规划子集上 IACP 编排通过率 10/10，裸模型 1/10、直接调 AutoGen 0/10；同提示词单次调用也为 10/10（见文档 2.3 节），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 9 个失败方案救回 8 个（恢复率 0.889；第 9 个 `plan-divergence-01` 后续经确定性判定器修正为通过，不属于修订救回）；实验范围与适用说明见同文档第 6 节。
 
-测试规模：**72 个测试文件、579 条用例**（其中 1 项为环境条件跳过项，实测 `pytest --collect-only`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`docs/文档汇编/12_后端性能基线.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`docs/文档汇编/11_变异测试报告.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `docs/文档汇编/13_双执行面设计.md`。
+测试规模：**后端 pytest 722 passed / 1 skipped**（全量运行口径，见 `docs/文档汇编/22_安全清单修复实施记录.md`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`docs/文档汇编/12_后端性能基线.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`docs/文档汇编/11_变异测试报告.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `docs/文档汇编/13_双执行面设计.md`。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -451,7 +451,7 @@ cd iacp/frontend && npm run e2e
 - **设备信誉与分级挑战**：按设备指纹维护信任分（Redis），新设备 / 低信誉设备登录时触发分级挑战（验证码升级 / 临时锁定），`/auth/trusted-devices` 可查看与移除已信任设备。
 - **多因子认证（TOTP）**：`app/core/totp.py` 实现 RFC 6238，`/auth/mfa/status|setup|enable|disable` 管理绑定；密钥 Fernet 加密存 `users.mfa_secret`，启用后登录密码通过还需 6 位动态码；动态码经 Redis `SET NX EX 120` 单次消费，重复提交返回 401，存储不可用则 fail-closed 返回 503；支持一次性恢复码（遗失验证器时可自救），页头“安全设置”提供绑定、关闭、恢复码管理与登录密码修改界面。
 - **JWT 密钥环与自动轮换**：用 `JWT_KEY_RING`（JSON）或 `backend/.jwt_keys.json` 维护带 `kid` 与 `created_at` 的多把密钥；文件密钥环由每日任务在超过轮换周期时自动生成新钥并保留旧钥校验，环境变量环仍需人工替换；密钥来源抽象为可插拔 KMS 接口（文件 / 环境变量两种内置实现）；`python scripts/rotate_jwt_key.py` 可手工切换。
-- **认证边界**：浏览器请求经 HttpOnly Cookie 携带 JWT，脚本/CLI 可设 `AUTH_TOKENS_IN_BODY=true` 从响应体取 token 走 Bearer（默认关闭，防 XSS 窃取）；旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
+- **认证边界**：浏览器请求经 HttpOnly Cookie 携带 JWT，脚本/CLI 可设 `AUTH_TOKENS_IN_BODY=true` 从响应体取 token 走 Bearer（默认关闭，避免脚本读取令牌）；旧静态 `API_TOKEN` 超级管理员路径已移除，避免绕过 MFA、用户禁用状态与审计。
 - **结构化审计**：`audit_logs` 表记录操作人、动作、目标、详情、结果状态、IP 与 request_id；用户状态/角色、Agent 配置、运行模式变更保存字段级 before/after（敏感字段脱敏），业务对象同样留痕——项目改名（name diff）/删除/所有权转让/ACL 授予与撤销、知识条目删除、本体概念注册、知识整理产出与证据层清空均写入审计链；审计链带哈希链字段（逐条链式摘要，可检测篡改）并支持保留期清理任务，`GET /api/v1/audit-logs` 需 `audit:read` 权限；知识库证据层清空为全库破坏性操作，仅限管理员调用。
 - **角色权限矩阵**：内置 `admin` / `ops_admin` / `biz_admin` / `user` 四类角色；`/api/v1/roles` 的角色增删改与用户角色分配仅 `admin` 可操作，管理员不能修改自己的角色，避免业务管理员自助提权；自定义角色写操作通过 Redis 频道 `iacp:roles:changed` 广播，各 worker 收到后重载进程缓存；`GET /api/v1/users/me` 返回 `permissions`，前端据此控制菜单，用户管理页可在全部可分配角色间调整并撤销 refresh token。
 - **动态权限注册表与 ACL**：权限点与「路径 → 权限」映射已从代码常量迁入数据库，管理员可通过 `/api/v1/admin/permissions`、`/api/v1/admin/path-rules` 在线增删改（Redis 失效广播，无需重启）；项目支持资源级 ACL（`/api/v1/projects/{id}/acl`）：授权指定用户读写、临时授权（带过期时间）、所有权转让，前端提供权限管理页面。
@@ -541,7 +541,7 @@ terraform init && terraform plan                # 先看清规格与费用
 - `terraform/`：VPC / vSwitch / 安全组 / ECS / RDS PostgreSQL 16 / Tair / OSS / NAS，`outputs` 直接给出 `DATABASE_URL`、Tair 密码、OSS 内网 endpoint、NAS 域名。
 - `docker-compose.prod.yml`：web（nginx）+ backend + agents，外部 RDS/Tair，NAS 挂 `/mnt/iacp`。
 - `scripts/preflight.py`：上线前自检（变量完整性、端口连通、OSS/NAS 可写、compose 可解析），`--offline` 仅查变量与文件。
-- **状态如实说明**：本仓库提供 IaC 与生产编排，但**未在真实账号下执行过 `terraform apply`**（无 AK/SK，避免计费），因此「资源已创建」尚无证据；拿到凭据后按 README 第三节执行即可。
+- **执行说明**：本仓库提供 IaC 与生产编排；`terraform apply` 需在真实账号下执行（仓库不包含 AK/SK，避免计费），拿到凭据后按第三节执行即可。
 
 ### 4. Kubernetes（生产编排 + 真实集群验证）
 
@@ -564,7 +564,7 @@ python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/kind.
   探针口径、优雅停机时限、Pod 名与 `/health/live` 的 instance 一致），失败退出码 1，证据可归档。
 - 发布链路由 `.github/workflows/images.yml`（构建推 GHCR，tag `sha-<12>`）与 `deploy-k8s.yml`
   （注入 tag → apply → 等迁移 Job → `rollout status` → 失败回滚）组成，只在配置好 `KUBECONFIG` 的仓库启用。
-- 本轮验证中发现并修复的真实缺陷：`infra-dev` 的 neo4j 因 kubelet 注入 `NEO4J_PORT_7687_TCP_PORT`
+- 本轮验证中发现并修复的真实问题：`infra-dev` 的 neo4j 因 kubelet 注入 `NEO4J_PORT_7687_TCP_PORT`
   被镜像当作配置项解析而启动失败，已在 Pod 上加 `enableServiceLinks: false`；`bitnami/kafka:3.7` 标签已不存在，
   改用官方 `apache/kafka`。这类问题静态 YAML 校验永远发现不了，只能靠真集群暴露。
 - 记录与实际输出见 `docs/文档汇编/16_集群部署验证记录.md`。
@@ -608,7 +608,7 @@ OSS_PREFIX=iacp/
 
 ## 八、说明
 
-- 后端默认数据库为 PostgreSQL，开发环境亦可使用内置 SQLite（`iacp/backend/iacp.db`）。
+- 后端默认数据库为 PostgreSQL；SQLite 仅用于轻量单测（`create_all`），`alembic upgrade head` 需要 PostgreSQL（`ALTER COLUMN` 等不受 SQLite 支持，见 23 号文档）。
 - RAG 模型默认通过 `HF_ENDPOINT=https://hf-mirror.com` 镜像加速下载，海外部署可覆盖该环境变量。
 - 知识库三层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表。
 - 主前端默认运行于 `http://localhost:5173`（含项目 IDE 路由 `/ide`），后端 CORS 默认允许该开发地址（`CORS_ORIGINS` 可覆盖）。

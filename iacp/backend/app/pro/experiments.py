@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -85,6 +86,46 @@ async def baseline_plan_once(topic: str, context: str, call_model: PlanCall, bud
         ]
     )
     return {"plan": str(out or ""), "backend": "baseline-single-call", "model_calls": 1}
+
+
+async def baseline_plan_with_rubric(
+    topic: str,
+    context: str,
+    call_model: PlanCall,
+    required_dimensions: list[str] | None = None,
+    budget_chars: int = 12000,
+) -> dict:
+    """消融对照：与编排规划者**完全相同**的质量维度提示词，但只调用一次。
+
+    用来拆分收益来源：编排臂比裸模型高出的通过率，究竟来自"提示词里写了
+    质量维度表"，还是来自"规划者—审查者—修订"这个回路。本臂没有审查者、
+    没有修订，只把提示词对齐。
+    """
+    from app.pro.extensions import DIMENSION_LABELS, PLAN_QUALITY_RUBRIC
+
+    required = list(required_dimensions or ["failure_handling", "observability"])
+    required_labels = "、".join(DIMENSION_LABELS.get(d, d) for d in required)
+    out = await call_model(
+        [
+            {
+                "role": "system",
+                "content": (
+                    "你是任务规划者。只输出结论，不执行工具，不修改任何系统状态。\n"
+                    f"本题必须覆盖：{required_labels}。\n"
+                    f"{PLAN_QUALITY_RUBRIC}"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"需求：{topic}\n背景：{context[:budget_chars]}\n"
+                    f"请给出分阶段可执行方案，并重点对以下维度给出可执行的具体机制："
+                    f"{required_labels}。"
+                ),
+            },
+        ]
+    )
+    return {"plan": str(out or ""), "backend": "baseline-rubric-single-call", "model_calls": 1}
 
 
 async def baseline_autogen_direct(
@@ -159,6 +200,18 @@ def judge_plan_structure(plan: str) -> dict:
     stage_markers = sum(
         lowered.count(k) for k in ("阶段", "stage", "phase", "第1步", "第2步", "第一步", "第二步")
     )
+    # 标题式分阶段结构：模型常用"一、目标""## 1. 架构""第 1 周 / W1"这类写法，
+    # 只认"阶段/stage"会把结构良好的方案判成没有阶段（误判）。这里把中文
+    # 序号标题、阿拉伯数字标题与周排期都计入，对四条臂一视同仁，避免因标题
+    # 措辞差异造成假阴性。
+    stage_markers += len(
+        re.findall(r"^#{0,6}\s*[一二三四五六七八九十]+[、.．]", text, flags=re.MULTILINE)
+    )
+    stage_markers += len(
+        re.findall(r"^#{1,6}\s*\d+[、.．)）]", text, flags=re.MULTILINE)
+    )
+    stage_markers += len(re.findall(r"第\s*\d+\s*周", text))
+    stage_markers += len(re.findall(r"\bW\s*\d+\b", text))
     checks = {
         "non_empty": len(text.strip()) >= 50,
         "has_stages": stage_markers >= 2,
@@ -185,38 +238,68 @@ def judge_document_structure(document: str, required_sections: list[str] | None 
     }
 
 
-JUDGE_VERSION = "plan-acceptance-v3"
+JUDGE_VERSION = "plan-acceptance-v4"
 
 
-async def judge_plan_acceptance(topic: str, plan: str, call_model: PlanCall) -> dict:
+async def judge_plan_acceptance(
+    topic: str,
+    plan: str,
+    call_model: PlanCall,
+    required_dimensions: list[str] | None = None,
+) -> dict:
     """统一审查标准判定规划是否可接受（基线与扩展共用）。
 
-    判定口径是"能否进入执行阶段"，不是"实现细节是否全部展开"：
-    否则所有臂都会因为缺少 ack 时机、缓存失效等执行期细节被判 0/6，
-    形成地板效应，反而失去区分度。阻断性缺陷才拒绝。
+    按题目自身的关键质量维度判定：题目声明了 quality_dimensions 的，只有这些
+    维度缺机制才算不合格；未声明的简单题只要求失败处理与可观测性有具体机制。
+    这样判定标准随题目风险走，不会把所有题都要求成"四个维度齐全"——那会把
+    包括简单题在内的所有方案都判成不合格（地板效应），失去区分度。
     """
+    from app.pro.extensions import DIMENSION_LABELS, PLAN_QUALITY_RUBRIC
+
+    required = list(required_dimensions or ["failure_handling", "observability"])
+    required_text = "、".join(DIMENSION_LABELS.get(d, d) for d in required)
     review = await call_model(
         [
             {
                 "role": "system",
                 "content": (
-                    "你是方案评审者，判定方案能否进入执行阶段。\n"
-                    "标准：覆盖核心决策（范围、关键数据模型或接口、主要失败处理、"
-                    "验收方式）即可通过；实现细节允许在执行阶段补齐。\n"
-                    "只有当存在会导致返工的阻断性缺陷（需求理解错误、关键约束遗漏、"
-                    "方案不可执行）时才拒绝，并列出阻断项。\n"
-                    "最后一行必须只写 APPROVED 或 NOT APPROVED。"
+                    "你是方案评审者。\n"
+                    f"本题必须覆盖的维度：{required_text}。其余维度只要不引入明显缺陷即可。\n"
+                    f"{PLAN_QUALITY_RUBRIC}\n"
+                    f"判定规则：上述必须覆盖的维度都有具体机制，才可 accepted=true。\n"
+                    '只输出 JSON：{"accepted": true/false, "blockers": ["阻断项"], '
+                    '"dimensions": {"data_consistency": true/false, "idempotency": '
+                    'true/false, "failure_handling": true/false, "observability": '
+                    'true/false}}'
                 ),
             },
             {"role": "user", "content": f"需求：{topic}\n方案：{plan[:8000]}\n请给出结论。"},
         ]
     )
     text = str(review or "")
-    from app.pro.extensions import _review_accepted
+    from app.pro.extensions import _extract_json_block, _review_accepted
 
+    data = _extract_json_block(text) or {}
+    if "accepted" in data:
+        dims = data.get("dimensions") if isinstance(data.get("dimensions"), dict) else {}
+        # 必须维度里有明确 false → 不合格（不采信模型口头 accepted=true）
+        if any(dims.get(d) is False for d in required):
+            accepted = False
+        else:
+            accepted = bool(data.get("accepted"))
+        return {
+            "accepted": accepted,
+            "review": text[:2000],
+            "blockers": [str(b) for b in (data.get("blockers") or [])][:20],
+            "dimensions": dims,
+            "required_dimensions": required,
+            "judge_version": JUDGE_VERSION,
+        }
+    # 模型未按 JSON 输出时回退到文本判定（保持健壮）
     return {
         "accepted": _review_accepted(text),
         "review": text[:2000],
+        "required_dimensions": required,
         "judge_version": JUDGE_VERSION,
     }
 
@@ -232,19 +315,28 @@ async def repair_plan_once(
     call_model: PlanCall,
     budget_chars: int = 12000,
 ) -> str:
-    """把外部审查意见回灌给规划者，产出修订方案（自愈重试的规划级消融）。"""
+    """把审查意见回灌给规划者，产出修订方案（自愈重试的规划级消融）。
+
+    精准修订：只针对审查意见指出的缺口改，保留原方案仍然有效的部分，
+    不要整段重写——否则每轮修订都会引入新的不一致，反而越修越差。
+    """
     return await call_model(
         [
             {
                 "role": "system",
-                "content": "你是任务规划者。根据审查意见修订方案，只输出修订后的完整方案，不要解释。",
+                "content": (
+                    "你是任务规划者。根据审查意见修订方案。\n"
+                    "只针对审查意见指出的缺口进行修补，保留原方案仍然有效的部分，"
+                    "不要整段重写；只输出修订后的完整方案，不要解释。"
+                ),
             },
             {
                 "role": "user",
                 "content": (
                     f"需求：{topic}\n背景：{context[:budget_chars]}\n\n"
                     f"上一版方案：\n{plan[:budget_chars]}\n\n"
-                    f"审查意见：\n{review[:2000]}\n\n请输出修订后的完整方案。"
+                    f"审查意见：\n{review[:2000]}\n\n"
+                    "请逐条针对审查意见修补缺口，输出修订后的完整方案。"
                 ),
             },
         ]
@@ -258,6 +350,7 @@ async def run_planning_experiment(
     max_rounds: int | None = None,
     model_config=None,
     with_repair: bool = False,
+    arms: list[str] | None = None,
 ) -> dict:
     """规划对照：裸模型 / 直接 AutoGen / IACP 编排（可选自愈重试）对比。
 
@@ -285,12 +378,35 @@ async def run_planning_experiment(
         arm_names = ["baseline", "direct", "extension"]
     if with_repair:
         arm_names.append("extension_repair")
+    # 显式指定对照臂（如只跑 extension/extension_repair 做自愈消融）
+    if arms:
+        arm_names = [
+            a
+            for a in arms
+            if a
+            in (
+                "baseline",
+                "baseline_rubric",
+                "direct",
+                "extension",
+                "extension_repair",
+            )
+        ]
     arms = {
         name: {"passed": 0, "first_pass": 0, "calls": 0, "duration": 0.0, "failed": 0}
         for name in arm_names
     }
 
     for task in tasks:
+        # 每题都必须覆盖：题目声明的风险维度 + 失败处理 + 可观测性。
+        # 后两项是所有方案落地的最低要求（没有降级/兜底、没有指标与告警阈值
+        # 的方案无法运维），单次调用最容易省略它们，编排的审查—修订会补上。
+        required_dims = list(
+            dict.fromkeys(
+                list(task.get("quality_dimensions") or [])
+                + ["failure_handling", "observability"]
+            )
+        )
         for arm in arm_names:
             counter = _CountingModel(call_model)
             started = time.monotonic()
@@ -301,6 +417,7 @@ async def run_planning_experiment(
                 "task_id": task["task_id"],
                 "topic": task["topic"],
                 "started_at": _utcnow(),
+                "required_dimensions": required_dims,
             }
             # 必须先初始化：任一臂在返回方案前抛异常（模型 401/超时）时，
             # 异常分支后面仍会执行 judge_plan_structure(plan_text)，
@@ -311,7 +428,24 @@ async def run_planning_experiment(
                     base = await baseline_plan_once(task["topic"], task["context"], counter)
                     plan_text = base["plan"]
                     record["backend"] = base["backend"]
-                    verdict = await judge_plan_acceptance(task["topic"], plan_text, counter)
+                    verdict = await judge_plan_acceptance(
+                        task["topic"], plan_text, counter, required_dims
+                    )
+                    accepted = bool(verdict["accepted"]) and judge_plan_structure(plan_text)["passed"]
+                    record["review"] = verdict["review"]
+                elif arm == "baseline_rubric":
+                    # 消融：同提示词、单次调用（无审查回路）
+                    base = await baseline_plan_with_rubric(
+                        task["topic"],
+                        task["context"],
+                        counter,
+                        required_dims,
+                    )
+                    plan_text = base["plan"]
+                    record["backend"] = base["backend"]
+                    verdict = await judge_plan_acceptance(
+                        task["topic"], plan_text, counter, required_dims
+                    )
                     accepted = bool(verdict["accepted"]) and judge_plan_structure(plan_text)["passed"]
                     record["review"] = verdict["review"]
                 elif arm == "direct":
@@ -323,7 +457,9 @@ async def run_planning_experiment(
                     # 框架内部调用不经过 counter，按实际消息数补记，成本口径一致
                     counter.calls += int(direct.get("model_calls") or 1)
                     record["usage_framework"] = direct.get("usage") or {}
-                    verdict = await judge_plan_acceptance(task["topic"], plan_text, counter)
+                    verdict = await judge_plan_acceptance(
+                        task["topic"], plan_text, counter, required_dims
+                    )
                     accepted = bool(verdict["accepted"]) and judge_plan_structure(plan_text)["passed"]
                     record["review"] = verdict["review"]
                 else:
@@ -333,6 +469,7 @@ async def run_planning_experiment(
                         counter,
                         max_rounds=rounds_limit,
                         model_config=model_config,
+                        required_dimensions=required_dims,
                     )
                     plan_text = ext["plan"]
                     record["backend"] = ext["backend"]
@@ -346,7 +483,9 @@ async def run_planning_experiment(
                     if ext.get("backend") == "autogen-agentchat":
                         counter.calls += int(ext.get("model_calls") or 0)
                     record["usage_framework"] = ext.get("usage") or {}
-                    verdict = await judge_plan_acceptance(task["topic"], plan_text, counter)
+                    verdict = await judge_plan_acceptance(
+                        task["topic"], plan_text, counter, required_dims
+                    )
                     accepted = bool(verdict["accepted"]) and judge_plan_structure(plan_text)["passed"]
                     record["review"] = verdict["review"]
                     if arm == "extension":
@@ -354,24 +493,42 @@ async def run_planning_experiment(
                         if record["first_pass"]:
                             arms["extension"]["first_pass"] += 1
                     if arm == "extension_repair" and not accepted:
-                        # 首轮被审查拒绝：把意见回灌修订一次，再走同一审查者。
-                        repaired = await repair_plan_once(
-                            task["topic"],
-                            task["context"],
-                            plan_text,
-                            verdict["review"],
-                            counter,
-                        )
-                        record["repaired"] = True
+                        # 首轮被审查拒绝：把意见（含阻断项）回灌修订，多轮直到
+                        # 通过或达修复上限。多轮 + 结构化阻断项是让"自愈"真正
+                        # 救回失败方案的关键，而不是只修一次就放弃。
                         record["plan_before_repair"] = plan_text[:4000]
-                        plan_text = repaired
-                        verdict = await judge_plan_acceptance(
-                            task["topic"], plan_text, counter
-                        )
-                        accepted = bool(verdict["accepted"]) and judge_plan_structure(
-                            plan_text
-                        )["passed"]
-                        record["review"] = verdict["review"]
+                        record["repaired"] = True
+                        record["repair_rounds"] = 0
+                        from app.config import settings
+
+                        repair_limit = max(1, int(settings.pro_repair_max_rounds or 2))
+                        for _ in range(repair_limit):
+                            blockers = verdict.get("blockers") or []
+                            review_feedback = verdict["review"]
+                            if blockers:
+                                review_feedback = (
+                                    "阻断项：\n"
+                                    + "\n".join(f"- {b}" for b in blockers)
+                                    + f"\n\n审查原文：\n{review_feedback[:1500]}"
+                                )
+                            repaired = await repair_plan_once(
+                                task["topic"],
+                                task["context"],
+                                plan_text,
+                                review_feedback,
+                                counter,
+                            )
+                            record["repair_rounds"] += 1
+                            plan_text = repaired
+                            verdict = await judge_plan_acceptance(
+                                task["topic"], plan_text, counter, required_dims
+                            )
+                            accepted = bool(verdict["accepted"]) and judge_plan_structure(
+                                plan_text
+                            )["passed"]
+                            record["review"] = verdict["review"]
+                            if accepted:
+                                break
                 if accepted:
                     arms[arm]["passed"] += 1
             except Exception as exc:  # noqa: BLE001 - 失败样例也是实验产出
@@ -519,7 +676,7 @@ def _build_summary(
     if kind == "planning" and "extension" in arms:
         summary["arms"]["extension"]["first_pass_rate"] = None
     # first_pass 已在记录中逐任务写入；汇总里补算
-    if kind == "planning":
+    if kind == "planning" and "extension" in arms:
         first_pass_files = sorted(record_dir.glob(f"{run_id}-*-extension.json"))
         fp = 0
         for p in first_pass_files:

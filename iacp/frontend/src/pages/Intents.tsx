@@ -189,7 +189,13 @@ export default function Intents() {
       const name = createNew ? newProjectName.trim() : undefined;
       const result = await intentApi.submit(userInput.trim(), projectId, name);
       if (result.status === 'failed' || !result.parsed) {
-        const text = '意图解析失败，请修改描述后重试';
+        // 后端已把真实失败原因写进 parsed.error（如"5 个模型全部调用失败 →
+        // Deepseek-Flash: 400 不支持的模型名"）。直接展示，省得用户只能看到
+        // 笼统的"请修改描述后重试"，误以为是自己描述的问题。
+        const detail = (result.parsed as { error?: string } | undefined)?.error;
+        const text = detail
+          ? `意图解析失败：${detail.length > 300 ? `${detail.slice(0, 300)}…` : detail}`
+          : '意图解析失败，请修改描述后重试';
         setExecutionResult({ type: 'error', text });
         message.error(text);
         return;

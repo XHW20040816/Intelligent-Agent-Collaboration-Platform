@@ -1,6 +1,6 @@
-{
-  "generated_at": "2026-12-05T00:35:18",
-  "instance": "iacp-api-5777c78d8c-5m6m9",
+﻿{
+  "generated_at": "2026-12-07T11:06:27",
+  "instance": "iacp-api-69c5c9759d-sw42q",
   "total": 14,
   "passed": 14,
   "ok": true,
@@ -38,7 +38,7 @@
     {
       "name": "probe_model_registered",
       "ok": true,
-      "detail": "agent=e3314069 base_url=http://mock-llm:8000/v1 model=mock-chat"
+      "detail": "agent=8ee4016f base_url=http://mock-llm:8000/v1 model=mock-chat"
     },
     {
       "name": "model_config_resolved",
@@ -58,17 +58,17 @@
     {
       "name": "crewai_document",
       "ok": true,
-      "detail": "pipeline=crewai crewai_enabled=True stages=4 chars=36 degraded=- 耗时=0.4s"
+      "detail": "pipeline=crewai crewai_enabled=True stages=4 chars=276 degraded=- 耗时=0.4s"
     },
     {
       "name": "langgraph_execution",
       "ok": true,
-      "detail": "task=5ab0e0bc graph_backend=langgraph 终态=completed done=True state_version=1 图节点数=10 返回值={\"status\": \"completed\", \"backend\": \"langgraph\"}"
+      "detail": "task=3818976e graph_backend=langgraph 终态=completed done=True state_version=1 图节点数=10 返回值={\"status\": \"completed\", \"backend\": \"langgraph\"}"
     },
     {
       "name": "neo4j_write",
       "ok": true,
-      "detail": "status=ok 节点 4→5 关系数=1 concept=probe:engines:e18b705c"
+      "detail": "status=ok 节点 3→4 关系数=1 concept=probe:engines:bf81ac13"
     },
     {
       "name": "kafka_bus_backend",

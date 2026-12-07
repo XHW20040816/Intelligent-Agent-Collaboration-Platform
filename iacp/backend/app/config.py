@@ -1,3 +1,4 @@
+import glob
 import os
 import sys
 from urllib.parse import urlparse
@@ -8,9 +9,9 @@ from pydantic_settings import BaseSettings
 # HuggingFace 端点与缓存目录只在这里决定一次。embedding.py 与 rag.py 原来各写
 # 一个 os.environ.setdefault，谁先被导入谁生效：先导入 embedding 就会把 rag 设的
 # 镜像站覆盖回官方域名，表现为"模型下载卡住/超时"随机出现。
-# 国内 ECS 建议在部署环境显式设 HF_ENDPOINT=https://hf-mirror.com，或把模型
-# 预热到 HF_HOME 后置 HF_HUB_OFFLINE=1。
-os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
+# 默认走镜像站：huggingface.co 在国内基本不可达，每次加载嵌入模型都要先对 Hub
+# 发 HEAD 请求并卡满 10s × 重试；需要官方源时显式设 HF_ENDPOINT 覆盖。
+os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 # 缓存目录默认落在 backend/.cache/huggingface（容器内 /app/.cache/huggingface），
 # compose 里把它挂成共享卷：多个 worker 只下载一次模型，不会各自拉一份。
 os.environ.setdefault(
@@ -19,6 +20,17 @@ os.environ.setdefault(
         os.path.join(os.path.dirname(__file__), "..", ".cache", "huggingface")
     ),
 )
+
+# 本地已有完整嵌入模型时强制离线：huggingface_hub 即使命中缓存也会先向 Hub 校验
+# 版本，断网/被墙时每次加载都白等 10s 并刷一堆连接超时日志。缓存缺失时不设，
+# 仍然允许按 HF_ENDPOINT 下载。
+_EMBED_MODEL_DIR = os.path.join(
+    os.environ["HF_HOME"],
+    "hub",
+    "models--sentence-transformers--paraphrase-multilingual-MiniLM-L12-v2",
+)
+if glob.glob(os.path.join(_EMBED_MODEL_DIR, "snapshots", "*", "model.safetensors")):
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 
 class Settings(BaseSettings):

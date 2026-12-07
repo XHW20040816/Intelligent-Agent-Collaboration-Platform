@@ -209,8 +209,8 @@ async def _registered_agent_configs(
     配置失效时每次都先撞一次 401/404。
 
     owner_id 为空时只取全局智能体（owner_id IS NULL，管理员或 Agent 进程
-    注册），不再回落"任意用户配置的第一个"——否则平台级流程会读到别人的
-    密钥，用户之间也能互相借用模型额度。
+    注册）；非空时取"本人私有 + 全局"，本人优先。全局配置是平台默认值，
+    不属于任何普通用户，因此不会读到别人的私有密钥。
     """
     from sqlalchemy import case, or_, select
 
@@ -220,10 +220,17 @@ async def _registered_agent_configs(
     healthy_first = case(
         (or_(Agent.last_error.is_(None), Agent.last_error == ""), 0), else_=1
     )
+    # 本人私有智能体优先；全局智能体（owner_id IS NULL，由管理员或 Agent
+    # 进程注册）作为平台默认兜底。全局配置不属于任何普通用户，用它不算
+    # "借用他人密钥"；若只认本人，管理员把 5 个全局智能体配好后自己提交
+    # 任务反而找不到任何可用模型。
+    mine_first = case((Agent.owner_id == owner_id, 0), else_=1) if owner_id else None
     owner_filter = (
-        Agent.owner_id == owner_id if owner_id else Agent.owner_id.is_(None)
+        or_(Agent.owner_id == owner_id, Agent.owner_id.is_(None))
+        if owner_id
+        else Agent.owner_id.is_(None)
     )
-    result = await db.execute(
+    stmt = (
         select(Agent)
         # 只取"在服"的 Agent：paused（被管理员停用）与 pending（待审核）即使
         # 还留着 model/api_key/base_url，也不能进入兜底链——否则主配置 401/404
@@ -235,8 +242,9 @@ async def _registered_agent_configs(
             Agent.status.notin_(("paused", "pending")),
             owner_filter,
         )
-        .order_by(online_first, healthy_first, Agent.created_at)
     )
+    order = [mine_first] if mine_first is not None else []
+    result = await db.execute(stmt.order_by(*order, online_first, healthy_first, Agent.created_at))
     configs: list[tuple] = []
     for agent in result.scalars().all():
         cfg = resolve_model_config(agent)
@@ -427,11 +435,15 @@ async def chat_completion_with_config(
     """
     candidates = [config, *getattr(config, "fallbacks", [])]
     last_error: Exception | None = None
+    failures: list[str] = []
     for index, candidate in enumerate(candidates):
         try:
             result = await _call_once(candidate, messages, temperature, profile)
         except Exception as exc:  # noqa: BLE001 - 需要尝试后续候选
             last_error = exc
+            # 记录每个候选的失败原因：全部失败时把摘要抛给调用方，前端才能
+            # 显示"是模型名不对还是密钥失效"，而不是笼统的"解析失败"。
+            failures.append(f"{candidate.model}: {_short_error(exc)}")
             logger.warning(
                 f"[LLM] 模型调用失败（{candidate.provider}/{candidate.model}）: {exc}"
             )
@@ -439,12 +451,22 @@ async def chat_completion_with_config(
             if index + 1 < len(candidates):
                 logger.warning("[LLM] 切换到下一个候选 Agent")
                 continue
+            if failures:
+                raise RuntimeError(
+                    f"{len(failures)} 个模型全部调用失败 → " + "；".join(failures[:4])
+                ) from last_error
             raise
         # 调用成功后解除失效标记：用户修好密钥/模型后不必重启进程才恢复优先级
         if candidate.agent_id:
             _bad_agent_ids.discard(candidate.agent_id)
         return result
     raise last_error or RuntimeError("没有可用的模型配置")
+
+
+def _short_error(error: Exception) -> str:
+    """把供应商返回压成一行，用于错误提示（保留状态码与首句原因）。"""
+    text = " ".join(str(error).split())
+    return text[:160]
 
 
 async def _chat_openai(

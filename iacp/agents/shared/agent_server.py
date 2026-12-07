@@ -567,6 +567,41 @@ def _file_marker_from_text(text: str) -> str:
     return ""
 
 
+def _split_by_file_marker(raw: str) -> dict[str, str]:
+    """按 `### file: path` 标记把整段输出切成多文件（适用于没有代码围栏的情况）。
+
+    模型经常不写 ``` 围栏，只用标记分段；不切分的话整段会被当成一个文件，
+    项目里就会出现一个塞满 tests/ 全部内容的 `4.py`。
+    """
+    files: dict[str, str] = {}
+    current = ""
+    buf: list[str] = []
+
+    def flush() -> None:
+        nonlocal current, buf
+        if current and buf:
+            text = "\n".join(buf).strip()
+            if text:
+                files[current] = text
+        current, buf = "", []
+
+    for line in raw.splitlines():
+        stripped = line.strip()
+        marker_path = ""
+        for prefix in FILE_MARKER_PREFIXES:
+            if stripped.lower().startswith(prefix):
+                marker_path = stripped.split(":", 1)[1].strip()
+                break
+        if marker_path:
+            flush()
+            current = marker_path
+            continue
+        if current:
+            buf.append(line)
+    flush()
+    return files
+
+
 def _json_output(raw: str) -> dict | None:
     """从 LLM 响应里提出 `{"files": ...}` / `{"code": ...}` 形式的 JSON 产物。
 
@@ -628,6 +663,14 @@ def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") 
             return {"review": raw}
         if agent_type == "doc_agent":
             return {"documentation": raw}
+
+    # 没有代码围栏、只用 `### file: path` 分段的输出：按标记切成多文件，
+    # 否则整段会被当成单个文件写出（tests/ 的内容全塞进一个 4.py）
+    if "```" not in raw:
+        segments = _split_by_file_marker(raw)
+        if segments:
+            segments["_language"] = fallback_language
+            return {"files": segments, "language": fallback_language}
 
     # 解析多代码块
     if "```" in raw:

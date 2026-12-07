@@ -22,6 +22,8 @@ chroma_db/
 *.zip
 *.bak
 *.db.bak.*
+# filter-repo 等工具生成的历史备份包（本地保留，避免误提交大文件）
+*.bundle
 
 # ── 技能库上游源码：seed_skills.py 只读各技能的 SKILL.md ─────────────
 # pptxgenjs 曾整包 vendored（46MB，含演示视频/图片/构建脚本），运行时

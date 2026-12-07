@@ -5,16 +5,18 @@
 # 用途二：安装可选 Pro 依赖（requirements-pro.txt）时作为约束，避免 Pro 的
 #         传递依赖把基础包抬到未经验证的大版本。
 #
-# 注意：Pro 依赖（尤其是 langchain-core==0.3.80）要求 packaging<26，与最新
-# 基础传递依赖存在冲突，因此 Pro 依赖暂不做哈希锁定；只在显式启用
-# INSTALL_PRO_EXTRAS=1 时按本文件约束安装。
+# 注意：Pro 依赖不做哈希锁定，只在显式启用 INSTALL_PRO_EXTRAS=1 时按本文件
+# 约束安装。pydantic / aiosqlite 取 crewai 1.x 可接受的版本（2.12.5 /
+# 0.21.0），因为同一文件也用于 Pro 安装，2.13.4 / 0.22.1 会与 crewai 冲突；
+# 基础镜像当前仍由 requirements.lock 锁定 2.13.4，下次重生成锁文件时会
+# 跟随本约束降到 2.12.5，必须重跑全量回归后再发布。
 fastapi==0.136.1
 uvicorn==0.47.0
 SQLAlchemy==2.0.49
 asyncpg==0.31.0
 psycopg2-binary==2.9.12
 alembic==1.18.4
-pydantic==2.13.4
+pydantic==2.12.5
 pydantic-settings==2.14.2
 openai==2.37.0
 httpx==0.28.1
@@ -23,13 +25,17 @@ sentence-transformers==5.6.0
 # transformers 4.x（≤4.57.6）有 9 个未修复 CVE 且 4.x 分支不再发版；
 # 5.x 为唯一修复线。st 5.6.0 允许 transformers>=4.41,<6.0.0，选 5.26.0。
 transformers==5.26.0
+# litellm 1.110.0 起允许 huggingface-hub<3；1.105.x 的 <2 与 transformers 5.x
+# 的 >=2.4 直接冲突，会让 API 在 import 阶段就失败。这里显式钉住基础锁里的
+# 2.6.0，防止安装 Pro 依赖时被传递依赖重新解析回 1.x。
+huggingface-hub==2.6.0
 faiss-cpu==1.14.3
 chromadb==1.5.9
 loguru==0.7.3
 pytest==9.0.3
 pytest-asyncio==1.3.0
 pytest-cov==7.1.0
-aiosqlite==0.22.1
+aiosqlite==0.21.0
 pillow==13.0.0
 PyYAML==6.0.3
 python-multipart==0.0.32

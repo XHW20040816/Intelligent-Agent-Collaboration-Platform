@@ -1,14 +1,14 @@
 {
-  "checked_at": "2026-12-05T09:22:35.208976+00:00",
+  "checked_at": "2026-12-07T07:03:57.195783+00:00",
   "namespace": "iacp",
   "scenario": "orchestrator",
-  "passed": 18,
-  "failed": 2,
+  "passed": 20,
+  "failed": 0,
   "checks": [
     {
       "name": "orchestrator.fixture_applied",
       "ok": true,
-      "detail": "configmap/mock-llm-script unchanged\ndeployment.apps/mock-llm unchanged\nservice/mock-llm unchanged",
+      "detail": "configmap/mock-llm-script unchanged\ndeployment.apps/mock-llm unchanged\nservice/mock-llm unchanged\nnetworkpolicy.networking.k8s.io/mock-llm-ingress unchanged",
       "severity": "error"
     },
     {
@@ -20,7 +20,7 @@
     {
       "name": "orchestrator.api_pod_found",
       "ok": true,
-      "detail": "iacp-api-67f95d69b8-mjc9k",
+      "detail": "iacp-api-69c5c9759d-sw42q",
       "severity": "error"
     },
     {
@@ -32,7 +32,7 @@
     {
       "name": "orchestrator.doc_agent_approved",
       "ok": true,
-      "detail": "HTTP 200 offline → online",
+      "detail": "已是 online（无需审批）",
       "severity": "error"
     },
     {
@@ -62,7 +62,7 @@
     {
       "name": "orchestrator.execution_started",
       "ok": true,
-      "detail": "HTTP 200 {\"task_id\":\"4fb761e4-3cfc-44a0-8159-fd1f625f8482\",\"status\":\"started\",\"runtime_profile\":\"pro\",\"execution_id\":\"exec-330c63",
+      "detail": "HTTP 200 {\"task_id\":\"8b21d271-d4dc-46ee-a51e-c5cbc2e16d16\",\"status\":\"started\",\"runtime_profile\":\"pro\",\"execution_id\":\"exec-f3b369",
       "severity": "error"
     },
     {
@@ -74,7 +74,7 @@
     {
       "name": "orchestrator.subtask_completed",
       "ok": true,
-      "detail": "completed=1/1 errors=['自愈成功: agent=3ded4ac9, attempt=0, degraded=True']",
+      "detail": "completed=1/1 errors=['自愈成功: agent=8bb78050, attempt=0, degraded=False']",
       "severity": "error"
     },
     {
@@ -91,20 +91,20 @@
     },
     {
       "name": "orchestrator.crewai_four_stage_calls",
-      "ok": false,
-      "detail": "start 前后 chat/completions 差值 3（8 → 11），四阶段至少 4 次",
+      "ok": true,
+      "detail": "start 前后 chat/completions 差值 6（16 → 22），四阶段至少 4 次",
       "severity": "error"
     },
     {
       "name": "orchestrator.messages_written",
       "ok": true,
-      "detail": "共 4 行，performative={'INFORM': 1, 'REJECT': 1, 'REQUEST': 2}",
+      "detail": "共 2 行，performative={'INFORM': 1, 'REQUEST': 1}",
       "severity": "error"
     },
     {
       "name": "orchestrator.messages_bidirectional",
       "ok": true,
-      "detail": "发送方 3 个：['3ded4ac9-3117-4d2f-961e-5ef336004ccf', 'llm:doc_agent', 'orchestrator-01']",
+      "detail": "发送方 2 个：['8bb78050-13b6-4568-adeb-398c649b9713', 'orchestrator-01']",
       "severity": "error"
     },
     {
@@ -115,15 +115,15 @@
     },
     {
       "name": "orchestrator.probe_exit",
-      "ok": false,
-      "detail": "rc=1 ok=False passed=14/15",
+      "ok": true,
+      "detail": "rc=0 ok=True passed=15/15",
       "severity": "error"
     },
     {
       "name": "orchestrator.state",
       "ok": true,
-      "detail": "{\"user\": {\"id\": \"d579a5cb-e4f9-4580-8667-158b40fc934d\", \"username\": \"e2e_orchestrator_admin\", \"role\": \"admin\", \"created\": false}, \"doc_agent\": {\"id\": \"3ded4ac9-3117-4d2f-961e-5ef336004ccf\", \"name\": \"DocAgent-01\", \"status\": \"online\", \"endpoint\": \"http://iacp-agents:8004\"}, \"intent\": {\"id\": \"8095a4ca-cad1-4729-bf46-fb90de96564f\", \"status\": \"parsed\", \"intent_type\": \"doc_generation\", \"subtasks\": [{\"node_id\": \"1\", \"agent_type\": \"doc_agent\", \"files\": [\"docs/api.md\"]}]}, \"task\": {\"id\": \"4fb761e4-3cfc-44a0-8159-fd1f625f8482\", \"status\": \"completed\", \"runtime_profile\": \"pro\", \"execution_id\": \"exec-330c63ae655847aaa1144e3707667077\", \"engine_version\": \"pro-langgraph-v1\", \"subtasks\": [{\"node_id\": null, \"status\": \"completed\", \"output_keys\": [\"documentation\"], \"output_chars\": 275, \"error\": \"自愈成功: agent=3",
-      "severity": "info"
+      "detail": "{\"user\": {\"id\": \"a6528559-e295-446d-858e-28a5f1502aeb\", \"username\": \"e2e_orchestrator_admin\", \"role\": \"admin\", \"created\": false}, \"doc_agent\": {\"id\": \"8bb78050-13b6-4568-adeb-398c649b9713\", \"name\": \"DocAgent-01\", \"status\": \"online\", \"endpoint\": \"http://iacp-agents:8004\"}, \"intent\": {\"id\": \"a7713d5d-a303-49a4-a590-0224838c0d7e\", \"status\": \"parsed\", \"intent_type\": \"doc_generation\", \"subtasks\": [{\"node_id\": \"1\", \"agent_type\": \"doc_agent\", \"files\": [\"docs/api.md\"]}]}, \"task\": {\"id\": \"8b21d271-d4dc-46ee-a51e-c5cbc2e16d16\", \"status\": \"completed\", \"runtime_profile\": \"pro\", \"execution_id\": \"exec-f3b36965e8e24d85a4278657787ed9fd\", \"engine_version\": \"pro-langgraph-v1\", \"subtasks\": [{\"node_id\": null, \"status\": \"completed\", \"output_keys\": [\"documentation\"], \"output_chars\": 275, \"error\": \"自愈成功: agent=8",
+      "severity": "error"
     }
   ]
 }

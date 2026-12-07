@@ -19,6 +19,30 @@ from loguru import logger
 
 from app.config import settings
 
+# 维度中文名（审查提示词与判定器共用，避免两处各写一份导致口径漂移）
+DIMENSION_LABELS = {
+    "data_consistency": "数据一致性（唯一性/并发/事务边界）",
+    "idempotency": "幂等性（重复投递/重试安全）",
+    "failure_handling": "失败处理（降级/兜底/超时）",
+    "observability": "可观测性（监控指标/日志/告警）",
+}
+
+# 规划质量评分标准：编排内部审查与统一审查者共用同一口径。
+# 关键点是"具体机制才算覆盖、笼统承诺不算"——否则审查者会奖励短而含糊的
+# 方案、惩罚长而具体的方案（细节越多被挑出的缺口越多），把质量差异测反。
+PLAN_QUALITY_RUBRIC = (
+    "质量标准（四个质量维度，必须有可执行的具体机制才算覆盖，笼统承诺不算）：\n"
+    "1) 数据一致性：给出唯一性/并发控制/事务边界的具体机制"
+    "（如独立发号器、原子扣减、条件写、锁粒度）。\n"
+    "2) 幂等性：给出幂等键、去重表或唯一约束等具体设计，"
+    "说明重复投递/重试时如何不重复生效。\n"
+    "3) 失败处理：给出超时、重试、降级/兜底、回滚与补偿的具体策略。\n"
+    "4) 可观测性：给出具体监控指标、日志字段与告警阈值。\n"
+    "判定规则：四个维度都有具体机制、且没有阻断性的需求遗漏 → accepted=true；"
+    "任一维度只有笼统表述（如只写“保证幂等”“做好监控”）→ accepted=false。\n"
+    "判定只看机制是否具体，不因方案篇幅长或细节多而扣分。"
+)
+
 # ─── Neo4j ────────────────────────────────────────────────────────────
 
 _neo4j_driver = None
@@ -490,7 +514,23 @@ def _transcript_from_autogen_messages(messages: list) -> list[dict]:
     return out
 
 
-def _autogen_termination(rounds_limit: int):
+def _review_verdict(content: str, required_dimensions: list[str] | None = None) -> bool:
+    """审查者发言的通过判定：优先解析 JSON 维度表，退回文本判定。
+
+    必须维度里任何一项被标 false 都算不通过，避免"口头 APPROVED、维度表缺项"
+    的自相矛盾输出混过去。
+    """
+    data = _extract_json_block(content or "") or {}
+    if "accepted" in data:
+        dims = data.get("dimensions") if isinstance(data.get("dimensions"), dict) else {}
+        required = list(required_dimensions or [])
+        if any(dims.get(d) is False for d in required):
+            return False
+        return bool(data.get("accepted"))
+    return _review_accepted(content or "")
+
+
+def _autogen_termination(rounds_limit: int, required_dimensions: list[str] | None = None):
     """群聊终止条件：审查者给出**肯定式**通过才结束。
 
     不能直接用 TextMentionTermination("APPROVED")：它只做子串匹配，
@@ -505,6 +545,8 @@ def _autogen_termination(rounds_limit: int):
     from autogen_agentchat.conditions import MaxMessageTermination
     from autogen_agentchat.messages import StopMessage
 
+    required = list(required_dimensions or [])
+
     class _ReviewerApprovedTermination(TerminationCondition):
         def __init__(self) -> None:
             self._terminated = False
@@ -518,7 +560,7 @@ def _autogen_termination(rounds_limit: int):
                 if getattr(message, "source", "") != _AUTOGEN_REVIEWER:
                     continue
                 content = getattr(message, "content", "")
-                if isinstance(content, str) and _review_accepted(content):
+                if isinstance(content, str) and _review_verdict(content, required):
                     self._terminated = True
                     return StopMessage(
                         content="审查者确认通过",
@@ -541,28 +583,44 @@ async def _plan_with_autogen(
     rounds_limit: int,
     budget_chars: int,
     client_factory: Callable[..., object] | None = None,
+    required_dimensions: list[str] | None = None,
 ) -> dict:
     """真实 AutoGen AgentChat：规划者/审查者 RoundRobin 群聊讨论。
 
-    终止条件：审查者给出肯定式通过（复用 ``_review_accepted``）或达到最大
+    终止条件：审查者给出肯定式通过（复用 ``_review_verdict``）或达到最大
     轮次上限（MaxMessageTermination，规划者+审查者各一条记一轮）。
     ``client_factory`` 只为测试注入可回放的模型客户端，生产路径不传。
+    规划者/审查者共用 ``PLAN_QUALITY_RUBRIC``，与统一审查者口径一致。
     """
     from autogen_agentchat.agents import AssistantAgent
     from autogen_agentchat.teams import RoundRobinGroupChat
 
+    required = list(required_dimensions or ["failure_handling", "observability"])
+    required_labels = "、".join(DIMENSION_LABELS.get(d, d) for d in required)
     client = (client_factory or _autogen_model_client)(model_config)
     planner = AssistantAgent(
         _AUTOGEN_PLANNER,
         model_client=client,
-        system_message="你是任务规划者。只输出结论，不执行工具，不修改任何系统状态。",
+        system_message=(
+            "你是任务规划者。只输出结论，不执行工具，不修改任何系统状态。\n"
+            f"本题必须覆盖：{required_labels}。\n"
+            f"{PLAN_QUALITY_RUBRIC}"
+        ),
     )
     reviewer = AssistantAgent(
         _AUTOGEN_REVIEWER,
         model_client=client,
-        system_message="你是审查者。指出方案缺口并给出结论；可接受时输出 APPROVED。",
+        system_message=(
+            "你是审查者。按质量维度审查方案，指出缺口并给出结论。\n"
+            f"本题必须覆盖：{required_labels}。\n"
+            f"{PLAN_QUALITY_RUBRIC}\n"
+            '只输出 JSON：{"accepted": true/false, "dimensions": '
+            '{"data_consistency": true/false, "idempotency": true/false, '
+            '"failure_handling": true/false, "observability": true/false}, '
+            '"diagnosis": "缺口描述", "repair_suggestions": ["修复建议"]}'
+        ),
     )
-    termination = _autogen_termination(rounds_limit)
+    termination = _autogen_termination(rounds_limit, required)
     team = RoundRobinGroupChat([planner, reviewer], termination_condition=termination)
     try:
         result = await team.run(
@@ -590,7 +648,7 @@ async def _plan_with_autogen(
     return {
         "plan": plan_text,
         "rounds": len(reviewer_texts),
-        "accepted": _review_accepted(review_text),
+        "accepted": _review_verdict(review_text, required),
         "backend": "autogen-agentchat",
         "model_calls": len(
             [m for m in messages if getattr(m, "source", "") in (_AUTOGEN_PLANNER, _AUTOGEN_REVIEWER)]
@@ -609,20 +667,33 @@ async def plan_with_review(
     max_rounds: int | None = None,
     budget_chars: int = 12000,
     model_config=None,
+    required_dimensions: list[str] | None = None,
 ) -> dict:
     """规划者/审查者有限轮讨论；只返回结构化方案，不写业务状态。
 
     后端选择：``pro_autogen_enabled`` 且依赖可用且提供模型配置时走真实
     AutoGen AgentChat 群聊；否则走内置确定性「规划—审查—修订」流程。
     真实后端异常时降级回内置流程，并在 ``degraded`` 中记录原因。
+
+    ``required_dimensions`` 是本题必须覆盖的质量维度（来自评测集）；为空时
+    只要求失败处理有具体机制，避免简单题被"四维齐全"的硬标准误杀。
     """
     rounds_limit = max(1, min(max_rounds or settings.pro_autogen_max_rounds, 5))
     context = (context or "")[:budget_chars]
+    required = list(required_dimensions or ["failure_handling", "observability"])
+    required_labels = "、".join(DIMENSION_LABELS.get(d, d) for d in required)
 
     degraded = ""
     if settings.pro_autogen_enabled and autogen_available() and model_config is not None:
         try:
-            result = await _plan_with_autogen(topic, context, model_config, rounds_limit, budget_chars)
+            result = await _plan_with_autogen(
+                topic,
+                context,
+                model_config,
+                rounds_limit,
+                budget_chars,
+                required_dimensions=required_dimensions,
+            )
         except Exception as exc:  # noqa: BLE001 - AutoGen 故障不阻断主链路
             logger.warning(f"[AutoGen] 群聊讨论失败，降级内置规划审查: {exc}")
             degraded = f"autogen degraded: {type(exc).__name__}: {exc}"[:300]
@@ -647,17 +718,53 @@ async def plan_with_review(
             out = await out
         return str(out or "")
 
-    plan = await ask("任务规划者", f"需求：{topic}\n背景：{context}\n请给出分阶段可执行方案。")
+    plan = await ask(
+        "任务规划者",
+        f"需求：{topic}\n背景：{context}\n"
+        f"请给出分阶段可执行方案，并重点对以下维度给出可执行的具体机制：{required_labels}。\n"
+        f"{PLAN_QUALITY_RUBRIC}",
+    )
     rounds = 0
     accepted = False
     model_calls = 1
     for _ in range(rounds_limit):
         review = await ask(
             "审查者",
-            f"需求：{topic}\n方案：{plan}\n请指出缺口并给出结论；可接受时输出 APPROVED。",
+            f"需求：{topic}\n方案：{plan}\n"
+            f"请严格按四个质量维度逐项审查，本题必须覆盖：{required_labels}；"
+            "这些维度缺失或含糊都必须拒绝。\n"
+            f"{PLAN_QUALITY_RUBRIC}\n"
+            '只输出 JSON：{"accepted": true/false, "dimensions": '
+            '{"data_consistency": true/false, "idempotency": true/false, '
+            '"failure_handling": true/false, "observability": true/false}, '
+            '"diagnosis": "缺口描述", "repair_suggestions": ["修复建议"]}',
         )
         rounds += 1
         model_calls += 1
+        data = _extract_json_block(review) or {}
+        if "accepted" in data:
+            dims = data.get("dimensions") if isinstance(data.get("dimensions"), dict) else {}
+            # 必须维度里明确标了 false 就视为未通过，避免审查者口头 accepted=true
+            # 但维度表仍缺项的自相矛盾输出；非必须维度不再强求
+            if bool(data.get("accepted")) and not any(dims.get(d) is False for d in required):
+                accepted = True
+                break
+            # 结构化意见精准回灌：诊断 + 修复建议，规划者只补缺口不整段重写
+            feedback = str(data.get("diagnosis") or "").strip()
+            missing = [DIMENSION_LABELS.get(d, d) for d in required if dims.get(d) is False]
+            if missing:
+                feedback = "未覆盖维度：" + "、".join(missing) + "\n" + feedback
+            suggestions = [str(s) for s in (data.get("repair_suggestions") or [])][:10]
+            if suggestions:
+                feedback += "\n修复建议：\n" + "\n".join(f"- {s}" for s in suggestions)
+            plan = await ask(
+                "任务规划者",
+                f"原方案：{plan}\n审查意见：{feedback}\n"
+                "请只针对上述缺口修补，保留原方案有效部分，输出修订后的完整方案。",
+            )
+            model_calls += 1
+            continue
+        # 模型未按 JSON 输出时回退到文本判定
         if _review_accepted(review):
             accepted = True
             break

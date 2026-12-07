@@ -43,12 +43,23 @@ class TestValidateExecutionResult:
         assert any("关键字" in warning for warning in result.warnings)
 
     async def test_code_agent_error_like_response(self):
+        # 模型返回的是一句错误文本而不是代码：必须判失败触发重跑，
+        # 否则它会被写成 .py 文件，把整个项目打成"编译未通过"。
         result = await validate_execution_result("code_agent", {
             "code": "error: something went wrong during generation",
             "language": "python",
         })
-        assert result.passed
-        assert any("LLM 错误响应" in warning for warning in result.warnings)
+        assert not result.passed
+        assert any("输出不是有效代码" in e for e in result.errors)
+
+    async def test_test_agent_truncated_marker_rejected(self):
+        # 推理模型把 max_tokens 花在思考上时，正文只剩 "<tool_call>" 这类残片
+        result = await validate_execution_result("test_agent", {
+            "tests": "<tool_call>",
+            "language": "python",
+        })
+        assert not result.passed
+        assert any("输出不是有效代码" in e for e in result.errors)
 
     async def test_test_agent_valid(self):
         result = await validate_execution_result("test_agent", {

@@ -23,10 +23,14 @@ def _fake_planning_model(fail_on_call: int | None = None):
         if fail_on_call is not None and state["calls"] >= fail_on_call:
             raise RuntimeError("injected model failure")
         content = str(messages[-1].get("content") or "")
-        if "请指出缺口" in content:
-            return "方案完整，覆盖存储、限流与统计，APPROVED"
+        if "请严格按四个质量维度" in content:
+            return (
+                '{"accepted": true, "diagnosis": "", "repair_suggestions": [], '
+                '"dimensions": {"data_consistency": true, "idempotency": true, '
+                '"failure_handling": true, "observability": true}}'
+            )
         if "请给出结论" in content:
-            return "结论：结构完整，APPROVED"
+            return '{"accepted": true, "blockers": [], "dimensions": {}}'
         return (
             "第1阶段：存储选型与数据模型（阶段一：哈希前缀短链表）\n"
             "第2阶段：限流与统计链路\n第3阶段：上线演练"
@@ -110,10 +114,10 @@ async def test_planning_round_limit_enforced(tmp_path: Path):
 
     async def never_approve(messages: list[dict]) -> str:
         content = str(messages[-1].get("content") or "")
-        if "APPROVED" in str(messages[0].get("content", "")):
-            return "仍有缺口，不予通过"
-        if "请指出缺口" in content or "请给出结论" in content:
-            return "缺口：缺少回滚方案，不予通过"
+        if "请严格按四个质量维度" in content:
+            return '{"accepted": false, "diagnosis": "缺少回滚方案", "repair_suggestions": ["补充回滚"]}'
+        if "请给出结论" in content:
+            return '{"accepted": false, "blockers": ["缺少回滚方案"], "dimensions": {}}'
         return "第1阶段：存储\n第2阶段：限流"
 
     await experiments.run_planning_experiment(never_approve, tmp_path, tasks=[
@@ -157,10 +161,14 @@ async def test_document_experiment_mechanics(tmp_path: Path):
 
 def test_dataset_file_contract():
     ds = experiments.load_datasets()
-    assert ds["dataset_version"] == "exp-ds-v2"
+    assert ds["dataset_version"] == "exp-ds-v3"
     # 7.8：任务集必须包含多轮分歧空间提示
     assert len(ds["planning_tasks"]) >= 3
     assert all("divergence_hint" in t for t in ds["planning_tasks"])
+    # 质量陷阱题必须带 quality_dimensions（判定器按维度审查的依据）
+    quality = [t for t in ds["planning_tasks"] if t["task_id"].startswith("plan-quality-")]
+    assert quality, "评测集必须包含质量陷阱题，否则编排无提升空间"
+    assert all(t.get("quality_dimensions") for t in quality)
     # 7.9：文档任务必须带必需章节（结构校验依据）
     assert all(t.get("required_sections") for t in ds["document_tasks"])
 
@@ -169,6 +177,21 @@ def test_deterministic_judges():
     plan = "第1阶段：完成存储选型与数据模型设计，输出建表语句。\n第2阶段：完成限流与统计链路实现。\n第3阶段：上线演练。"
     assert experiments.judge_plan_structure(plan)["passed"]
     assert not experiments.judge_plan_structure("太短")["passed"]
+    # 中文序号标题同样算分阶段结构（避免因标题措辞造成假阴性）
+    zh_plan = (
+        "## 一、目标与范围\n本方案覆盖多租户短链服务的核心能力。\n"
+        "## 二、技术方案\n存储与限流选型如下。\n"
+        "## 三、关键路径\n按周排期推进。\n"
+    )
+    assert experiments.judge_plan_structure(zh_plan)["passed"]
+    # 阿拉伯数字标题与周排期同样是分阶段结构（编排臂实际使用这种写法）
+    num_plan = (
+        "## 1. 总体架构与数据模型\n存储选型如下。\n"
+        "## 2. 数据一致性机制\n发号器与幂等键如下。\n"
+        "## 3. 失败处理\n超时与降级如下。\n"
+        "## 4. 周计划\nW1 冻结接口，W2 实现核心链路。\n"
+    )
+    assert experiments.judge_plan_structure(num_plan)["passed"]
     doc = experiments.judge_document_structure(
         "# 标题\n## 概述\n" + "内容" * 60, required_sections=["概述"]
     )
@@ -190,7 +213,7 @@ class _FakeModelConfig:
 async def test_plan_with_review_real_autogen_backend(monkeypatch):
     from app.pro import extensions
 
-    async def fake_autogen(topic, context, model_config, rounds_limit, budget_chars):
+    async def fake_autogen(topic, context, model_config, rounds_limit, budget_chars, **kwargs):
         assert model_config is not None
         return {
             "plan": "第1阶段：a\n第2阶段：b",
@@ -397,3 +420,74 @@ async def test_review_failure_plain_text_fallback():
     assert result["backend"] == "builtin-review"
     assert "纯文本诊断" in result["diagnosis"]
     assert result["needs_retry"] is True
+
+
+@pytest.mark.asyncio
+async def test_judge_plan_acceptance_parses_quality_json():
+    """统一审查者 v4：按质量维度输出 JSON，判定器解析 accepted/blockers。"""
+
+    async def json_judge(messages: list[dict]) -> str:
+        return (
+            '{"accepted": true, "blockers": [], "dimensions": '
+            '{"data_consistency": true, "idempotency": true, '
+            '"failure_handling": true, "observability": true}}'
+        )
+
+    verdict = await experiments.judge_plan_acceptance(
+        "t", "第1阶段：a\n第2阶段：b", json_judge
+    )
+    assert verdict["accepted"] is True
+    assert verdict["judge_version"] == "plan-acceptance-v4"
+    assert verdict["dimensions"]["data_consistency"] is True
+
+    async def json_reject(messages: list[dict]) -> str:
+        return '{"accepted": false, "blockers": ["缺幂等"], "dimensions": {"idempotency": false}}'
+
+    verdict2 = await experiments.judge_plan_acceptance("t", "方案", json_reject)
+    assert verdict2["accepted"] is False
+    assert "缺幂等" in verdict2["blockers"]
+
+
+@pytest.mark.asyncio
+async def test_judge_plan_acceptance_falls_back_to_text():
+    """模型未按 JSON 输出时回退到文本判定，保持健壮。"""
+
+    async def text_judge(messages: list[dict]) -> str:
+        return "结论：APPROVED"
+
+    verdict = await experiments.judge_plan_acceptance("t", "方案", text_judge)
+    assert verdict["accepted"] is True
+    assert verdict["judge_version"] == "plan-acceptance-v4"
+
+
+@pytest.mark.asyncio
+async def test_repair_rounds_reach_limit(tmp_path: Path):
+    """统一审查者永拒绝时，extension_repair 多轮修复跑满上限且记录轮数。"""
+
+    async def always_reject(messages: list[dict]) -> str:
+        content = str(messages[-1].get("content") or "")
+        if "请严格按四个质量维度" in content:
+            return (
+                '{"accepted": true, "diagnosis": "", "repair_suggestions": [], '
+                '"dimensions": {"data_consistency": true, "idempotency": true, '
+                '"failure_handling": true, "observability": true}}'
+            )
+        if "请给出结论" in content:
+            return '{"accepted": false, "blockers": ["缺幂等"], "dimensions": {}}'
+        return "第1阶段：存储\n第2阶段：限流"
+
+    await experiments.run_planning_experiment(
+        always_reject,
+        tmp_path,
+        tasks=[{"task_id": "t1", "topic": "x", "context": "y"}],
+        max_rounds=1,
+        with_repair=True,
+    )
+    recs = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in tmp_path.glob("*-extension_repair.json")
+    ]
+    rec = recs[0]
+    assert rec["repaired"] is True
+    assert rec["repair_rounds"] == settings.pro_repair_max_rounds
+    assert rec["accepted"] is False

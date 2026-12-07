@@ -1,0 +1,106 @@
+{
+  "generated_at": "2026-12-07T11:08:02.205425+00:00",
+  "overlay": "d:\\idea项目\\毕设(最终版）\\iacp\\deploy\\k8s\\overlays\\local",
+  "namespace": "iacp",
+  "passed": 16,
+  "total": 16,
+  "ok": true,
+  "checks": [
+    {
+      "name": "api_reachable",
+      "ok": true,
+      "detail": "API Server v1.32.2",
+      "severity": "error"
+    },
+    {
+      "name": "cluster_identified",
+      "ok": true,
+      "detail": "节点数 3，平台标记 未识别（自建/未打标签）",
+      "severity": "error"
+    },
+    {
+      "name": "no_placeholders",
+      "ok": true,
+      "detail": "清单里没有未替换的占位符",
+      "severity": "error"
+    },
+    {
+      "name": "ingress_domain",
+      "ok": true,
+      "detail": "Ingress host=['iacp.example.com']（非 prod overlay，允许占位域名）",
+      "severity": "error"
+    },
+    {
+      "name": "ingress_tls_secret",
+      "ok": true,
+      "detail": "Ingress 未声明 spec.tls（非 prod overlay，不强制 TLS）",
+      "severity": "info"
+    },
+    {
+      "name": "capacity_sufficient",
+      "ok": true,
+      "detail": "可调度节点 3 个，可分配 72.0 核 / 46 GiB；清单 requests 合计 2.6 核 / 5 GiB",
+      "severity": "error"
+    },
+    {
+      "name": "single_pod_fits_node",
+      "ok": true,
+      "detail": "最大单 Pod requests 500m，单节点最大可分配 24000m",
+      "severity": "error"
+    },
+    {
+      "name": "default_storage_class",
+      "ok": true,
+      "detail": "默认 StorageClass=['standard']，清单声明的访问模式=['ReadWriteOnce']",
+      "severity": "error"
+    },
+    {
+      "name": "app_secret_keys",
+      "ok": true,
+      "detail": "iacp-secrets 有 14 个键，缺 无，空值 无",
+      "severity": "error"
+    },
+    {
+      "name": "redis_auth",
+      "ok": true,
+      "detail": "REDIS_URL 未配置认证（生产应使用带 ACL/密码的托管 Redis）",
+      "severity": "info"
+    },
+    {
+      "name": "kafka_tls",
+      "ok": true,
+      "detail": "KAFKA_SECURITY_PROTOCOL=PLAINTEXT，bootstrap=['kafka']（集群内自建：有 SASL 鉴权但链路不加密，数据面仅集群内可达）",
+      "severity": "info"
+    },
+    {
+      "name": "kafka_sasl",
+      "ok": true,
+      "detail": "Kafka 未启用 SASL",
+      "severity": "info"
+    },
+    {
+      "name": "neo4j_secret",
+      "ok": true,
+      "detail": "图已开启，NEO4J_PASSWORD 已配置",
+      "severity": "error"
+    },
+    {
+      "name": "neo4j_mode_consistent",
+      "ok": true,
+      "detail": "自管模式 uri=bolt://neo4j:7687 集群内有 neo4j StatefulSet=True；社区版单副本，丢失后靠 scripts/neo4j_rebuild.py 重建",
+      "severity": "error"
+    },
+    {
+      "name": "migrate_job_not_stuck",
+      "ok": true,
+      "detail": "无残留 Job",
+      "severity": "error"
+    },
+    {
+      "name": "cluster_dns",
+      "ok": true,
+      "detail": "CoreDNS ready 2/2",
+      "severity": "error"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 # Pro 执行面可选依赖（Compose / 生产镜像按需安装；CI 不安装，保持流水线轻量）
 #
 # 安装方式：
-#   pip install -r requirements-pro.txt
+#   pip install -r requirements-pro.txt -c requirements-base-constraints.txt
 # 或构建镜像时：
 #   docker build --build-arg INSTALL_PRO_EXTRAS=1 ...
 #
@@ -9,25 +9,51 @@
 # 需要真实多智能体规划/文档流水线时再单独安装，并在环境变量中显式开启：
 #   PRO_AUTOGEN_ENABLED=true
 #   PRO_CREWAI_ENABLED=true
-# 精确锁定：可选镜像与生产 Worker 行为必须可复现，避免范围版本解析漂移
+# 精确锁定：可选镜像与生产 Worker 行为必须可复现，避免范围版本解析漂移。
+#
+# 2026-12-07 CVE 升级线：
+# - langchain-core / langchain-openai / langgraph / langgraph-checkpoint /
+#   langgraph-sdk / json-repair 升到有修复事件的版本并完成回归；
+# - CrewAI 0.175 精确锁死 litellm==1.74.9 与 json-repair==0.25.2，无法单独升级，
+#   因此升到 1.15.50，并显式安装 litellm；
+# - litellm 1.105.x 要求 huggingface-hub<2.0，而 transformers 5.x 要求 >=2.4，
+#   两者不可共存（镜像里 API 启动时报 ImportError）。1.110.0 是首个放开
+#   huggingface-hub<3 的版本，因此选它；crewai 的 <1.105.4 只写在 litellm
+#   extra 里，本项目不装该 extra，plain crewai 不构成约束；
+# - CrewAI 1.x 要求 pydantic<2.13、aiosqlite~=0.21.0，故
+#   requirements-base-constraints.txt 取 pydantic 2.12.5 / aiosqlite 0.21.0；
+#   基础镜像当前仍按 requirements.lock 的 pydantic 2.13.4（不含 Pro 依赖），
+#   下次重生成锁文件时跟随约束并需重跑全量回归。
+
+# ── 基础版本对齐（Pro 镜像与基础锁文件的重叠项）──────────────────────
+# pydantic / aiosqlite 由 requirements-base-constraints.txt 固定为 crewai 1.x
+# 可接受的 2.12.5 / 0.21.0；其余重叠项直接对齐基础锁。
+pydantic-settings==2.14.2
+openai==2.37.0
+
+# ── 事件总线 / 图投影（Pro Worker 与 Neo4j 同步）────────────────────
 aiokafka==0.11.0
 neo4j==5.26.0
-langgraph==0.2.60
-langchain-core==0.3.80
-# 7.2 Pro 模型统一：模型调用经 LangChain（langchain_openai.ChatOpenAI）
-# 0.3.35 起允许 openai>=1.104,<3，与基础镜像锁定的 openai 2.x 兼容
-langchain-openai==0.3.35
-# AutoGen AgentChat（7.8：Pro LangGraph 规划/审查节点的真实动态讨论）
+
+# ── LangChain / LangGraph（Pro 规划与图执行）────────────────────────
+langgraph==1.2.25
+langgraph-checkpoint==4.3.2
+langgraph-sdk==0.4.14
+langchain-core==1.9.2
+langchain-openai==1.1.14
+
+# ── AutoGen AgentChat（Pro LangGraph 规划/审查节点的真实动态讨论）────
 autogen-agentchat==0.4.9.3
 # [openai] extra 补齐 OpenAIChatCompletionClient 需要的 tiktoken/aiofiles
 autogen-ext[openai]==0.4.9.3
 # 0.4.9+ 自带 AnthropicChatCompletionClient，需显式安装 anthropic SDK
 # 0.49 与 AutoGen 0.4.9 的调用签名兼容；1.x/2.x 移除了 temperature 入参
 anthropic==0.49.0
-# CrewAI（7.9：Pro Doc Agent 内部的真实多阶段文档流水线）
-# 0.175 起 crewai-tools 作为可选 extra，不再强依赖 embedchain（会与 chromadb 1.x 冲突）
-crewai==0.175.0
-# 1.18 起允许 openai>=2，可与基础镜像锁定的 openai 2.x 共存
-instructor==1.18.0
-# crewai 0.175 精确锁定的 LiteLLM 版本
-litellm==1.74.9
+
+# ── CrewAI（Pro Doc Agent 内部的真实多阶段文档流水线）────────────────
+# LLM 走 [litellm] extra；不装 extra，litellm 由本文件显式钉版本。
+crewai==1.15.50
+litellm==1.110.0
+json-repair==0.60.1
+# crewai 1.x 要求 instructor<1.16；项目不直接 import，仅作为依赖满足
+instructor==1.15.4

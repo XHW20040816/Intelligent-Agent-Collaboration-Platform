@@ -22,7 +22,7 @@
 
     kubectl exec -i <api-pod> -n iacp -- python - < scripts/orchestrator_e2e_probe.py
 
-输出 JSON 到 stdout，可直接落成 ``k8s-evidence/orchestrator-e2e.json``。
+输出 JSON 到 stdout，可直接落成 ``k8s-evidence/orchestrator-scenario.json``。
 """
 from __future__ import annotations
 

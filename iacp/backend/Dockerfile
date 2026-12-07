@@ -18,7 +18,8 @@ WORKDIR /app
 # 依赖单独拷贝，利用层缓存：代码改动不触发重装。
 # requirements.lock 含全部传递依赖及 sha256；--require-hashes 会拒绝任何
 # 与锁文件不匹配的包（供应链投毒/镜像源被替换时直接构建失败）。
-COPY requirements.lock requirements-pro.txt requirements-base-constraints.txt ./
+COPY requirements.lock requirements-pro.txt ./
+COPY requirements-base-constraints.txt ./
 # 可选包源：国内直连 pypi.org 时，长下载经常在中途被 TLS 断流，报
 #   SSLError(SSL: UNEXPECTED_EOF_WHILE_READING) 或 "from versions: none"
 # （后者是索引页没取到，不是版本不存在）。
@@ -35,8 +36,8 @@ RUN pip install --no-cache-dir --require-hashes \
     && pip uninstall -y pytest pytest-asyncio pytest-cov iniconfig pluggy >/dev/null 2>&1 || true
 
 # Pro 执行面可选依赖：默认不装（CI/最小镜像），Compose 与生产镜像显式开启。
-# 上游 langchain-core==0.3.80 要求 packaging<26，与基础锁的最新传递依赖冲突，
-# 无法合并成单一哈希锁；因此在已校验的基础镜像之上按“精确版本 + 基础约束”安装。
+# Pro 依赖树与基础锁无法合并成单一哈希锁（crewai 1.x 要求 pydantic<2.13），
+# 因此在已校验的基础镜像之上按“精确版本 + 基础约束”安装。
 ARG INSTALL_PRO_EXTRAS=0
 RUN if [ "$INSTALL_PRO_EXTRAS" = "1" ]; then \
         pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" \

@@ -38,6 +38,9 @@ MIN_CONTENT_LENGTH: dict[str, dict[str, int]] = {
 CODE_KEYWORDS = ["import", "def ", "class ", "from ", "async ", "function", "const ", "let ", "var "]
 TEST_KEYWORDS = ["test_", "def test", "assert", "pytest", "expect("]
 
+# 语法检查只看能可靠判断的语言（syntax_error 内部同样只支持 py/json）
+_LANG_FILE_EXT = {"python": "py", "py": "py", "json": "json"}
+
 
 class ValidationResult:
     """结构化校验结果。"""
@@ -128,18 +131,19 @@ async def validate_execution_result(
                 result.fail("所有文件内容均过短或无实质内容")
 
         # 单文件格式 (兼容旧)
+        _lang = output.get("language") if isinstance(output.get("language"), str) else "python"
         if "code" in output:
             if not isinstance(output["code"], str):
                 result.fail(f"code 字段类型错误: 期望 str, 实际 {type(output['code']).__name__}")
             else:
-                result.merge(_validate_string_content("code", output["code"], agent_type, min_lengths))
+                result.merge(_validate_string_content("code", output["code"], agent_type, min_lengths, _lang))
                 has_content = True
 
         if "tests" in output:
             if not isinstance(output["tests"], str):
                 result.fail(f"tests 字段类型错误: 期望 str, 实际 {type(output['tests']).__name__}")
             else:
-                result.merge(_validate_string_content("tests", output["tests"], agent_type, min_lengths))
+                result.merge(_validate_string_content("tests", output["tests"], agent_type, min_lengths, _lang))
                 has_content = True
 
         if not has_content and "files" not in output:
@@ -185,6 +189,7 @@ def _validate_string_content(
     value: str,
     agent_type: str,
     min_lengths: dict[str, int],
+    language: str = "python",
 ) -> ValidationResult:
     result = ValidationResult()
 
@@ -195,6 +200,17 @@ def _validate_string_content(
 
     min_len = min_lengths.get(key, 0)
     if min_len > 0 and len(stripped) < min_len:
+        # 代码类产物短得离谱时先做语法检查：推理模型把 max_tokens 全花在思考
+        # 上时，正文常常只剩 "###"、"<tool_call>" 这类残片。这种内容一旦落盘，
+        # 整个项目会被判成"编译未通过"，所以必须让节点失败重跑去重生成，
+        # 而不是只给一条 warning 放过去。
+        if agent_type in ("code_agent", "test_agent"):
+            err = syntax_error(f"output.{_LANG_FILE_EXT.get(language.lower(), 'txt')}", stripped)
+            if err:
+                return result.fail(
+                    f"输出不是有效代码: {key} 仅 {len(stripped)} 字符"
+                    f"（{stripped[:40]!r}），{err}"
+                )
         result.warn(f"输出较短: {key} 仅 {len(stripped)} 字符 (阈值 {min_len})")
 
     # 代码类输出特征检测

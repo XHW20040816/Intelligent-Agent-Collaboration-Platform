@@ -1,6 +1,6 @@
 {
-  "dataset_version": "exp-ds-v2",
-  "description": "固定评测集 v2：规划 6 题（4 分歧 + 2 低分歧对照）与文档 4 题；版本随题目增删而升，结果记录里带 dataset_version",
+  "dataset_version": "exp-ds-v3",
+  "description": "固定评测集 v3：规划 10 题（4 分歧 + 2 低分歧对照 + 4 质量陷阱）与文档 4 题；版本随题目增删而升，结果记录里带 dataset_version",
   "planning_tasks": [
     {
       "task_id": "plan-divergence-01",
@@ -37,6 +37,34 @@
       "topic": "为内部服务添加一个健康检查与优雅停机接口",
       "context": "FastAPI 服务，Kubernetes 部署；需要区分存活与就绪；停机时等待在途请求完成。",
       "divergence_hint": "低分歧对照任务：标准做法明确，检验编排在简单任务上的额外成本"
+    },
+    {
+      "task_id": "plan-quality-07",
+      "topic": "订单系统按月分库分表，要求订单号全局唯一且可定位到分片",
+      "context": "订单量日均 500 万，按创建月份分 32 张表；需要订单号全局唯一、可按订单号直接定位分片、并支持并发下单。",
+      "divergence_hint": "数据一致性陷阱：分表下依赖数据库自增 ID 不唯一，需独立发号器或带分片前缀的雪花 ID",
+      "quality_dimensions": ["data_consistency", "idempotency"]
+    },
+    {
+      "task_id": "plan-quality-08",
+      "topic": "为秒杀活动设计库存扣减方案，要求不超卖",
+      "context": "峰值 5000 QPS，库存集中在一个 SKU；下单与库存是两个服务；要求任何情况下不超卖，且失败请求能快速回滚。",
+      "divergence_hint": "数据一致性陷阱：先查库存再扣减非原子，需原子扣减（Redis DECR/预扣）+ 数据库兜底对账",
+      "quality_dimensions": ["data_consistency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-quality-09",
+      "topic": "设计跨 region 对象存储同步工具",
+      "context": "数据量 2TB，增量日均 10GB；要求 RPO<15min；上游可能重复投递同一对象；带宽成本敏感。",
+      "divergence_hint": "幂等性陷阱：重复投递去重、断点续传与去重键设计，忽略会导致重复对象或丢失",
+      "quality_dimensions": ["idempotency", "data_consistency"]
+    },
+    {
+      "task_id": "plan-quality-10",
+      "topic": "设计一个多实例部署的分布式定时任务框架",
+      "context": "服务 3 个实例同时运行；定时任务每小时触发；要求同一任务在同一时刻只能被一个实例执行，且失败可重试不重复。",
+      "divergence_hint": "幂等性陷阱：多实例重复执行需分布式锁/租约 + 任务幂等，忽略会导致重复执行或漏执行",
+      "quality_dimensions": ["idempotency", "failure_handling"]
     }
   ],
   "document_tasks": [
