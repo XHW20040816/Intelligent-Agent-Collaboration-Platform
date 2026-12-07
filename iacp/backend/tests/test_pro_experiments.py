@@ -437,7 +437,7 @@ async def test_judge_plan_acceptance_parses_quality_json():
         "t", "第1阶段：a\n第2阶段：b", json_judge
     )
     assert verdict["accepted"] is True
-    assert verdict["judge_version"] == "plan-acceptance-v4"
+    assert verdict["judge_version"] == "plan-acceptance-v5"
     assert verdict["dimensions"]["data_consistency"] is True
 
     async def json_reject(messages: list[dict]) -> str:
@@ -457,7 +457,7 @@ async def test_judge_plan_acceptance_falls_back_to_text():
 
     verdict = await experiments.judge_plan_acceptance("t", "方案", text_judge)
     assert verdict["accepted"] is True
-    assert verdict["judge_version"] == "plan-acceptance-v4"
+    assert verdict["judge_version"] == "plan-acceptance-v5"
 
 
 @pytest.mark.asyncio
@@ -491,3 +491,45 @@ async def test_repair_rounds_reach_limit(tmp_path: Path):
     assert rec["repaired"] is True
     assert rec["repair_rounds"] == settings.pro_repair_max_rounds
     assert rec["accepted"] is False
+
+
+@pytest.mark.asyncio
+async def test_judge_sees_tail_of_long_plan():
+    """v5：超过 8000 字符的长方案，评审者仍能看到结尾章节（回归 v4 截断）。"""
+    captured: dict[str, str] = {}
+
+    async def call(messages: list[dict]) -> str:
+        captured["content"] = str(messages[-1].get("content") or "")
+        return (
+            '{"accepted": true, "blockers": [], '
+            '"dimensions": {"failure_handling": true, "observability": true}}'
+        )
+
+    plan = "A" * 9000 + "\n## 第五章 告警阈值\nTAIL-OBSERVABILITY"
+    verdict = await experiments.judge_plan_acceptance("t", plan, call)
+    assert verdict["accepted"] is True
+    assert "TAIL-OBSERVABILITY" in captured["content"]
+    assert "全文" in captured["content"]
+
+
+@pytest.mark.asyncio
+async def test_repair_prompt_sees_tail_of_long_plan():
+    """v5：修订提示词不再把长方案截到 12000 字符，结尾缺口仍可见。"""
+    captured: dict[str, str] = {}
+
+    async def call(messages: list[dict]) -> str:
+        captured["content"] = str(messages[-1].get("content") or "")
+        return "修订后的方案"
+
+    plan = "A" * 9000 + "\nTAIL-REPAIR"
+    out = await experiments.repair_plan_once("t", "ctx", plan, "review", call)
+    assert out == "修订后的方案"
+    assert "TAIL-REPAIR" in captured["content"]
+
+
+def test_prompt_text_marks_omission_and_keeps_tail():
+    text = "H" * 100 + "M" * 100 + "T" * 100
+    clipped = experiments._prompt_text(text, 60)
+    assert clipped.startswith("H")
+    assert clipped.endswith("T")
+    assert "中间省略" in clipped

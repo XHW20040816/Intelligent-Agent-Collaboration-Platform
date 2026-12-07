@@ -238,7 +238,25 @@ def judge_document_structure(document: str, required_sections: list[str] | None 
     }
 
 
-JUDGE_VERSION = "plan-acceptance-v4"
+JUDGE_VERSION = "plan-acceptance-v5"
+
+
+def _prompt_text(text: str, limit: int = 60000) -> str:
+    """控制提示词体积，但不静默丢掉长方案结尾。
+
+    v4 曾把方案硬截到 8000 字符，导致超过该长度的方案在“可观测性”等
+    末尾章节上被误判为缺失；v5 默认全文送入（上限 60000 字符），超过上限
+    时保留头尾并显式标注省略字符数，保证结尾章节仍可被评审者看到。
+    """
+    text = str(text or "")
+    if len(text) <= limit:
+        return text
+    head = limit * 7 // 10
+    tail = limit - head
+    return (
+        f"{text[:head]}\n\n...[中间省略 {len(text) - limit} 字符，以下为方案结尾]...\n\n"
+        f"{text[-tail:]}"
+    )
 
 
 async def judge_plan_acceptance(
@@ -273,7 +291,13 @@ async def judge_plan_acceptance(
                     'true/false}}'
                 ),
             },
-            {"role": "user", "content": f"需求：{topic}\n方案：{plan[:8000]}\n请给出结论。"},
+            {
+                "role": "user",
+                "content": (
+                    f"需求：{topic}\n方案（全文 {len(plan)} 字符）：\n"
+                    f"{_prompt_text(plan)}\n请给出结论。"
+                ),
+            },
         ]
     )
     text = str(review or "")
@@ -313,7 +337,7 @@ async def repair_plan_once(
     plan: str,
     review: str,
     call_model: PlanCall,
-    budget_chars: int = 12000,
+    budget_chars: int = 60000,
 ) -> str:
     """把审查意见回灌给规划者，产出修订方案（自愈重试的规划级消融）。
 
@@ -333,8 +357,8 @@ async def repair_plan_once(
             {
                 "role": "user",
                 "content": (
-                    f"需求：{topic}\n背景：{context[:budget_chars]}\n\n"
-                    f"上一版方案：\n{plan[:budget_chars]}\n\n"
+                    f"需求：{topic}\n背景：{_prompt_text(context, budget_chars)}\n\n"
+                    f"上一版方案：\n{_prompt_text(plan, budget_chars)}\n\n"
                     f"审查意见：\n{review[:2000]}\n\n"
                     "请逐条针对审查意见修补缺口，输出修订后的完整方案。"
                 ),
