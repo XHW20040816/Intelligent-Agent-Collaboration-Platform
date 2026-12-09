@@ -5,6 +5,10 @@ def build_dag(subtasks: list[dict], project: dict | None = None) -> TaskDAG:
     nodes = []
     edges = []
     for st in subtasks:
+        try:
+            priority = int(st.get("priority", 3))
+        except (TypeError, ValueError):
+            priority = 3
         node = DAGNode(
             node_id=str(st["node_id"]),
             agent_type=st["agent_type"],
@@ -12,6 +16,8 @@ def build_dag(subtasks: list[dict], project: dict | None = None) -> TaskDAG:
             input_hint=st.get("input_hint", ""),
             dependencies=[str(d) for d in st.get("dependencies", [])],
             files=[str(f) for f in st.get("files", []) if isinstance(f, str)],
+            priority=max(1, min(5, priority)),
+            acceptance=[str(a) for a in st.get("acceptance", []) if isinstance(a, str)],
         )
         nodes.append(node)
         for dep in node.dependencies:

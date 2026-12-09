@@ -31,8 +31,8 @@
 - **意图转译五元组**：将自然语言解析为「目标 / 约束 / 资源 / 优先级 / 验证条件」结构化 JSON，并提取语义上下文（领域、术语、非功能约束、置信度）。
 - **任务编排 DAG**：将子任务构建为有向无环图，自动校验依赖合法性与环检测，按拓扑顺序调度执行。
 - **项目级文件规划**：意图解析同时生成 `project_spec`（文件树、入口点、节点文件归属），检查文件冲突与遗漏，避免多 Agent 产物无法拼接。
-- **沙箱验证与修复**：对生成项目执行编译、静态 import 检查及可选启动验证；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
-- **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信。
+- **沙箱验证与修复**：对生成项目执行编译、静态 import 检查、**项目自带测试（pytest / npm test）**及可选启动验证；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
+- **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信；任务创建时由**集中式能力市场**逐节点发起 `CALL_FOR_PROPOSALS`，在线 Agent 以 `PROPOSE` 提交结构化投标，编排器按类型/能力匹配、语义、负载与成功率执行 `ACCEPT_PROPOSAL / REJECT_PROPOSAL`，允许跨类型中标。边界是集中式合同网式授标，不是 OpenBMB 式自由 IM 群聊。
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
 - **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
@@ -396,13 +396,13 @@ Vite 构建通过 manualChunks + 路由懒加载控制首屏体积：入口 chun
 
 ```bash
 cd iacp/frontend
-npm run lint       # eslint src e2e --max-warnings 30
+npm run lint       # eslint src e2e --max-warnings 0
 npm run lint:fix
 ```
 
 - 配置在 `eslint.config.js`（flat config）：`@eslint/js` + `typescript-eslint` recommended，叠加
   `react-hooks/rules-of-hooks`（error）与 `exhaustive-deps`（warn）。
-- 检查范围为 `src` 与 `e2e`，`--max-warnings 30` 用于控制历史警告阈值；实际结果以当次 lint 输出为准。
+- 检查范围为 `src` 与 `e2e`，`--max-warnings 0`：当前告警为 0，任何新增告警都会让 CI 失败。
 - 可一次执行 `npm run verify`，依次完成 ESLint、Vitest 与生产构建。
 
 ### 端到端测试（Playwright）
@@ -467,8 +467,8 @@ cd iacp/frontend && npm run e2e
 
 | 作业 | 内容 |
 | --- | --- |
-| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests`（pytest-cov 覆盖率门禁 ≥ 55%） |
-| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm run test:coverage`（vitest 覆盖率阈值 18/18/27/18）→ `npm run build` |
+| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests`（pytest-cov 覆盖率门禁 ≥ 60%） |
+| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm run test:coverage`（vitest 覆盖率阈值 27/65/29/27）→ `npm run build` |
 | `deploy-config` | `docker compose config -q` + `python iacp/scripts/validate_manifests.py` 静态校验 Compose/K8s 清单 |
 | `k8s-cluster` | 仅 main 推送/手动：kind 起**真实集群**，构建并导入三个镜像，`kubectl apply -k overlays/local` 后跑 `k8s_verify.py` 断言并归档证据 JSON |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
@@ -562,6 +562,7 @@ python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/kind.
 
 - `k8s_verify.py` 对**运行态**做只读断言（副本就绪、迁移 Job 成功、PVC Bound、Service/NetworkPolicy/HPA 存在、
   探针口径、优雅停机时限、Pod 名与 `/health/live` 的 instance 一致），失败退出码 1，证据可归档。
+  证据默认写入 `k8s-evidence/`；该目录**不随仓库分发**（`.gitignore` 忽略，只保留说明），CI 以 Actions artifact 归档。
 - 发布链路由 `.github/workflows/images.yml`（构建推 GHCR，tag `sha-<12>`）与 `deploy-k8s.yml`
   （注入 tag → apply → 等迁移 Job → `rollout status` → 失败回滚）组成，只在配置好 `KUBECONFIG` 的仓库启用。
 - 本轮验证中发现并修复的真实问题：`infra-dev` 的 neo4j 因 kubelet 注入 `NEO4J_PORT_7687_TCP_PORT`
@@ -616,3 +617,10 @@ OSS_PREFIX=iacp/
 - 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、`writable`，不含路径）；二者不一致时状态为 `degraded`。
 - 项目 IDE 已并入主前端（`/ide`），与其余页面共用同一 HttpOnly Cookie 登录态，不再维护第二套 API/登录/编辑器代码。
 - 已提交到 Git 的历史构建产物（`venv/`、`node_modules/`、`dist/`、`*.db`、`.env`）已移出版本控制，配置文件模板见 `iacp/backend/.env.example`。
+
+---
+
+## 九、许可证
+
+本项目采用 [MIT License](LICENSE)，允许复用、修改与商用，保留版权与许可声明即可。
+

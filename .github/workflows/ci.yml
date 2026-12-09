@@ -65,7 +65,7 @@ jobs:
         working-directory: iacp/backend
         run: >-
           python -m pytest tests --cov=app --cov-report=term
-          --cov-report=xml:coverage.xml --cov-fail-under=${{ vars.COV_FAIL_UNDER || 55 }}
+          --cov-report=xml:coverage.xml --cov-fail-under=${{ vars.COV_FAIL_UNDER || 60 }}
 
   frontend:
     name: 前端 lint / 组件测试 / 构建

@@ -2,6 +2,7 @@
   "name": "iacp-frontend",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,7 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "lint": "eslint src e2e --max-warnings 30",
+    "lint": "eslint src e2e --max-warnings 0",
     "lint:fix": "eslint src e2e --fix",
     "e2e": "playwright test",
     "e2e:ui": "playwright test --ui",

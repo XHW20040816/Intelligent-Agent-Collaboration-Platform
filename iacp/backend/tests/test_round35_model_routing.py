@@ -3,14 +3,12 @@
 覆盖：
 1. 意图解析优先级：环境变量显式配置 > 数据库 Agent（可指定解析专用模型）
 2. search_agents 按 valid_ids 过滤结果（跨类型候选不再混入排序）
-3. _match_best_agent 语义分数 <= 0.3 时退回类型匹配默认顺序
 """
 import pytest
 
 from app.config import settings
 from app.core import agent_discovery
 from app.core.llm_client import resolve_first_agent_config
-from app.services.task_service import _match_best_agent
 
 
 class FakeAgent:
@@ -101,37 +99,3 @@ def test_search_agents_filters_by_valid_ids(monkeypatch):
 
     assert results, "过滤后不应为空"
     assert all(agent_id == "code-1" for agent_id, _ in results)
-
-
-@pytest.mark.asyncio
-async def test_match_best_agent_low_score_falls_back(monkeypatch):
-    """最高语义分数 <= 0.3 时，退回类型匹配默认顺序（第一个候选）。"""
-    a1, a2 = FakeAgent("x1", "first"), FakeAgent("x2", "second")
-
-    def fake_low_score(*args, **kwargs):
-        return [("x2", 0.12), ("x1", 0.05)]
-
-    monkeypatch.setattr(agent_discovery, "search_agents", fake_low_score)
-
-    best = await _match_best_agent(
-        "无关描述", "code_agent", {"code_agent": [a1, a2]}
-    )
-
-    assert best is a1
-
-
-@pytest.mark.asyncio
-async def test_match_best_agent_high_score_uses_semantic_order(monkeypatch):
-    """最高语义分数 > 0.3 时，采用语义排序结果。"""
-    a1, a2 = FakeAgent("x1", "first"), FakeAgent("x2", "second")
-
-    def fake_high_score(*args, **kwargs):
-        return [("x2", 0.85), ("x1", 0.20)]
-
-    monkeypatch.setattr(agent_discovery, "search_agents", fake_high_score)
-
-    best = await _match_best_agent(
-        "高度匹配二号", "code_agent", {"code_agent": [a1, a2]}
-    )
-
-    assert best is a2

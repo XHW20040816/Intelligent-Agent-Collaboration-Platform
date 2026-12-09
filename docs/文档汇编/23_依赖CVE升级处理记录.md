@@ -108,7 +108,7 @@ docker compose run --rm --no-deps --user root --entrypoint sh \
   -e DATABASE_URL=postgresql+asyncpg://iacp:<pwd>@postgres:5432/test_iacp \
   backend -c "pip install -q pytest pytest-asyncio pytest-cov && \
               python -m alembic upgrade head && python scripts/seed_skills.py && \
-              python -m pytest tests -q --cov=app --cov-fail-under=55"
+              python -m pytest tests -q --cov=app --cov-fail-under=60"
 ```
 
 **结论：transformers 5.26.0 / sentence-transformers 5.6.0 升级对全部业务测试无回归；
@@ -164,7 +164,7 @@ chromadb 1.5.9 的 5 个 CVE 在本项目暴露面下不成立，记录为已接
   langchain-openai / langgraph / langgraph-checkpoint / langgraph-sdk /
   json-repair / crewai / instructor）均为 **0 条**；
 - 全量回归：`pytest tests -q` → **722 passed, 1 skipped**；覆盖率门禁
-  `--cov-fail-under=55` → **63.01%**（130s）；
+  `--cov-fail-under=60` → **63.01%**（130s）；
 - 镜像内验证：`pip check` 无冲突，`import app.main` 成功，
   `litellm 1.110.0 / huggingface-hub 2.6.0 / transformers 5.26.0`
   同镜像共存；

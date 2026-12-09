@@ -22,6 +22,10 @@ class Performative(str, Enum):
     SUBSCRIBE = "SUBSCRIBE"
     PROPOSE = "PROPOSE"
     CANCEL = "CANCEL"
+    # 集中式能力市场/组队：征集 → 投标 → 授标/落选
+    CALL_FOR_PROPOSALS = "CALL_FOR_PROPOSALS"
+    ACCEPT_PROPOSAL = "ACCEPT_PROPOSAL"
+    REJECT_PROPOSAL = "REJECT_PROPOSAL"
 
 
 def create_envelope(

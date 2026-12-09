@@ -25,6 +25,10 @@ class DAGNode(BaseModel):
     # 该节点负责创建/修改的项目文件（相对路径）。空列表表示规划未做文件级归属，
     # 执行引擎会退化为"模型自己决定文件名"的旧行为。
     files: list[str] = []
+    # 显式优先级（1-5，5 最高）：拓扑层决定并行边界，层内按 priority 排序。
+    priority: int = 3
+    # 该节点的验收条件；随任务落库，并注入执行提示词供节点自检。
+    acceptance: list[str] = []
 
 
 class DAGEdge(BaseModel):
@@ -47,6 +51,8 @@ class SubTaskResponse(BaseModel):
     description: str
     status: SubTaskStatus
     dependencies: list[str]
+    priority: int = 3
+    acceptance: list[str] = []
     input: dict
     output: Optional[dict] = None
     started_at: Optional[str] = None

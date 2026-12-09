@@ -71,11 +71,6 @@ async def test_task_creation_generates_trace_id(tmp_path, monkeypatch):
         )
         await db.commit()
 
-    async def _no_agent(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(task_service, "_match_best_agent", _no_agent)
-
     async with Session() as db:
         task = await task_service.create_task_from_intent(db, "i-trace", owner_id="u-1")
         assert task.trace_id and task.trace_id.startswith("trace_")

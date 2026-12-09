@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="300" viewBox="0 0 760 300" role="img" aria-label="配对结果分解">
+  <rect width="760" height="300" fill="#ffffff"/>
+  <text x="24" y="26" font-size="14" font-weight="600" fill="#111827">配对结果分解：增量来自哪些样本</text>
+
+  <text x="24" y="76" font-size="12" font-weight="600" fill="#111827">项目级审计</text>
+  <text x="24" y="92" font-size="11" fill="#6b7280">N=30</text>
+  <rect x="170" y="55" width="550" height="44" fill="#e5e7eb"/>
+  <rect x="170" y="55" width="348.3" height="44" fill="#10b981"/>
+  <rect x="518.3" y="55" width="201.7" height="44" fill="#3b82f6"/>
+  <text x="344" y="82" text-anchor="middle" font-size="11" fill="#ffffff">19 两臂都通过</text>
+  <text x="619" y="82" text-anchor="middle" font-size="11" fill="#ffffff">11 仅修复通过</text>
+
+  <text x="24" y="196" font-size="12" font-weight="600" fill="#111827">自愈</text>
+  <text x="24" y="212" font-size="11" fill="#6b7280">N=200</text>
+  <rect x="170" y="175" width="550" height="44" fill="#e5e7eb"/>
+  <rect x="170" y="175" width="242" height="44" fill="#10b981"/>
+  <rect x="412" y="175" width="283.3" height="44" fill="#3b82f6"/>
+  <rect x="695.3" y="175" width="24.7" height="44" fill="#ef4444"/>
+  <text x="291" y="202" text-anchor="middle" font-size="11" fill="#ffffff">88 两臂都成功</text>
+  <text x="553" y="202" text-anchor="middle" font-size="11" fill="#ffffff">103 仅自愈成功</text>
+  <text x="708" y="168" text-anchor="middle" font-size="10" fill="#b91c1c">9 都失败</text>
+
+  <g font-size="10" fill="#374151">
+    <rect x="24" y="252" width="10" height="10" fill="#10b981"/>
+    <text x="40" y="261">两臂都成功/通过</text>
+    <rect x="150" y="252" width="10" height="10" fill="#3b82f6"/>
+    <text x="166" y="261">仅处理臂成功/通过</text>
+    <rect x="300" y="252" width="10" height="10" fill="#ef4444"/>
+    <text x="316" y="261">两臂都失败</text>
+    <rect x="410" y="252" width="10" height="10" fill="#cbd5e1"/>
+    <text x="426" y="261">仅基线成功/通过（本图两行均为 0）</text>
+  </g>
+  <text x="24" y="286" font-size="11" fill="#6b7280">McNemar 只比较蓝/灰不一致对：项目级 b=11、c=0；自愈 b=103、c=0。</text>
+</svg>

@@ -12,20 +12,35 @@ from app.core.project_manifest import (
     undecided_files,
 )
 from app.core.skill_loader import get_skills_system_prompt, strip_skill_triggers
+from app.pro.plan_audit import (
+    audit_project_plan,
+    format_audit_issues,
+    repair_project_plan,
+)
 from app.schemas.intent import IntentType
 
 # 有效的 intent_type 值集合，用于校验和回退
 VALID_INTENT_TYPES = frozenset(t.value for t in IntentType)
 
+# 模型漏写 acceptance 时的按类型兜底：仍然要落库、仍然会进入执行提示词，
+# 不能因为模型偷懒就让“验证条件”退化成空字段。
+_DEFAULT_ACCEPTANCE = {
+    "code_agent": ["负责的文件存在且通过语法检查", "对外接口与项目清单一致"],
+    "test_agent": ["测试文件可运行且全部通过"],
+    "review_agent": ["审查报告包含风险、性能与改进建议"],
+    "doc_agent": ["文档包含接口、参数、返回值与使用示例"],
+    "plan_agent": ["输出包含可执行子任务与依赖关系"],
+}
+
 INTENT_SYSTEM_PROMPT = """你是一个意图解析引擎。用户会用自然语言描述一个软件开发任务。
 你需要将用户的自然语言输入解析为结构化的 JSON。
 
-解析时遵循意图转译五元组：
-- 目标：用户想要实现的最终产出
-- 约束：技术栈、框架、编码规范等限制
-- 资源：可用的智能体类型 (code_agent, test_agent, review_agent, doc_agent)
-- 优先级：各子任务的执行优先级
-- 验证条件：每个子任务的验收标准
+解析时遵循意图转译五元组，每个字段都必须显式出现在 JSON 里：
+- 目标：target_description（最终产出）+ requirements（功能要求）
+- 约束：constraints（技术栈/框架/编码规范）+ semantic_context.constraints（非功能约束）
+- 资源：可用智能体类型 (code_agent, test_agent, review_agent, doc_agent) + project_spec 的语言/框架
+- 优先级：每个子任务的 priority（1-5，5 最高；同一拓扑层按此排序）
+- 验证条件：每个子任务的 acceptance（可逐条检查的验收标准，不能为空）
 
 同时提取语义上下文 (semantic_context)，帮助后续智能体理解领域术语和隐含约束：
 - domain: 软件开发子领域 (如 web_backend, data_engineering, mobile_app, devops, api_design 等)
@@ -54,9 +69,9 @@ INTENT_SYSTEM_PROMPT = """你是一个意图解析引擎。用户会用自然语
     "file_tree": ["app/main.py", "app/models/user.py", "app/api/users.py", "requirements.txt", "tests/test_users.py"]
   },
   "subtasks": [
-    {"node_id": "1", "agent_type": "code_agent", "description": "...", "dependencies": [], "files": ["app/models/user.py", "requirements.txt"]},
-    {"node_id": "2", "agent_type": "code_agent", "description": "...", "dependencies": ["1"], "files": ["app/api/users.py", "app/main.py"]},
-    {"node_id": "3", "agent_type": "test_agent", "description": "...", "dependencies": ["2"], "files": ["tests/test_users.py"]}
+    {"node_id": "1", "agent_type": "code_agent", "description": "...", "dependencies": [], "files": ["app/models/user.py", "requirements.txt"], "priority": 5, "acceptance": ["User 模型可导入", "requirements.txt 包含全部运行依赖"]},
+    {"node_id": "2", "agent_type": "code_agent", "description": "...", "dependencies": ["1"], "files": ["app/api/users.py", "app/main.py"], "priority": 4, "acceptance": ["注册/登录接口返回预期状态码", "入口 app/main.py 可启动"]},
+    {"node_id": "3", "agent_type": "test_agent", "description": "...", "dependencies": ["2"], "files": ["tests/test_users.py"], "priority": 3, "acceptance": ["测试文件可运行且全部通过"]}
   ],
   "confidence": 0.92,
   "semantic_context": {
@@ -120,6 +135,28 @@ def _normalize_subtasks(subtasks) -> list[dict]:
         st["description"] = desc if isinstance(desc, str) else ""
         # 文件归属是项目级生成的前提：规范化路径、去重，非法路径直接丢弃
         st["files"] = normalize_node_files(st.get("files"))
+        # 优先级是显式字段：拓扑层只决定“能不能并行”，层内谁先拿到并发槽
+        # 由 priority 决定。模型不写时给中间值 3。
+        try:
+            priority = int(st.get("priority", 3))
+        except (TypeError, ValueError):
+            priority = 3
+        st["priority"] = max(1, min(5, priority))
+        # 验证条件必须是字符串列表：模型可能写成单条字符串或直接省略。
+        raw_acceptance = st.get("acceptance")
+        if isinstance(raw_acceptance, str):
+            raw_acceptance = [raw_acceptance]
+        if isinstance(raw_acceptance, list):
+            acceptance = [
+                str(item).strip() for item in raw_acceptance if str(item).strip()
+            ]
+        else:
+            acceptance = []
+        st["acceptance"] = acceptance or list(
+            _DEFAULT_ACCEPTANCE.get(
+                st["agent_type"], [f"完成子任务：{st['description']}"]
+            )
+        )
         normalized.append(st)
 
     for st, raw in zip(normalized, [r for r in subtasks if isinstance(r, dict)]):
@@ -130,6 +167,127 @@ def _normalize_subtasks(subtasks) -> list[dict]:
         st["dependencies"] = [d for d in mapped if d and d in valid_ids]
 
     return normalized
+
+
+# 这些缺陷会让“多个节点写同一个文件”或“文件没人写”变成执行期的静默覆盖，
+# 必须在规划阶段闭合；入口点缺失属于可降级警告（执行期还有缺件检查兜底）。
+_AUDIT_BLOCKING_CODES = {
+    "duplicate_file_owner",
+    "unowned_file",
+    "file_not_in_tree",
+    "unknown_dependency",
+    "dependency_cycle",
+    "subtask_no_files",
+    "subtask_missing_acceptance",
+}
+
+
+def _audit_spec(parsed: dict) -> dict:
+    """把意图解析结果适配成 audit_project_plan 需要的 spec 结构。"""
+    spec = dict(parsed.get("project_spec") or {})
+    spec["subtasks"] = [
+        {
+            "id": str(st.get("node_id") or ""),
+            "files": list(st.get("files") or []),
+            "acceptance": list(st.get("acceptance") or []),
+            "depends_on": list(st.get("dependencies") or []),
+        }
+        for st in parsed.get("subtasks") or []
+        if isinstance(st, dict)
+    ]
+    return spec
+
+
+def _apply_audit_repair(parsed: dict, repaired: dict) -> None:
+    """把参考修复器的结果写回意图解析结构（子任务 + project_spec）。"""
+    project = parsed.get("project_spec")
+    if not isinstance(project, dict):
+        project = {}
+        parsed["project_spec"] = project
+    for key in ("language", "framework", "file_tree", "entry_points", "layout"):
+        if key in repaired:
+            project[key] = repaired[key]
+
+    by_id = {
+        str(task.get("id")): task
+        for task in repaired.get("subtasks") or []
+        if isinstance(task, dict)
+    }
+    for st in parsed.get("subtasks") or []:
+        if not isinstance(st, dict):
+            continue
+        fixed = by_id.get(str(st.get("node_id") or ""))
+        if not fixed:
+            continue
+        st["files"] = list(fixed.get("files") or [])
+        st["acceptance"] = list(fixed.get("acceptance") or [])
+        st["dependencies"] = list(fixed.get("depends_on") or [])
+
+
+def _enforce_project_plan(parsed: dict) -> None:
+    """项目级审计—修复：结构性缺陷先修，修不掉的直接阻断解析。
+
+    旧行为只 logger.warning 后继续，执行期两个节点写同一文件时后者覆盖前者。
+    现在把“重复归属 / 孤儿文件 / 未知依赖 / 依赖环 / 缺验收”当作规划阻断项：
+    先跑确定性修复器闭合；仍有阻断项就抛 ValueError，让意图解析失败并留下
+    明确原因，而不是把问题拖到落盘阶段。
+    """
+    spec = _audit_spec(parsed)
+    has_file_plan = bool(
+        spec.get("file_tree")
+        or spec.get("entry_points")
+        or any(task.get("files") for task in spec.get("subtasks") or [])
+    )
+    project = parsed.get("project_spec")
+    if not isinstance(project, dict):
+        project = {}
+        parsed["project_spec"] = project
+    if not has_file_plan:
+        # 兼容旧模型/旧测试：完全没有文件级规划时不强行阻断，但把“未执行
+        # 项目级审计”记录在案，避免把降级路径说成已经审计通过。
+        project["audit"] = {
+            "passed": False,
+            "enforced": False,
+            "issues": [
+                {
+                    "code": "project_spec_missing",
+                    "detail": "模型未提供项目级文件规划，按旧路径执行",
+                    "severity": "warning",
+                }
+            ],
+        }
+        return
+
+    first = audit_project_plan(spec)
+    project["audit"] = {
+        "passed": first["passed"],
+        "enforced": True,
+        "repaired": False,
+        "issues": first["issues"],
+    }
+    if first["passed"]:
+        return
+
+    repaired = repair_project_plan(spec, first)
+    _apply_audit_repair(parsed, repaired)
+    second = audit_project_plan(_audit_spec(parsed))
+    blocking = [
+        issue
+        for issue in second["issues"]
+        if issue.get("code") in _AUDIT_BLOCKING_CODES
+    ]
+    project["audit"] = {
+        "passed": not blocking,
+        "enforced": True,
+        "repaired": True,
+        "issues_before": first["issues"],
+        "issues_after": second["issues"],
+    }
+    if blocking:
+        raise ValueError(
+            "项目级规划审计未通过，已阻断任务创建：\n"
+            + format_audit_issues({"issues": blocking})
+        )
 
 
 async def parse_intent(
@@ -189,9 +347,12 @@ async def parse_intent(
     # 文件级规划：project_spec 缺字段时从子任务反推，保证下游拿到稳定结构
     result["project_spec"] = normalize_project_spec(result)
 
+    # 项目级审计—修复：重复文件归属/孤儿文件/未知依赖/依赖环先修，
+    # 修不掉的直接让本次解析失败，避免执行期静默覆盖。
+    _enforce_project_plan(result)
+
     conflicts = conflict_files(result["subtasks"])
     if conflicts:
-        # 两个节点声明写同一文件，后写的会覆盖先写的 —— 规划阶段就暴露出来
         logger.warning(
             f"[IntentParser] 文件归属冲突: "
             f"{'; '.join(f'{p} <- {nodes}' for p, nodes in list(conflicts.items())[:5])}"

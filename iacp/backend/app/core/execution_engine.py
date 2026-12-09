@@ -374,6 +374,9 @@ async def execute_task(task_id: str, preclaimed: bool = False):
                         agent_type=n.get("agent_type", ""),
                         description=n.get("description", ""),
                         dependencies=list(n.get("dependencies", [])),
+                        files=list(n.get("files", []) or []),
+                        priority=int(n.get("priority", 3) or 3),
+                        acceptance=list(n.get("acceptance", []) or []),
                     )
                     for n in dag_def.get("nodes", [])
                 ]
@@ -409,7 +412,15 @@ async def execute_task(task_id: str, preclaimed: bool = False):
                         await publish_task_status(task_id, "cancelled")
                         return {"status": "cancelled"}
 
-                    level_tasks = [all_subtasks[nid] for nid in level if nid in all_subtasks]
+                    # 同一拓扑层内按显式 priority 从高到低启动：并发槽有限时，
+                    # 高优先级节点先拿到槽；没有 priority 的旧数据按 3 处理。
+                    level_tasks = sorted(
+                        (all_subtasks[nid] for nid in level if nid in all_subtasks),
+                        key=lambda st: (
+                            -int(getattr(st, "priority", 3) or 3),
+                            str(st.node_id or ""),
+                        ),
+                    )
                     for st in level_tasks:
                         if st.status == "pending":
                             st.status = "waiting"
@@ -882,6 +893,23 @@ def _collect_planned(
                 slot = planned.setdefault(
                     rel, {"content": "", "language": lang, "owners": [], "nodes": []}
                 )
+                # 同一路径出现不同内容：不再“后写者覆盖”。保留首份内容只用于
+                # 诊断，落盘阶段会跳过该文件并把项目判 broken，避免静默丢代码。
+                if slot["content"] and slot["content"] != content:
+                    slot["conflict"] = True
+                    conflict_nodes = slot.setdefault(
+                        "conflict_nodes", list(slot.get("nodes") or [])
+                    )
+                    if node not in conflict_nodes:
+                        conflict_nodes.append(node)
+                    if label not in slot["owners"]:
+                        slot["owners"].append(label)
+                    if node not in slot["nodes"]:
+                        slot["nodes"].append(node)
+                    bucket = node_files.setdefault(node, [])
+                    if rel not in bucket:
+                        bucket.append(rel)
+                    continue
                 slot["content"] = content
                 slot["language"] = lang
                 if label not in slot["owners"]:
@@ -993,7 +1021,13 @@ async def _persist_planned(
     phase="node"   节点完成时的增量提交（状态置 building）
     phase="final"  任务结束时的收敛提交（状态由调用方决定）
     """
-    out: dict = {"project": None, "written": [], "conflicts": {}, "report": None}
+    out: dict = {
+        "project": None,
+        "written": [],
+        "conflicts": {},
+        "skipped_conflicts": [],
+        "report": None,
+    }
     if not planned:
         return out
 
@@ -1006,9 +1040,22 @@ async def _persist_planned(
         db, intent, fallback_owner_id=getattr(task, "owner_id", "") or ""
     )
     project_dir = PROJECTS_DIR / project.id
-    conflicts = {p: v["owners"] for p, v in planned.items() if len(v["owners"]) > 1}
+    conflicts = {
+        p: list(v.get("owners") or [])
+        for p, v in planned.items()
+        if len(v.get("owners") or []) > 1 or v.get("conflict")
+    }
     out["project"] = project
     out["conflicts"] = conflicts
+    out["skipped_conflicts"] = [
+        {
+            "path": p,
+            "owners": list(v.get("owners") or []),
+            "nodes": list(v.get("conflict_nodes") or v.get("nodes") or []),
+        }
+        for p, v in planned.items()
+        if v.get("conflict")
+    ]
 
     async with _project_write_lease(project.id):
         # 拿到锁后再读一次项目行：另一个 worker 可能刚提交过一批文件记录，
@@ -1064,6 +1111,15 @@ async def _persist_planned(
 
         file_infos: list[dict] = []
         for rel, slot in sorted(planned.items()):
+            # 规划/运行期发现同一文件有不同内容：拒绝写入，避免“后写者
+            # 静默覆盖先写者”。具体冲突在 _finalize_project 里转成验证失败，
+            # 让项目进入 broken 并触发按节点修复，而不是当作成功。
+            if slot.get("conflict"):
+                logger.error(
+                    f"[ProjectSave] 拒绝写入冲突文件 {rel}："
+                    f"节点 {', '.join(str(n) for n in (slot.get('conflict_nodes') or []))}"
+                )
+                continue
             content = slot["content"]
             try:
                 filepath = _safe_project_path(project_dir, rel)
@@ -1216,7 +1272,36 @@ async def _flush_subtask_output(task_id: str, subtask_id: str) -> None:
             planned, _ = _collect_planned([subtask])
             if not planned:
                 return
-            await _persist_planned(db, task, planned, phase="node")
+            # 增量落盘只允许写"本节点独占"的文件：如果同一路径在 DAG 里
+            # 还被别的节点声明，先不写，交给最终 _collect_planned 做冲突判定。
+            # 否则节点 B 的增量提交会立刻覆盖节点 A 刚写的内容。
+            dag_def = getattr(task, "dag_definition", None)
+            owners_by_file: dict[str, set[str]] = {}
+            if isinstance(dag_def, dict):
+                for n in dag_def.get("nodes") or []:
+                    nid = str(n.get("node_id") or "")
+                    for f in n.get("files") or []:
+                        owners_by_file.setdefault(
+                            normalize_rel_path(str(f)), set()
+                        ).add(nid)
+            allowed: dict = {}
+            for rel, slot in planned.items():
+                owners = owners_by_file.get(normalize_rel_path(rel))
+                if owners and owners != {str(subtask.node_id)}:
+                    logger.warning(
+                        f"[ProjectSave] 节点 {subtask.node_id} 试图写非独占文件 "
+                        f"{rel}（归属 {sorted(owners)}），延迟到最终收敛"
+                    )
+                    continue
+                allowed[rel] = slot
+            if not allowed:
+                return
+            out = await _persist_planned(db, task, allowed, phase="node")
+            if out.get("skipped_conflicts"):
+                logger.error(
+                    f"[ProjectSave] 节点 {subtask.node_id} 产出与其它节点冲突，"
+                    f"已拒绝写入: {[i['path'] for i in out['skipped_conflicts']]}"
+                )
     except Exception as exc:
         logger.warning(f"[ProjectSave] 节点产物落盘失败（不影响任务）: {exc}")
 
@@ -1313,6 +1398,7 @@ async def _finalize_project(db: AsyncSession, task: TaskModel, outcome: str) -> 
         spec = {}
         if isinstance(getattr(task, "dag_definition", None), dict):
             spec = task.dag_definition.get("project") or {}
+        skipped_conflicts = list(persist.get("skipped_conflicts") or [])
 
         # 只有"任务跑完了"才做编译验证：失败任务的半成品本来就不完整，
         # 拿它去编译只会得到一屏必然的错误。
@@ -1323,6 +1409,22 @@ async def _finalize_project(db: AsyncSession, task: TaskModel, outcome: str) -> 
                 language=spec.get("language") or "",
                 entry_points=spec.get("entry_points") or [],
             )
+            if skipped_conflicts:
+                from app.core.sandbox import StageResult
+
+                verify.stages.append(
+                    StageResult(
+                        "ownership",
+                        False,
+                        errors=[
+                            f"文件 {item['path']} 被多个节点写入且内容不一致"
+                            f"（{', '.join(str(n) for n in item.get('nodes') or [])}），"
+                            "已拒绝覆盖写入"
+                            for item in skipped_conflicts[:5]
+                        ],
+                    )
+                )
+                verify.ok = False
             # 缺件检查：规划里声明"某个节点要产出 app/main.py"，结果谁都没写出来。
             # 这种情况 compileall 是过得去的（少一个文件不报错），沙箱会说"验证通过"，
             # 但项目按规划根本起不来——这正是"能跑"最典型的假阳性。
@@ -1356,6 +1458,15 @@ async def _finalize_project(db: AsyncSession, task: TaskModel, outcome: str) -> 
             for node in missing_nodes:
                 if node not in broken_nodes:
                     broken_nodes.append(node)
+            # 冲突文件的责任节点同样进 broken_nodes：修复轮按节点重跑，
+            # 否则项目会一直 broken 但不知道该修谁。
+            for item in skipped_conflicts:
+                for node in item.get("nodes") or []:
+                    if node not in broken_nodes:
+                        broken_nodes.append(node)
+            result["conflict_paths"] = [
+                item["path"] for item in skipped_conflicts
+            ]
             owned = {normalize_rel_path(p): p for p in planned}
             legacy_broken: list[str] = []
             for path in verify.broken_files:
@@ -1411,6 +1522,13 @@ async def _finalize_project(db: AsyncSession, task: TaskModel, outcome: str) -> 
             project.status_detail["missing_entries"] = result["missing_entries"][:5]
             project.status_detail["message"] += (
                 f"；入口文件未生成：{', '.join(result['missing_entries'][:3])}"
+            )
+        if result.get("conflict_paths"):
+            conflicts = list(result["conflict_paths"])
+            project.status_detail["conflict_files"] = conflicts[:20]
+            project.status_detail["message"] += (
+                f"；{len(conflicts)} 个文件被多个节点写入且内容不一致，"
+                f"已拒绝覆盖：{', '.join(conflicts[:3])}"
             )
         # 记住"哪些文件/节点编译不过"：broken 项目的修复入口（续跑只重跑这些
         # 节点）靠它定位，否则用户只能整任务重跑。
@@ -1931,6 +2049,12 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
             "task_context": subtask.input_data.get("task", ""),
             "language": subtask.input_data.get("language", "python"),
             "framework": subtask.input_data.get("framework", ""),
+            "priority": int(getattr(subtask, "priority", 3) or 3),
+            "acceptance": list(
+                getattr(subtask, "acceptance", None)
+                or (subtask.input_data or {}).get("acceptance")
+                or []
+            ),
             "context": context,
             "runtime_profile": runtime_profile,
             "execution_id": _exec_id,
@@ -2051,6 +2175,15 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
             framework=framework,
             context=context,
         )
+        acceptance = list(
+            getattr(subtask, "acceptance", None)
+            or (subtask.input_data or {}).get("acceptance")
+            or []
+        )
+        if acceptance:
+            prompt += "\n\n【验收条件（完成前逐条自检）】\n" + "\n".join(
+                f"- {item}" for item in acceptance
+            )
         prompt = AdaptiveParams.simplify_prompt(prompt, attempt)
 
         _skills = skills_prompt

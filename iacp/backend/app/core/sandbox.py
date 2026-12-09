@@ -1,10 +1,10 @@
-"""沙箱验证：让"生成完"变成"编译过"。
+"""沙箱验证：让"生成完"变成"编译过、测试过"。
 
 之前所有校验都停在 AST 解析：单个文件 `ast.parse` 通过就算合格。但一个项目
 真正跑不跑得起来，取决于跨文件 import、入口能不能加载、依赖缺不缺——这些
 只有把文件放成目录、交给解释器/编译器才看得出来。
 
-这里做四级验证，由弱到强：
+这里做五级验证，由弱到强：
 
 1. **compile**（硬门槛，默认开启）：`python -m compileall` / `node --check`。
    编译不过 = 项目一定起不来，没得商量。
@@ -13,10 +13,13 @@
    **不执行任何生成代码**——之前这一步是真的 `import` 入口模块，等于在
    默认配置下把 LLM 生成的顶层代码跑了一遍（连库、读环境变量），和
    "run 有风险所以默认关"自相矛盾。
-3. **typecheck**（TS 项目）：`tsc --noEmit -p tsconfig.json`。只有 `node --check`
+3. **test**（默认开启）：真正运行项目自带测试（Python `pytest`，Node
+   `npm test`）。"能 import"离"功能正确"还有距离；测试失败会把问题文件写进
+   `broken_files` 触发修复轮，跑不起来则如实标记为 degraded。
+4. **typecheck**（TS 项目）：`tsc --noEmit -p tsconfig.json`。只有 `node --check`
    的项目会把类型错误漏成"验证通过"，这是假阳性。缺 tsc / 缺 node_modules
    时跳过并标记 `degraded`，不再谎称"验证通过"。
-4. **run**（可选，默认关闭）：真正启动入口进程几秒钟，看它是"活着"还是
+5. **run**（可选，默认关闭）：真正启动入口进程几秒钟，看它是"活着"还是
    "抛 Traceback 退出"。这是唯一能说"能起来"的证据，但执行 LLM 生成的代码
    有风险，所以做成显式开关（`SANDBOX_RUN_ENABLED`）。
 
@@ -153,6 +156,14 @@ class SandboxResult:
                 return f"未做编译验证（{reason}）"
             if self.degraded:
                 return "编译通过，但未完成完整验证（" + "；".join(self.degraded) + "）"
+            test_stage = next((s for s in self.stages if s.name == "test"), None)
+            if (
+                test_stage is not None
+                and test_stage.ok
+                and not test_stage.skipped
+                and not test_stage.degraded
+            ):
+                return "编译与测试验证通过"
             return "编译验证通过"
         parts = []
         for stage in self.stages:
@@ -700,6 +711,110 @@ def _static_import_check(root: Path) -> tuple[StageResult, list[str]]:
     return stage, broken
 
 
+_PY_TEST_FILE_RE = re.compile(r"(^|/)(test_[^/]+|[^/]+_test)\.py$")
+_PYTEST_SUMMARY_RE = re.compile(
+    r"=+\s*([^=\n]*(?:passed|failed|error|skipped)[^=\n]*)\s*=+", re.IGNORECASE
+)
+_PYTEST_FAILED_RE = re.compile(r"^\s*(?:FAILED|ERROR)\s+([^\s:]+)", re.MULTILINE)
+
+
+def _find_python_tests(root: Path) -> list[str]:
+    """社区约定的 Python 测试文件：test_*.py / *_test.py。"""
+    return [
+        rel for rel in _iter_rel_paths(root)
+        if rel.endswith(".py") and _PY_TEST_FILE_RE.search(rel)
+    ]
+
+
+def _pytest_summary(text: str) -> str:
+    matches = _PYTEST_SUMMARY_RE.findall(text or "")
+    if matches:
+        return "pytest: " + " ".join(matches[-1].split())[:200]
+    # `pytest -q` 的结尾可能只有 "1 passed in 0.02s"，没有 ===== 分隔线
+    for line in reversed((text or "").splitlines()):
+        if re.search(r"\b\d+\s+(?:passed|failed|error|skipped)\b", line, re.I):
+            return "pytest: " + line.strip("= ")[:200]
+    return ""
+
+
+def _pytest_failed_files(text: str, known: list[str]) -> list[str]:
+    files = [
+        path.replace("\\", "/")
+        for path in _PYTEST_FAILED_RE.findall(text or "")
+        if path.replace("\\", "/") in known
+    ]
+    if not files and known:
+        # 收集阶段就失败（如 conftest 导入错误）时没有 FAILED 行，退化为
+        # 把第一个测试文件作为问题现场，供修复轮定位测试节点。
+        files = [known[0]]
+    return list(dict.fromkeys(files))
+
+
+async def _run_python_tests(
+    root: Path, test_files: list[str], timeout: int
+) -> tuple[StageResult, list[str]]:
+    """真正运行生成的 pytest 测试，而不是只看测试文件"长得像测试"。"""
+    stage = StageResult("test", True)
+    if not test_files:
+        stage.skipped = "未发现测试文件"
+        stage.warnings.append("未发现测试文件，功能正确性没有测试证据")
+        return stage, []
+
+    files = test_files[:50]
+    code, out, err, iso_note = await _execute_generated(
+        root,
+        "python",
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *files],
+        ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", *files],
+        timeout,
+        env_extra={
+            "PYTHONPATH": str(root),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUNBUFFERED": "1",
+        },
+    )
+    stage.warnings.append(iso_note)
+    combined = (err or "") + "\n" + (out or "")
+
+    if err.startswith(container.ISOLATION_REFUSAL_MARK):
+        stage.skipped = "容器隔离不可用"
+        stage.degraded = err.strip().splitlines()[0]
+        return stage, []
+    if iso_note.startswith("容器隔离不可用"):
+        stage.degraded = iso_note
+    if has_limit_failure(err):
+        if settings.sandbox_require_limits:
+            stage.ok = False
+            stage.errors.append(err.strip().splitlines()[0])
+            return stage, []
+        stage.degraded = "沙箱 OS 级资源限制未生效，本次测试执行没有 CPU/内存/进程数上限"
+
+    if "No module named 'pytest'" in combined or "No module named pytest" in combined:
+        stage.skipped = "未安装 pytest"
+        stage.degraded = "发现测试文件但运行器 pytest 不可用，未执行测试"
+        return stage, []
+
+    summary = _pytest_summary(combined)
+    if summary:
+        stage.warnings.append(summary)
+
+    if re.search(r"collected 0 items|no tests ran", combined, re.IGNORECASE):
+        # 有测试文件但没有可执行用例：不能据此宣称功能正确，也不该把项目判死
+        stage.skipped = "没有可执行用例"
+        stage.degraded = "发现测试文件但没有可执行用例，功能正确性未验证"
+        return stage, []
+
+    if code == 0:
+        return stage, []
+
+    failed = _pytest_failed_files(combined, test_files)
+    stage.ok = False
+    stage.errors.append(
+        f"生成的测试未通过（退出码 {code}）：{_truncate(combined, 1500)}"
+    )
+    return stage, failed
+
+
 async def _import_entry(root: Path, entry: str, timeout: int) -> StageResult:
     """真实 import 入口模块（**会执行顶层代码**，仅在显式开启时使用）。
 
@@ -1019,6 +1134,79 @@ async def _run_node_probe(root: Path, entry: str, timeout: int) -> StageResult:
     return stage
 
 
+_NODE_TEST_FILE_RE = re.compile(
+    r"\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs)$", re.IGNORECASE
+)
+
+
+def _find_node_tests(root: Path) -> bool:
+    """package.json 里有真实 test 脚本，或存在 *.test / *.spec / __tests__。"""
+    pkg = _read_package_json(root)
+    scripts = pkg.get("scripts")
+    test_script = scripts.get("test") if isinstance(scripts, dict) else None
+    if (
+        isinstance(test_script, str)
+        and test_script.strip()
+        and "no test specified" not in test_script.lower()
+    ):
+        return True
+    return any(
+        _NODE_TEST_FILE_RE.search(rel) or "/__tests__/" in f"/{rel}"
+        for rel in _iter_rel_paths(root)
+    )
+
+
+async def _run_node_tests(
+    root: Path, timeout: int
+) -> tuple[StageResult, list[str]]:
+    """尽力运行前端测试；缺依赖/运行器时如实降级，不伪装成通过。"""
+    stage = StageResult("test", True)
+    if not _find_node_tests(root):
+        stage.skipped = "未发现测试文件"
+        stage.warnings.append("未发现测试文件，功能正确性没有测试证据")
+        return stage, []
+    if not (root / "node_modules").is_dir():
+        stage.skipped = "未安装依赖"
+        stage.degraded = "发现前端测试文件，但 node_modules 缺失，未执行测试"
+        return stage, []
+    if container.isolation_mode() == "on":
+        # 容器隔离开启时，主机执行 npm test 会绕过隔离承诺；容器镜像默认
+        # --omit=dev，也装不出 vitest 等测试依赖，只能如实记降级。
+        stage.skipped = "容器隔离模式"
+        stage.degraded = "容器隔离模式（on）不在主机执行 npm test，前端测试未运行"
+        return stage, []
+    npm = shutil.which("npm") or shutil.which("npm.cmd")
+    if not npm:
+        stage.skipped = "未安装 npm"
+        stage.degraded = "发现前端测试文件但环境缺少 npm，未执行测试"
+        return stage, []
+
+    code, out, err = await _run_cmd(
+        [npm, "test"],
+        cwd=root,
+        timeout=timeout,
+        env_extra={"CI": "1"},
+        limited=True,
+    )
+    combined = (err or "") + "\n" + (out or "")
+    if has_limit_failure(err):
+        if settings.sandbox_require_limits:
+            stage.ok = False
+            stage.errors.append(err.strip().splitlines()[0])
+            return stage, []
+        stage.degraded = "沙箱 OS 级资源限制未生效，本次测试执行没有 CPU/内存/进程数上限"
+    if code == 0:
+        return stage, []
+    stage.ok = False
+    stage.errors.append(
+        f"前端测试未通过（退出码 {code}）：{_truncate(combined, 1500)}"
+    )
+    test_files = [
+        rel for rel in _iter_rel_paths(root) if _NODE_TEST_FILE_RE.search(rel)
+    ]
+    return stage, test_files[:5]
+
+
 async def _compile_node(root: Path, timeout: int) -> StageResult:
     stage = StageResult("compile", True)
     js_files = [
@@ -1182,7 +1370,7 @@ async def verify_project(
     allow_run: bool | None = None,
     timeout: int | None = None,
 ) -> SandboxResult:
-    """对项目目录做编译 + 导入 + （可选）启动验证。
+    """对项目目录做编译 + 导入 + 测试 + （可选）启动验证。
 
     任何异常都收敛成"验证未通过 + 原因"，绝不向外抛：验证是后置副作用，
     不能因为它把已经跑完的任务判成崩溃。
@@ -1254,6 +1442,19 @@ async def verify_project(
                 result.stages.append(static_stage)
                 result.broken_files.extend(static_broken)
 
+                # 真正跑生成的测试：这是"代码能 import"与"功能正确"之间
+                # 唯一可自动化的证据。测试失败会进入 broken_files，触发修复轮。
+                # 没有测试文件时不新增阶段，保持"编译验证通过"的原口径。
+                test_files = _find_python_tests(tmp_dir)
+                if settings.sandbox_test_enabled and static_stage.ok and test_files:
+                    test_stage, test_broken = await _run_python_tests(
+                        tmp_dir,
+                        test_files,
+                        max(10, min(settings.sandbox_test_timeout, total_timeout)),
+                    )
+                    result.stages.append(test_stage)
+                    result.broken_files.extend(test_broken)
+
                 # 真实执行导入是可选加强项（会跑模块顶层代码），默认关闭
                 if settings.sandbox_import_exec and static_stage.ok:
                     for entry in _pick_entries(tmp_dir, entry_points):
@@ -1304,6 +1505,19 @@ async def verify_project(
                         e.split(":", 1)[0] for e in js_stage.errors if ":" in e
                     )
 
+            if (
+                settings.sandbox_test_enabled
+                and ts_stage.ok
+                and js_stage.ok
+                and _find_node_tests(root_src)
+            ):
+                test_stage, test_broken = await _run_node_tests(
+                    root_src,
+                    max(10, min(settings.sandbox_test_timeout, total_timeout)),
+                )
+                result.stages.append(test_stage)
+                result.broken_files.extend(test_broken)
+
             # 启动验证：tsc --noEmit 通过不等于 express 服务能起来。
             # 在原始目录启动（沙箱副本跳过了 node_modules，无法 require 依赖）。
             should_run = settings.sandbox_run_enabled if allow_run is None else allow_run
@@ -1344,6 +1558,17 @@ async def verify_project(
                 result.broken_files.extend(
                     e.split(":", 1)[0] for e in stage.errors if ":" in e
                 )
+            if (
+                settings.sandbox_test_enabled
+                and stage.ok
+                and _find_node_tests(root_src)
+            ):
+                test_stage, test_broken = await _run_node_tests(
+                    root_src,
+                    max(10, min(settings.sandbox_test_timeout, total_timeout)),
+                )
+                result.stages.append(test_stage)
+                result.broken_files.extend(test_broken)
     except Exception as exc:  # 验证自身出错不能影响任务
         logger.warning(f"[Sandbox] 验证异常（按未通过处理）: {exc}")
         result.stages.append(StageResult("compile", False, errors=[f"验证过程异常: {exc}"]))

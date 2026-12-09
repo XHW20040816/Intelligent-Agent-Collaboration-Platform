@@ -297,7 +297,7 @@ export const EN_TEXT: Record<string, string> = {
   半成品: 'Partial',
   就绪: 'Ready',
   未全验: 'Unverified',
-  编译未通过: 'Build failed',
+  验证未通过: 'Verification failed',
   '·未全验': '· Unverified',
   '置信度:': 'Confidence:',
   '共 ': 'Total ',
@@ -699,8 +699,8 @@ export const EN_TEXT: Record<string, string> = {
   '编排任务已执行完毕，可前往执行监控查看产物。':
     'The orchestration task has finished; view the artifacts in Execution monitor.',
   '编译通过，但未完成完整验证': 'Compiles, but full verification is incomplete',
-  '编译验证未通过：文件都在，但项目还起不来':
-    'Compile check failed: all files are present but the project will not start',
+  '验证未通过：文件都在，但编译或测试没过':
+    'Verification failed: all files are present but the compile or test check did not pass',
   标识符: 'Identifier',
   操作失败: 'Action failed',
   '操作失败，请稍后重试': 'Action failed, please try again later',
@@ -714,8 +714,8 @@ export const EN_TEXT: Record<string, string> = {
   '从失败节点续跑？': 'Resume from the failed node?',
   '打开身份验证器 App，输入当前 6 位动态码':
     'Open your authenticator app and enter the current 6-digit code',
-  '代码都生成了，但沙箱编译验证失败，见下方错误':
-    'Code was generated, but the sandbox compile check failed; see the errors below',
+  '代码都生成了，但沙箱编译或测试验证失败，见下方错误':
+    'Code was generated, but the sandbox compile or test check failed; see the errors below',
   当前没有未保存内容: 'No unsaved changes',
   当前密码: 'Current password',
   '当前文件编译通过，但项目仍不完整（有节点没跑完）':
@@ -797,8 +797,8 @@ export const EN_TEXT: Record<string, string> = {
   检查失败: 'Check failed',
   检索失败: 'Retrieval failed',
   降级: 'Degraded',
-  '节点全部完成且没有编译错误，但验证有缺口（如未做类型/启动检查），结论不完整，详见验证结论':
-    'All nodes finished with no compile errors, but verification has gaps (for example no type or startup check), so the conclusion is incomplete; see the verification result',
+  '节点全部完成且没有编译错误，但验证有缺口（如未做类型/启动检查、测试未运行），结论不完整，详见验证结论':
+    'All nodes finished with no compile errors, but verification has gaps (for example no type or startup check, or tests did not run), so the conclusion is incomplete; see the verification result',
   结论已过期: 'Conclusion is stale',
   '解析中...': 'Parsing...',
   '就绪探针（依赖不可用时 503）': 'Readiness probe (503 when a dependency is down)',
@@ -856,7 +856,8 @@ export const EN_TEXT: Record<string, string> = {
   取消上传: 'Cancel upload',
   取消失败: 'Failed to cancel',
   取消信号已发送: 'Cancel signal sent',
-  '全部节点完成，编译验证全部通过': 'All nodes finished and the compile check passed',
+  '全部节点完成，编译与已发现的测试全部通过':
+    'All nodes finished and the compile and discovered tests passed',
   权限管理: 'Permissions',
   '确定删除?': 'Delete?',
   '确定删除此项目？文件也将一并删除。': 'Delete this project? Its files will be deleted too.',
@@ -932,8 +933,8 @@ export const EN_TEXT: Record<string, string> = {
   '外部托管 Neo4j，只读派生投影': 'Externally managed Neo4j, read-only derived projection',
   未启用: 'Disabled',
   未提供: 'Not provided',
-  '未完成完整验证：可能缺少 TypeScript/依赖，或该语言暂不支持编译验证':
-    'Full verification was not completed: TypeScript or dependencies may be missing, or the language does not support the compile check',
+  '未完成完整验证：可能缺少 TypeScript/依赖、测试运行器缺失，或该语言暂不支持编译验证':
+    'Full verification was not completed: TypeScript or dependencies may be missing, the test runner may be unavailable, or the language does not support the compile check',
   '未显式指定（仅注入角色核心技能）': 'Not specified (only core role skills are injected)',
   '未找到相关证据，请尝试不同查询词': 'No matching evidence; try a different query',
   未知: 'Unknown',

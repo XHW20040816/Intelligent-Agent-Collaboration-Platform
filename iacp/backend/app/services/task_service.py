@@ -7,6 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.task_orchestrator import build_dag, validate_dag
+from app.core.team_formation import (
+    ORCHESTRATOR_ID,
+    form_team,
+    normalize_agent_type,
+    persist_team_messages,
+)
 from app.models.agent import Agent
 from app.models.intent import Intent
 from app.models.task import SubTask
@@ -38,21 +44,18 @@ async def create_task_from_intent(
     if not subtasks_def:
         raise HTTPException(status_code=400, detail="意图未生成任何子任务，无法创建任务")
 
-    # 按 agent_type 分组获取 Agent，只考虑在线/忙碌的实例
+    # 只考虑在线/忙碌的实例；具体授标交给能力市场，不再按类型硬分组
     agents_result = await db.execute(
         select(Agent).where(Agent.status.in_(["online", "busy"]))
     )
     all_agents = agents_result.scalars().all()
-    agents_by_type: dict[str, list[Agent]] = {}
-    for a in all_agents:
-        agents_by_type.setdefault(a.type, []).append(a)
 
     # 若规划智能体在线，则在 DAG 最前面插入规划节点，
     # 所有原根节点依赖它，规划结果会通过依赖上下文传给后续 Agent。
     subtasks_def = _prepend_plan_node(
         copy.deepcopy(subtasks_def),
         intent.user_input,
-        bool(agents_by_type.get("plan_agent")),
+        any(normalize_agent_type(a.type) == "plan" for a in all_agents),
     )
 
     dag = build_dag(subtasks_def, project=intent.parsed.get("project_spec") or {})
@@ -61,7 +64,20 @@ async def create_task_from_intent(
     if not validate_dag(dag):
         raise HTTPException(status_code=400, detail="意图生成的 DAG 依赖不合法（存在环或悬空依赖）")
 
+    # 集中式能力市场：逐节点发起 CfP，按类型/能力匹配 + 语义 + 负载 + 成功率授标。
+    # 组队结果同时写入 dag["team"] 与 messages 表（可审计），不是内存里的假流程。
+    awards = await _form_team_awards(dag.nodes, all_agents)
+    awards_by_node = {award.node_id: award for award in awards}
+    for node in dag.nodes:
+        node.agent_id = awards_by_node[node.node_id].selected_agent_id
+
     dag_dict = dag.model_dump()
+    dag_dict["team"] = {
+        "protocol": "centralized-cfp-v1",
+        "market": "capability",
+        "orchestrator": ORCHESTRATOR_ID,
+        "awards": [award.summary() for award in awards],
+    }
 
     task = TaskModel(
         intent_id=intent_id,
@@ -79,18 +95,27 @@ async def create_task_from_intent(
     # 前端看到一条永远无法执行的空任务。
     await db.flush()
 
+    # 组队信封（CfP/PROPOSE/ACCEPT/REJECT）与任务同事务落库，失败整单回滚
+    persist_team_messages(db, task.id, awards)
+
+    # 项目级规划优先：project_spec 已经合并了 constraints 与子任务文件，
+    # 语言/框架以它为准，避免 constraints 与 project_spec 各说一套。
+    project = intent.parsed.get("project_spec") or {}
+    constraints = intent.parsed.get("constraints", {}) if intent.parsed else {}
+    language = project.get("language") or constraints.get("language", "python")
+    framework = project.get("framework") or constraints.get("framework", "")
+
     for node in dag.nodes:
-        matched = await _match_best_agent(node.description, node.agent_type, agents_by_type)
-        # 从意图解析结果中提取语言和框架约束
-        constraints = intent.parsed.get("constraints", {}) if intent.parsed else {}
-        language = constraints.get("language", "python")
-        framework = constraints.get("framework", "")
+        award = awards_by_node[node.node_id]
+        selected_bid = award.selected_bid()
         sub = SubTask(
             task_id=task.id,
             node_id=node.node_id,
-            agent_id=matched.id if matched else None,
+            agent_id=award.selected_agent_id,
             description=node.description,
             dependencies=node.dependencies,
+            priority=node.priority,
+            acceptance=list(node.acceptance or []),
             status="pending",
             input_data={
                 "description": node.description,
@@ -101,7 +126,11 @@ async def create_task_from_intent(
                 "semantic_context": intent.semantic_context,
                 # 文件级归属 + 项目清单：执行引擎据此注入项目上下文、判定"谁写哪个文件"
                 "files": list(node.files or []),
+                "priority": node.priority,
+                "acceptance": list(node.acceptance or []),
                 "project": dag.project,
+                # 组队依据：跨类型授标时，执行侧可解释"为什么是这个 Agent"
+                "team_bid": selected_bid.to_dict() if selected_bid else None,
             },
         )
         db.add(sub)
@@ -109,6 +138,41 @@ async def create_task_from_intent(
     await db.commit()
     await db.refresh(task)
     return task
+
+
+async def _form_team_awards(nodes: list, agents: list):
+    """收集语义分与成功率，交给纯函数能力市场授标。"""
+    if not agents:
+        return form_team(nodes, [])
+
+    semantic_scores: dict[str, dict[str, float]] = {}
+    try:
+        from app.core.agent_discovery import search_agents
+
+        valid_ids = {agent.id for agent in agents}
+        for node in nodes:
+            # 全量候选一次检索：跨类型 Agent 也可能凭能力中标，不能只看同类型
+            pairs = await asyncio.to_thread(
+                search_agents,
+                node.description,
+                max(len(agents), 5),
+                valid_ids,
+            )
+            semantic_scores[node.node_id] = {
+                agent_id: float(score) for agent_id, score in pairs
+            }
+    except Exception as exc:  # noqa: BLE001 - 索引未建/依赖缺失时退化为默认语义分
+        logger.warning(f"[Team] 语义检索不可用，使用默认语义分: {exc}")
+        semantic_scores = {}
+
+    try:
+        from app.core.agent_metrics import success_rates
+
+        rates = await success_rates([agent.id for agent in agents])
+    except Exception:  # noqa: BLE001 - Redis 不可用时不参与成功率加权
+        rates = {}
+
+    return form_team(nodes, agents, semantic_scores, success_rates=rates)
 
 
 def _prepend_plan_node(
@@ -139,65 +203,6 @@ def _prepend_plan_node(
         "dependencies": [],
     })
     return subtasks_def
-
-
-async def _match_best_agent(
-    description: str,
-    agent_type: str,
-    agents_by_type: dict[str, list],
-) -> Agent | None:
-    """使用 FAISS 语义搜索匹配最适合的 Agent。
-
-    优先使用 search_agents 语义相似度排序，退化为类型匹配。
-    """
-    try:
-        from app.core.agent_discovery import search_agents
-
-        candidates = agents_by_type.get(agent_type, [])
-        if not candidates:
-            return None
-        if len(candidates) == 1:
-            return candidates[0]
-
-        # 语义搜索 — 按描述对同类型 Agent 排序（embedding 为同步阻塞调用）
-        # 传入当前有效候选 id，让陈旧索引（多 worker 下其它进程注册/下线 Agent）自动弃用
-        valid_ids = {c.id for c in candidates}
-        scored = await asyncio.to_thread(
-            search_agents, description, max(len(candidates), 5), valid_ids
-        )
-        scored_ids = {agent_id: score for agent_id, score in scored}
-
-        best_score = max(
-            (scored_ids[c.id] for c in candidates if c.id in scored_ids),
-            default=-1.0,
-        )
-        if best_score > 0.3:
-            # 语义分为主，叠加实时负载：避免把新子任务继续压给 busy 实例
-            from app.core.agent_metrics import success_rates
-            from app.core.agent_scheduler import rank_candidates
-
-            rates = await success_rates([c.id for c in candidates])
-            sorted_candidates = rank_candidates(candidates, scored_ids, success_rates=rates)
-            best = sorted_candidates[0]
-            logger.info(
-                f"[AgentDiscovery] 语义+负载匹配: {best.name}({best.id[:8]}) "
-                f"score={scored_ids.get(best.id, 0.0):.2f} status={best.status} "
-                f"for '{description[:40]}'"
-            )
-            return best
-
-        # 最高分 <= 0.3：语义排序不可信（索引陈旧或描述与能力不相关），
-        # 不再静默采用语义顺序，退回确定性的类型匹配默认顺序
-        logger.warning(
-            f"[AgentDiscovery] 语义匹配分数过低 (best={best_score:.2f} <= 0.3)，"
-            f"退回类型匹配默认顺序 (agent_type={agent_type}, "
-            f"description='{description[:40]}')"
-        )
-        return candidates[0]
-    except Exception:
-        # FAISS 索引未构建或无 agent → 降级为类型匹配
-        candidates = agents_by_type.get(agent_type, [])
-        return candidates[0] if candidates else None
 
 
 async def get_task(db: AsyncSession, task_id: str) -> TaskModel:

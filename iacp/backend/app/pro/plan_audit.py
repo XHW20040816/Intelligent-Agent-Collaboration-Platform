@@ -175,12 +175,12 @@ def format_audit_issues(audit: dict[str, Any]) -> str:
 
 
 def repair_project_plan(spec: dict[str, Any], audit: dict[str, Any]) -> dict[str, Any]:
-    """按审计问题做确定性问题修复（受控基准用，不调用模型）。
+    """按审计问题做确定性问题修复（不调用模型）。
 
+    生产解析路径会先用它闭合结构性缺陷，仍有阻断项才让意图解析失败；
+    受控基准复用同一修复器，把“修复能力”和“模型抽样随机性”分开。
     修复顺序刻意与审计问题对应：补入口点 → 补验收 → 解决重复归属 →
-    给孤儿文件找负责人 → 删除未知/成环依赖。真实编排里这一步由规划者
-    根据审计意见重写；这里用一个可复现的参考修复器，避免把“修复能力”
-    和“抽样随机性”混在一起。
+    给孤儿文件找负责人 → 删除未知/成环依赖。
     """
     repaired = copy.deepcopy(spec) if isinstance(spec, dict) else {}
     file_tree = repaired.get("file_tree")

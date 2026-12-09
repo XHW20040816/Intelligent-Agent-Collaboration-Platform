@@ -49,6 +49,10 @@ class SubTask(Base, TimestampMixin):
     node_id = Column(String, nullable=True)
     description = Column(String)
     status = Column(String, default="pending")
+    # 显式优先级（1-5，5 最高）：拓扑层决定并行边界，层内按它排序。
+    priority = Column(Integer, default=3, server_default="3")
+    # 该节点的验收条件；随任务落库，执行时注入提示词供节点自检。
+    acceptance = Column(JSON, default=list)
     dependencies = Column(JSON, default=[])
     input_data = Column(JSON, default={})
     output_data = Column(JSON, nullable=True)

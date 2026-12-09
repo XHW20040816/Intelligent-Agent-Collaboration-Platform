@@ -51,15 +51,11 @@ async def test_task_and_subtasks_are_created_atomically(db, monkeypatch):
     await db.commit()
     intent_id = intent.id  # rollback 会让 ORM 对象过期，先取出主键
 
-    calls = {"n": 0}
+    def _boom(*args, **kwargs):
+        raise RuntimeError("模拟组队信封落库时崩溃")
 
-    async def _boom(*args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] >= 2:
-            raise RuntimeError("模拟第 2 个子任务匹配时崩溃")
-        return None
-
-    monkeypatch.setattr(task_service, "_match_best_agent", _boom)
+    # 组队结果与 Task 同事务写入：信封落库失败必须把 Task 一起回滚
+    monkeypatch.setattr(task_service, "persist_team_messages", _boom)
     with pytest.raises(RuntimeError):
         await task_service.create_task_from_intent(db, intent_id)
 

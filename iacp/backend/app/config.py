@@ -104,6 +104,10 @@ class Settings(BaseSettings):
     sandbox_import_exec: bool = False
     sandbox_timeout: int = 120
     sandbox_run_timeout: int = 8
+    # 真正运行项目自带测试（pytest / npm test）。默认开启：只编译不跑测试，
+    # 无法回答"功能是否正确"，产物正确性会退化成 LLM 自评。
+    sandbox_test_enabled: bool = True
+    sandbox_test_timeout: int = 60
     # 验证不通过时，自动把错误回灌给产出该文件的节点重试一次
     sandbox_repair_enabled: bool = True
     # OS 级资源限制（Windows Job Object / Unix setrlimit）：

@@ -115,9 +115,16 @@ def _dockerfile_for(language: str, root: Path) -> str | None:
                 "COPY requirements.txt ./\n"
                 "RUN pip install --no-cache-dir --only-binary=:all: "
                 "-r requirements.txt || true\n"
+                # 测试执行需要 runner；装不上就退化为"未执行测试"（验证阶段如实标记）
+                "RUN pip install --no-cache-dir --only-binary=:all: pytest || true\n"
                 "COPY . .\n"
             )
-        return f"FROM {base}\nWORKDIR /work\nCOPY . .\n"
+        return (
+            f"FROM {base}\n"
+            "WORKDIR /work\n"
+            "RUN pip install --no-cache-dir --only-binary=:all: pytest || true\n"
+            "COPY . .\n"
+        )
     if language in ("javascript", "typescript"):
         if not (root / "package.json").is_file():
             return None

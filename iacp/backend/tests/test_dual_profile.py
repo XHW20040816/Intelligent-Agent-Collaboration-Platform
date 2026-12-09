@@ -70,11 +70,6 @@ async def test_task_creation_persists_profile_and_execution_id(tmp_path, monkeyp
         )
         await db.commit()
 
-    async def _no_agent(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(task_service, "_match_best_agent", _no_agent)
-
     async with Session() as db:
         task = await task_service.create_task_from_intent(
             db, "i-pro", owner_id="u-1", runtime_profile="pro"
@@ -305,10 +300,6 @@ async def test_task_creation_is_idempotent_with_header(tmp_path, monkeypatch):
     from app.api.v1 import tasks as tasks_api
     from app.schemas.task import TaskCreate
 
-    async def _no_agent(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(task_service, "_match_best_agent", _no_agent)
     request = SimpleNamespace(state=SimpleNamespace(user={"id": "u-1", "role": "user"}))
 
     async with Session() as db:

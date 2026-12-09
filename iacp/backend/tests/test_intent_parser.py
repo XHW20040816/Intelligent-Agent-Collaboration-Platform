@@ -81,3 +81,111 @@ async def test_parse_intent_structure(user_input, expected_type, mock_llm):
     assert result["subtasks"][1]["dependencies"] == ["1"]
     assert 0 <= result["confidence"] <= 1
     assert result["semantic_context"]["domain"] == "web_backend"
+    # 模型没给 project_spec 时走兼容路径：不阻断，但也不能谎称审计通过
+    assert result["project_spec"]["audit"]["enforced"] is False
+    # 五元组字段即使模型漏写，也必须以显式默认值落进解析结果
+    assert all(1 <= st["priority"] <= 5 for st in result["subtasks"])
+    assert all(st["acceptance"] for st in result["subtasks"])
+
+
+@pytest.mark.asyncio
+async def test_priority_and_acceptance_are_persisted(mock_llm, monkeypatch):
+    """模型显式返回的 priority/acceptance 必须原样进入解析结果。"""
+    payload = {
+        "intent_type": "code_generation",
+        "target_description": "实现用户登录",
+        "requirements": ["登录接口可用"],
+        "constraints": {"language": "Python"},
+        "project_spec": {
+            "language": "python",
+            "framework": "fastapi",
+            "entry_points": ["app/main.py"],
+            "file_tree": ["app/main.py", "app/api/login.py"],
+        },
+        "subtasks": [
+            {
+                "node_id": "1",
+                "agent_type": "code_agent",
+                "description": "实现登录接口",
+                "dependencies": [],
+                "files": ["app/api/login.py"],
+                "priority": 5,
+                "acceptance": ["POST /login 返回 200 或 401", "密码不以明文落库"],
+            },
+            {
+                "node_id": "2",
+                "agent_type": "code_agent",
+                "description": "实现入口",
+                "dependencies": ["1"],
+                "files": ["app/main.py"],
+                "priority": 4,
+                "acceptance": ["app/main.py 可启动"],
+            },
+        ],
+        "confidence": 0.9,
+        "semantic_context": {"domain": "web_backend", "confidence": 0.9},
+    }
+
+    async def complete(config, messages, temperature=0.3, profile="flash"):
+        return json.dumps(payload, ensure_ascii=False)
+
+    monkeypatch.setattr(intent_parser, "chat_completion_with_config", complete)
+    result = await parse_intent("实现用户登录", db=None)
+
+    assert result["subtasks"][0]["priority"] == 5
+    assert result["subtasks"][0]["acceptance"] == [
+        "POST /login 返回 200 或 401",
+        "密码不以明文落库",
+    ]
+    assert result["project_spec"]["audit"]["passed"] is True
+    assert result["project_spec"]["audit"]["repaired"] is False
+
+
+@pytest.mark.asyncio
+async def test_duplicate_file_owner_is_repaired_before_task_creation(mock_llm, monkeypatch):
+    """两个节点声明同一文件时，不能再只告警后交给落盘阶段互相覆盖。"""
+    payload = {
+        "intent_type": "code_generation",
+        "target_description": "实现用户服务",
+        "requirements": ["服务可启动"],
+        "constraints": {"language": "Python"},
+        "project_spec": {
+            "language": "python",
+            "entry_points": ["app/main.py"],
+            "file_tree": ["app/main.py"],
+        },
+        "subtasks": [
+            {
+                "node_id": "1",
+                "agent_type": "code_agent",
+                "description": "写入口",
+                "dependencies": [],
+                "files": ["app/main.py"],
+            },
+            {
+                "node_id": "2",
+                "agent_type": "code_agent",
+                "description": "也写入口",
+                "dependencies": ["1"],
+                "files": ["app/main.py"],
+            },
+        ],
+        "confidence": 0.9,
+        "semantic_context": {"domain": "web_backend", "confidence": 0.9},
+    }
+
+    async def complete(config, messages, temperature=0.3, profile="flash"):
+        return json.dumps(payload, ensure_ascii=False)
+
+    monkeypatch.setattr(intent_parser, "chat_completion_with_config", complete)
+    result = await parse_intent("实现用户服务", db=None)
+
+    all_files = [f for st in result["subtasks"] for f in st["files"]]
+    assert len(all_files) == len(set(all_files)), all_files
+    assert all(st["acceptance"] for st in result["subtasks"])
+    audit = result["project_spec"]["audit"]
+    assert audit["enforced"] is True
+    assert audit["repaired"] is True
+    assert audit["passed"] is True
+    codes = {issue["code"] for issue in audit["issues_before"]}
+    assert "duplicate_file_owner" in codes

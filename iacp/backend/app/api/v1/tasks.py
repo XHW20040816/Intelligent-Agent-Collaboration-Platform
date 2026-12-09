@@ -125,6 +125,8 @@ def _to_task_response(task) -> dict:
                 "description": st.description,
                 "status": st.status,
                 "dependencies": st.dependencies or [],
+                "priority": int(getattr(st, "priority", 3) or 3),
+                "acceptance": list(getattr(st, "acceptance", None) or []),
                 "input": st.input_data or {},
                 "output": st.output_data,
                 "started_at": iso_utc(st.started_at),

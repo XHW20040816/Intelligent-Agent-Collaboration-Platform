@@ -42,7 +42,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// 产物状态：执行中 / 半成品 / 就绪 / 未全验 / 编译未通过
+// 产物状态：执行中 / 半成品 / 就绪 / 未全验 / 验证未通过
 const STATUS_META: Record<string, { color: string; label: string; tip: string }> = {
   building: {
     color: 'processing',
@@ -54,16 +54,16 @@ const STATUS_META: Record<string, { color: string; label: string; tip: string }>
     label: '半成品',
     tip: '任务失败或取消，已完成节点的代码已保留，可继续修改或续跑',
   },
-  ready: { color: 'success', label: '就绪', tip: '全部节点完成，编译验证全部通过' },
+  ready: { color: 'success', label: '就绪', tip: '全部节点完成，编译与已发现的测试全部通过' },
   unverified: {
     color: 'gold',
     label: '未全验',
-    tip: '节点全部完成且没有编译错误，但验证有缺口（如未做类型/启动检查），结论不完整，详见验证结论',
+    tip: '节点全部完成且没有编译错误，但验证有缺口（如未做类型/启动检查、测试未运行），结论不完整，详见验证结论',
   },
   broken: {
     color: 'error',
-    label: '编译未通过',
-    tip: '代码都生成了，但沙箱编译验证失败，见下方错误',
+    label: '验证未通过',
+    tip: '代码都生成了，但沙箱编译或测试验证失败，见下方错误',
   },
 };
 
@@ -75,7 +75,7 @@ function StatusTag({ status, degraded }: { status?: string; degraded?: boolean }
     return (
       <Tag
         color="warning"
-        title="未完成完整验证：可能缺少 TypeScript/依赖，或该语言暂不支持编译验证"
+        title="未完成完整验证：可能缺少 TypeScript/依赖、测试运行器缺失，或该语言暂不支持编译验证"
         style={{ cursor: 'help' }}
       >
         {meta.label}·未全验
@@ -652,7 +652,7 @@ export default function Projects() {
                 type="error"
                 showIcon
                 style={{ marginBottom: 12 }}
-                message="编译验证未通过：文件都在，但项目还起不来"
+                message="验证未通过：文件都在，但编译或测试没过"
                 description={
                   <div style={{ fontSize: 12, maxHeight: 180, overflow: 'auto' }}>
                     {(selected.status_detail?.legacy_broken_files?.length || 0) > 0 && (
