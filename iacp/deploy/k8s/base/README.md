@@ -581,7 +581,7 @@ python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/deplo
 | 部署流水线 `deploy-k8s.yml` | 发布后验证，失败自动回滚 |
 | 本地 `overlays/local` | 改清单时先在本地跑通 |
 
-验证记录存档见 `docs/文档汇编/16_K8s部署验证记录.md`。
+验证记录存档见 `docs/文档汇编/IACP项目结论汇编.md`。
 
 ## 8. 观测与告警
 

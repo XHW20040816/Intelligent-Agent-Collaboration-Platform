@@ -3,7 +3,7 @@
 - 每个端点发 REQUESTS_PER_ENDPOINT 次 GET（并发 CONCURRENCY），统计 p50/p95/max；
 - /health 免认证；/api/v1/projects 与 /api/v1/knowledge/stats 用管理员 JWT
   （admin.id 从数据库查 User.role=='admin' 第一条，只 SELECT，不写任何数据）；
-- 结果以对齐表格打到 stdout，并追加写入项目根 docs/文档汇编/12_后端性能基线.md
+- 结果以对齐表格打到 stdout；不写库内文档（结论汇总见 docs/文档汇编/IACP项目结论汇编.md）
   （不存在则创建，文件头带测量时间与机器口径说明：本机开发环境；每次运行追加一节）；
 - 后端不可达时打印 BLOCKED、退出码 1，文档中记录"待运行"。脚本可重复运行。
 
@@ -28,17 +28,7 @@ import httpx  # noqa: E402
 BASE_URL = "http://127.0.0.1:8010"
 REQUESTS_PER_ENDPOINT = 30
 CONCURRENCY = 5
-DOC_PATH = BACKEND_ROOT.parent.parent / "docs" / "文档汇编" / "12_后端性能基线.md"
 TZ_LOCAL = timezone(timedelta(hours=8))
-
-DOC_HEADER = """\
-# 后端性能基线（perf baseline）
-
-- 机器口径说明：本机开发环境（Windows，uvicorn + 本机 PostgreSQL + Redis）；
-- 数据由 `scripts/perf_baseline.py` 生成：每个端点 30 次只读 GET（并发 5），
-  统计 p50 / p95 / max 延迟（毫秒，含响应体读取）；
-- 每次运行在文件末尾追加一节，不做覆盖；脚本不写数据库。
-"""
 
 BLOCKED_NOTE = "- **BLOCKED：后端 127.0.0.1:8010 不可达，本次未采样，待运行。**\n"
 
@@ -154,10 +144,7 @@ async def main() -> int:
         ok, msg = await probe(client, "/health", {})
         if not ok:
             print(f"BLOCKED: 后端 {BASE_URL} 不可达（/health: {msg}）")
-            DOC_PATH.parent.mkdir(parents=True, exist_ok=True)
-            section = f"\n## {stamp}\n\n" + BLOCKED_NOTE
-            _append_doc(section)
-            print(f"已在 {DOC_PATH} 记录『待运行』。")
+            print(BLOCKED_NOTE)
             return 1
 
         admin_id = await get_admin_id()
@@ -174,8 +161,6 @@ async def main() -> int:
             ok, msg = await probe(client, path, headers)
             if not ok:
                 print(f"BLOCKED: 预检失败 {path} -> {msg}")
-                DOC_PATH.parent.mkdir(parents=True, exist_ok=True)
-                _append_doc(f"\n## {stamp}\n\n- **BLOCKED：{path} 预检失败（{msg}），待运行。**\n")
                 return 1
 
         targets = [
@@ -202,17 +187,8 @@ async def main() -> int:
         + "\n".join(md_lines)
         + "\n"
     )
-    _append_doc(section)
-    print(f"\n已追加写入 {DOC_PATH}")
+    print(section)
     return 0
-
-
-def _append_doc(section: str) -> None:
-    DOC_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if not DOC_PATH.exists():
-        DOC_PATH.write_text(DOC_HEADER, encoding="utf-8")
-    with open(DOC_PATH, "a", encoding="utf-8") as f:
-        f.write(section)
 
 
 if __name__ == "__main__":

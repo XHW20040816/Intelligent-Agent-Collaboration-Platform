@@ -10,7 +10,7 @@ kind: Kustomization
 #   kubectl apply -k deploy/k8s/overlays/local
 #   python ../scripts/k8s_verify.py --namespace iacp
 #
-# 与生产的差异只写在 overlay 里，base 保持生产口径（见 13_双执行面设计.md）。
+# 与生产的差异只写在 overlay 里，base 保持生产口径（见 docs/文档汇编/IACP项目结论汇编.md）。
 
 namespace: iacp
 

@@ -14,7 +14,7 @@
 python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/kind.json
 
 # 组件真实执行、扩缩容、回滚、Kafka 等专项验证见
-# docs/文档汇编/17_运行时行为验证.md 与 docs/文档汇编/18_组件真实执行验证.md
+# docs/文档汇编/IACP项目结论汇编.md
 ```
 
 CI 归档位置：`.github/workflows/ci.yml`、`k8s-runtime.yml`、`deploy-k8s.yml`

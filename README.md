@@ -38,7 +38,7 @@
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
 - **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
-- **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `docs/文档汇编/13_双执行面设计.md`。
+- **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `docs/文档汇编/IACP项目结论汇编.md`。
 - **持久化事件与幂等**：Pro 的执行命令、状态变更先写 `outbox_events` 并与业务状态同事务提交，由 Relay 发布到 Kafka（本地可回退 Redis Streams）；`task.status_changed` 同时被通知 Worker 与图同步 Worker 两个消费者组消费（实时推送 / 执行图投影）。节点按 `execution_id + node_id + invocation_seq` 幂等，重放不会重复调用 Agent。
 - **独立 Worker 拓扑**：生产模式下 API 只做路由，Flash Worker 消费 Redis 队列、Pro Worker 消费执行命令、Notification Worker 统一扇出 WebSocket 事件；Kubernetes 清单见 `iacp/deploy/k8s/`。
 - **四层知识体系**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系；Neo4j 图关联层把概念、文章、证据、任务与文件连成图，为意图解析补充关联深度。Neo4j 是**可重建的派生索引**，不是第二事实源。
@@ -394,9 +394,9 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）见 `docs/文档汇编/25_IoA对照实验.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）见 `docs/文档汇编/20_对照与消融实验.md`；规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]，见文档 2.1/2.3 节），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案救回 8 个（恢复率 0.889；第 9 个 `plan-divergence-01` 后续经确定性判定器修正为通过，不属于修订救回）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用；实验范围与适用说明见同文档第 6 节。
+任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）与对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）的结论汇总在 `docs/文档汇编/IACP项目结论汇编.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案全部恢复（9/9；第 9 个 `plan-divergence-01` 经确定性判定器修正为通过）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用。
 
-测试规模：**后端 pytest 804 passed / 1 skipped**（2026-12-09 全量口径，见 `docs/文档汇编/10_测试文档.md`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`docs/文档汇编/12_后端性能基线.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`docs/文档汇编/11_变异测试报告.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `docs/文档汇编/13_双执行面设计.md`。
+测试规模：**后端 pytest 804 passed / 1 skipped**（2026-12-09 全量口径，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：关键端点延迟（脚本 `scripts/perf_baseline.py` 可复测）、`build_changes` 的 27/27 变异测试结论与双执行面设计均汇总在 `docs/文档汇编/IACP项目结论汇编.md`。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -426,7 +426,7 @@ Vite 构建通过 manualChunks + 路由懒加载控制首屏体积：入口 chun
 首屏必需资源约 1.56MB（index + antd + react-vendor + vendor）；Monaco 编辑器
 （3.8MB + 语言 worker）与流程图画布（@xyflow，graph 124KB）拆为独立 chunk，
 仅在进入对应路由（`/ide`、`/tasks`）时按需加载。口径详见
-`docs/文档汇编/12_后端性能基线.md`（注意区分"入口 chunk"与"首屏总下载量"）。
+`docs/文档汇编/IACP项目结论汇编.md`（注意区分"入口 chunk"与"首屏总下载量"）。
 
 ### 静态检查（ESLint 9）
 
@@ -511,7 +511,7 @@ cd iacp/frontend && npm run e2e
 
 本地与远端使用同一套命令。仓库还提供 `.pre-commit-config.yaml`（前端暂存文件 eslint/prettier + 后端 ruff）。
 分支保护已在 GitHub 上以 Ruleset 启用（`Required CI`）：main 禁止删除与 force push，且 `backend` / `frontend` /
-`e2e` 三个必需检查通过后更新才被接受；配置细则见 `docs/文档汇编/15_分支保护配置指南.md`。
+`e2e` 三个必需检查通过后更新才被接受；配置细则见 `docs/文档汇编/IACP项目结论汇编.md`。
 
 
 `analysis/output/` 包含按智能体、模块、级别、标签等维度的统计报表（CSV）及图表（PNG）。`backend/logs/` 下的
@@ -606,7 +606,7 @@ python iacp/scripts/k8s_verify.py --namespace iacp --json-out k8s-evidence/kind.
 - 本轮验证中发现并修复的真实问题：`infra-dev` 的 neo4j 因 kubelet 注入 `NEO4J_PORT_7687_TCP_PORT`
   被镜像当作配置项解析而启动失败，已在 Pod 上加 `enableServiceLinks: false`；`bitnami/kafka:3.7` 标签已不存在，
   改用官方 `apache/kafka`。这类问题静态 YAML 校验永远发现不了，只能靠真集群暴露。
-- 记录与实际输出见 `docs/文档汇编/16_集群部署验证记录.md`。
+- 记录与实际输出见 `docs/文档汇编/IACP项目结论汇编.md`。
 
 ### 5. 存储后端
 
@@ -647,7 +647,7 @@ OSS_PREFIX=iacp/
 
 ## 八、说明
 
-- 后端默认数据库为 PostgreSQL；SQLite 仅用于轻量单测（`create_all`），`alembic upgrade head` 需要 PostgreSQL（`ALTER COLUMN` 等不受 SQLite 支持，见 23 号文档）。
+- 后端默认数据库为 PostgreSQL；SQLite 仅用于轻量单测（`create_all`），`alembic upgrade head` 需要 PostgreSQL（`ALTER COLUMN` 等不受 SQLite 支持，见 `docs/文档汇编/IACP项目结论汇编.md`）。
 - RAG 模型默认通过 `HF_ENDPOINT=https://hf-mirror.com` 镜像加速下载，海外部署可覆盖该环境变量。
 - 知识库四层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表，Neo4j 图关联存于图库并可从 PostgreSQL/事件日志重建。
 - 主前端默认运行于 `http://localhost:5173`（含项目 IDE 路由 `/ide`），后端 CORS 默认允许该开发地址（`CORS_ORIGINS` 可覆盖）。
