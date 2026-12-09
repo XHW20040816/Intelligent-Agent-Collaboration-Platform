@@ -62,7 +62,7 @@ _GROUP_LEVEL_FIELDS = (
 )
 
 
-async def _owned_group_ids(user) -> Select:
+def _owned_group_ids(user) -> Select:
     """普通用户只能看自己任务的群；管理员看全部（与消息列表同一口径）。"""
     stmt = select(AgentGroup.id)
     if not is_admin(user):

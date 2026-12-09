@@ -114,8 +114,10 @@ def _validate_agent_endpoint(endpoint: str) -> None:
     except ValueError:
         ip = None
     if ip is not None:
-        # link-local 不在此列：169.254.169.254 是云元数据服务，放它等于
+        # link-local 必须先拦：169.254.169.254 是云元数据服务，放它等于
         # 把后端变成云主机凭证的 SSRF 代理。
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            raise HTTPException(status_code=400, detail="Agent 端点禁止使用链路本地/云元数据地址")
         if ip.is_loopback or ip.is_private:
             return
         raise HTTPException(status_code=400, detail="Agent 端点禁止使用公网 IP 与链路本地地址")

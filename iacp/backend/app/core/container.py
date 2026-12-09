@@ -300,7 +300,9 @@ async def ensure_image(
         return None, note
 
     if proc.returncode != 0:
-        note = _truncate_err((err or "") + "\n" + (out or ""), 200)
+        err_text = err.decode("utf-8", "replace") if isinstance(err, bytes) else (err or "")
+        out_text = out.decode("utf-8", "replace") if isinstance(out, bytes) else (out or "")
+        note = _truncate_err(err_text + "\n" + out_text, 200)
         _build_fail_cache[tag] = (time.monotonic(), note)
         logger.warning(f"[Container] 镜像 {tag} 构建失败: {note}")
         return None, f"镜像构建失败: {note}"
