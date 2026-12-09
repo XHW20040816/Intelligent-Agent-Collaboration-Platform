@@ -118,7 +118,6 @@ export default function Agents() {
     setRegLoading(true);
     try {
       const values = await regForm.validateFields();
-      const caps = Array.isArray(values.capabilities) ? values.capabilities : [];
       const result = await agentApi.create({
         name: values.name,
         type: values.type,
@@ -127,12 +126,10 @@ export default function Agents() {
         base_url: values.base_url || '',
         api_key: values.api_key,
         description: values.description || '',
-        capabilities: caps,
-        endpoint: values.endpoint || '',
       });
       setCreatedApiKey(result.api_key || '');
       setCreatedName(result.name);
-      message.success(`智能体 ${result.name} 注册成功`);
+      message.success(`已添加智能体 ${result.name}`);
       setRegOpen(false);
       fetchAgents();
     } catch (err: unknown) {
@@ -335,15 +332,13 @@ export default function Agents() {
           刷新
         </Button>
         {isAdmin && (
-          <>
-            <Button icon={<ThunderboltOutlined />} onClick={handleActivateAll}>
-              审批待上线
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenRegister}>
-              注册智能体
-            </Button>
-          </>
+          <Button icon={<ThunderboltOutlined />} onClick={handleActivateAll}>
+            审批待上线
+          </Button>
         )}
+        <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenRegister}>
+          新增我的智能体
+        </Button>
       </Space>
 
       <Card size="small">
@@ -405,19 +400,19 @@ export default function Agents() {
         )}
       </Modal>
 
-      {/* 注册智能体弹窗 */}
+      {/* 新增我的智能体弹窗 */}
       <Modal
         title={
           <Space>
             <PlusOutlined />
-            注册智能体
+            新增我的智能体
           </Space>
         }
         open={regOpen}
         onOk={handleRegister}
         onCancel={() => setRegOpen(false)}
         confirmLoading={regLoading}
-        okText="注册"
+        okText="创建"
         width={600}
       >
         <Form form={regForm} layout="vertical">
@@ -485,74 +480,6 @@ export default function Agents() {
           <Form.Item name="description" label="描述">
             <Input.TextArea rows={2} placeholder="智能体功能描述" />
           </Form.Item>
-
-          <Form.Item
-            name="endpoint"
-            label="端点地址"
-            tooltip="Agent 服务的 HTTP 地址，留空则使用默认值"
-          >
-            <Input placeholder="http://localhost:8001" />
-          </Form.Item>
-
-          <Divider plain style={{ fontSize: 13 }}>
-            能力配置（可选）
-          </Divider>
-
-          <Form.List name="capabilities">
-            {(fields, { add, remove }) => (
-              <>
-                {fields.map(({ key, name, ...rest }) => (
-                  <Card
-                    key={key}
-                    size="small"
-                    style={{ marginBottom: 8 }}
-                    extra={
-                      <Button size="small" danger onClick={() => remove(name)}>
-                        删除
-                      </Button>
-                    }
-                    title={
-                      <Form.Item
-                        {...rest}
-                        name={[name, 'name']}
-                        noStyle
-                        rules={[{ required: true }]}
-                      >
-                        <Input placeholder="能力名称" style={{ width: 200 }} />
-                      </Form.Item>
-                    }
-                  >
-                    <Space direction="vertical" style={{ width: '100%' }}>
-                      <Form.Item {...rest} name={[name, 'description']} noStyle>
-                        <Input placeholder="能力描述" />
-                      </Form.Item>
-                      <Form.Item
-                        {...rest}
-                        name={[name, 'tags']}
-                        noStyle
-                        initialValue={[]}
-                        getValueFromEvent={(e: React.ChangeEvent<HTMLInputElement>) =>
-                          e.target.value
-                            .split(',')
-                            .map((s: string) => s.trim())
-                            .filter(Boolean)
-                        }
-                      >
-                        <Input placeholder="输入标签，逗号分隔" style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Space>
-                  </Card>
-                ))}
-                <Button
-                  type="dashed"
-                  onClick={() => add({ name: '', description: '', tags: [] })}
-                  block
-                >
-                  添加能力
-                </Button>
-              </>
-            )}
-          </Form.List>
         </Form>
       </Modal>
 

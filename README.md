@@ -20,12 +20,16 @@
                      │  Ontology)                                        │
                      └───────────┬────────────────────────┬───────────┘
                                  │ IoA Envelope (HTTP)     │
-              ┌──────────────────┼──────────────┬─────────┴──────────┐
-              ▼                  ▼              ▼                    ▼
-          CodeAgent          TestAgent     ReviewAgent            DocAgent
-          (代码生成)          (测试生成)       (代码审查)            (文档生成)
-              └──────────────────┴──────────────┴────────────────────┘
-                                 调用各自配置的 LLM
+        ┌──────────┬─────────────┼─────────────┬──────────┬──────────┐
+        ▼          ▼             ▼             ▼          ▼
+    PlanAgent   CodeAgent    TestAgent    ReviewAgent  DocAgent
+    (任务规划)  (代码生成)    (测试生成)    (代码审查)   (文档生成)
+        └──────────┴─────────────┴─────────────┴──────────┘
+                         调用各自配置的 LLM
+
+    另有「我的智能体」：登录用户经 POST /agents/mine 自建私有智能体，
+    按 owner_id 隔离并可填写本人模型/密钥；它不依赖独立 Agent 进程，
+    作为该用户的模型配置参与调用，不影响平台内置的五类智能体。
 ```
 
 ### 核心机制
@@ -35,6 +39,7 @@
 - **项目级文件规划**：意图解析同时生成 `project_spec`（文件树、入口点、节点文件归属），检查文件冲突与遗漏，避免多 Agent 产物无法拼接。
 - **沙箱验证与修复**：对生成项目执行编译、静态 import 检查、**项目自带测试（pytest / npm test）**及可选启动验证；宿主路径会先把 `requirements.txt` 装进项目内临时依赖目录（仅 wheel），Docker 路径在镜像构建阶段安装；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
 - **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信。任务分配以 **集中式合同网（Contract Net）为主线**：任务创建时逐节点发起 `CALL_FOR_PROPOSALS`，编排器按类型/能力匹配、语义、负载与成功率授标，允许跨类型中标，模式随任务固化。`im_group`（IM 群聊式动态成团）仅作为**对照实验组**：编排器只做群消息服务器，Agent 经 `/group/speak` 用 LLM 自主表态、多轮自然语言协商，未被认领的节点回退到集中式授标并如实标注。启用对照实验需后端 `TEAM_EXPERIMENT_ENABLED=true`，并在创建任务时显式传 `team_mode=im_group`（详见下文「IoA 自由协商对照实验组」）。
+- **用户自建智能体**：登录用户可在「智能体」页新增私有智能体（`POST /api/v1/agents/mine`），填写自己的模型、API Key 与 Base URL，按 `owner_id` 隔离；普通用户可编辑/删除自己的智能体，内置的全局五类智能体仍只有管理员能改。
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
 - **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
@@ -59,7 +64,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 pytest 1082 passed / 1 skipped，覆盖率 72%，CI 有覆盖率门禁）；Vitest + Testing Library（前端 10 个测试文件、29 项用例，含覆盖率阈值）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
+| 测试 | pytest + pytest-asyncio（后端 pytest 1083 passed / 1 skipped，覆盖率 72%，CI 有覆盖率门禁）；Vitest + Testing Library（前端 10 个测试文件、29 项用例，含覆盖率阈值）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -107,7 +112,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（pytest 1082 passed / 1 skipped）
+│   │   ├── tests/                   # 单元测试（pytest 1083 passed / 1 skipped）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -395,7 +400,7 @@ python analysis/log_analysis.py         # 生成日志/测试统计与可视化�
 
 任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）与对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）的结论汇总在 `docs/文档汇编/IACP项目结论汇编.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案全部恢复（9/9；第 9 个 `plan-divergence-01` 经确定性判定器修正为通过）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用。
 
-测试规模：**后端 pytest 1082 passed / 1 skipped，覆盖率 72%**（2026-12-09 全量口径，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：关键端点延迟（脚本 `scripts/perf_baseline.py` 可复测）、`build_changes` 的 27/27 变异测试结论与双执行面设计均汇总在 `docs/文档汇编/IACP项目结论汇编.md`。
+测试规模：**后端 pytest 1083 passed / 1 skipped，覆盖率 72%**（2026-12-09 全量口径，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：关键端点延迟（脚本 `scripts/perf_baseline.py` 可复测）、`build_changes` 的 27/27 变异测试结论与双执行面设计均汇总在 `docs/文档汇编/IACP项目结论汇编.md`。
 
 ### 前端组件测试（Vitest + Testing Library）
 

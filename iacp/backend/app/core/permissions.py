@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import re
+
 ROLE_PERMISSIONS: dict[str, set[str]] = {
     "admin": {"*"},
     "ops_admin": {
@@ -100,6 +102,14 @@ def required_permission(path: str, method: str) -> str | None:
 
     优先匹配数据库路径规则（最长前缀），未命中回退内置常量规则。
     """
+    # 单个智能体的修改/删除是"本人数据"操作：不在这里要求 agent:manage，
+    # 否则普通用户能创建自己的私有智能体却无法编辑或删除。路由内部的
+    # _ensure_agent_access 会校验 owner_id，全局智能体仍只有管理员能改。
+    if method in ("PUT", "PATCH", "DELETE") and re.fullmatch(
+        r"/api/v1/agents/(?!mine/?$)[^/]+/?", path
+    ):
+        return None
+
     from app.services.permission_registry import dynamic_required_permission
 
     hit, perm = dynamic_required_permission(path, method)

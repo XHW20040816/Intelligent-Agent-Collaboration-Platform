@@ -691,6 +691,40 @@ def test_client_ip_trust_proxy_and_fallback(monkeypatch):
     assert auth_api._client_ip(no_client) == "unknown"
 
 
+@pytest.mark.asyncio
+async def test_normal_user_can_register_private_agent(seed_users):
+    """普通用户可经 /agents/mine 自建私有智能体，并只在自己的列表可见。"""
+    _admin, normal = seed_users
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as client:
+        login = await _login(client, username="demo_user", password="Demo@12345")
+        assert login.status_code == 200, login.text
+
+        name = f"MyAgent-{uuid.uuid4().hex[:8]}"
+        created = await client.post(
+            "/api/v1/agents/mine",
+            json={
+                "name": name,
+                "type": "code",
+                "model": "gpt-4o-mini",
+                "api_format": "openai_chat",
+                "base_url": "",
+                "api_key": "sk-test-private",
+                "description": "我的私有智能体",
+            },
+        )
+        assert created.status_code == 201, created.text
+        agent_id = created.json()["id"]
+
+        listed = await client.get("/api/v1/agents")
+        assert listed.status_code == 200, listed.text
+        rows = listed.json()
+        assert any(row["id"] == agent_id and row["name"] == name for row in rows)
+
+        deleted = await client.delete(f"/api/v1/agents/{agent_id}")
+        assert deleted.status_code in (200, 204), deleted.text
+
+
 def test_device_id_prefers_header_then_ua_hash(monkeypatch):
     """设备指纹：优先 X-Device-Id，否则 UA+IP 短哈希，完全缺失返回空串。"""
     from types import SimpleNamespace
