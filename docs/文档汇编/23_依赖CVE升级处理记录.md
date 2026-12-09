@@ -81,7 +81,7 @@ OSV 查询 chromadb 1.5.9 返回 8 条记录（5 个 CVE 的去重形式），
 | 锁文件重生成 | Linux 容器内 `scripts/lock_requirements.py`（--reuse-hashes），backend + agents/shared 两份 |
 | 镜像内版本验证 | transformers 5.26.0 / chromadb 1.5.9 / sentence-transformers 5.6.0 |
 | OSV 复核 | transformers 5.26.0：0 vulns；st 5.6.0：0 vulns；chromadb 1.5.9：8 条无修复（见第三节） |
-| 全量回归（Postgres 测试库） | **722 passed / 1 skipped**（2026-12-07，见第六节） |
+| 全量回归（Postgres 测试库） | 历史 **722 passed / 1 skipped**（2026-12-07，见第六节）；当前 804 passed / 1 skipped |
 
 唯一环境条件不满足的用例 `test_round24_isolation.py::test_typescript_type_error_is_caught`：
 backend 生产镜像不含 node/tsc（构建工具不进生产镜像），属本地环境限制，
@@ -163,8 +163,8 @@ chromadb 1.5.9 的 5 个 CVE 在本项目暴露面下不成立，记录为已接
 - 版本复核：OSV 查询上述 9 个升级包（litellm / langchain-core /
   langchain-openai / langgraph / langgraph-checkpoint / langgraph-sdk /
   json-repair / crewai / instructor）均为 **0 条**；
-- 全量回归：`pytest tests -q` → **722 passed, 1 skipped**；覆盖率门禁
-  `--cov-fail-under=60` → **63.01%**（130s）；
+- 全量回归（2026-12-07 历史快照）：`pytest tests -q` → **722 passed, 1 skipped**；覆盖率门禁
+  `--cov-fail-under=60` → **63.01%**（130s）；当前为 **804 passed / 1 skipped、65%**（2026-12-09）；
 - 镜像内验证：`pip check` 无冲突，`import app.main` 成功，
   `litellm 1.110.0 / huggingface-hub 2.6.0 / transformers 5.26.0`
   同镜像共存；
