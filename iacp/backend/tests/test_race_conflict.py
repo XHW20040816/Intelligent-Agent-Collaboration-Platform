@@ -1,9 +1,15 @@
 """竞速合并：文件冲突不再静默覆盖、逐条留痕；冲突裁决接口。"""
+import asyncio
 import uuid
 
 import pytest
 
-from app.core.agent_race import RaceCandidate, _merge_outputs, run_race
+from app.core.agent_race import (
+    RaceCandidate,
+    RaceNoConsensus,
+    _merge_outputs,
+    run_race,
+)
 
 
 def _candidate(agent_id: str, files: dict, passed: bool = True, warnings: int = 0) -> RaceCandidate:
@@ -50,6 +56,48 @@ async def test_run_race_returns_file_conflicts():
     assert result.conflict is True
     assert len(result.file_conflicts) == 1
     assert result.file_conflicts[0]["path"] == "main.py"
+
+
+@pytest.mark.asyncio
+async def test_run_race_prefers_longer_output_when_warnings_tie():
+    """警告数相同时应选内容更长的候选，而不是最短的。"""
+
+    async def dispatch(agent_id: str):
+        return {"code": "short" if agent_id == "a1" else "a much longer implementation"}
+
+    async def validate(agent_id: str, output):
+        class R:
+            passed = True
+            warnings = []
+
+        return R()
+
+    result = await run_race(["a1", "a2"], dispatch, validate, min_agree=1)
+    assert result.winner_id == "a2"
+    assert len(result.output["code"]) > len("short")
+
+
+@pytest.mark.asyncio
+async def test_run_race_awaits_cancelled_candidates_on_timeout():
+    """超时 cancel 后必须 await，确保底层协程清理完成再返回。"""
+    cleaned = asyncio.Event()
+
+    async def dispatch(agent_id: str):
+        try:
+            await asyncio.sleep(5)
+        finally:
+            cleaned.set()
+
+    async def validate(agent_id: str, output):
+        class R:
+            passed = True
+            warnings = []
+
+        return R()
+
+    with pytest.raises(RaceNoConsensus):
+        await run_race(["a1", "a2"], dispatch, validate, timeout=0.01)
+    assert cleaned.is_set()
 
 
 @pytest.mark.asyncio

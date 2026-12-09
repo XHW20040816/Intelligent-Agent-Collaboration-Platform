@@ -101,7 +101,7 @@ def test_retry_prompt_keeps_task_description():
 async def test_healing_failure_message_carries_root_cause(monkeypatch):
     from app.core import self_healing as sh
 
-    async def _no_agents(db):
+    async def _no_agents(db, owner_id=""):
         return []
 
     async def _agent_never_called(*args, **kwargs):

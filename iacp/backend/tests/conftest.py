@@ -96,6 +96,20 @@ def _ensure_test_schema(_require_isolated_test_env):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_source_cache():
+    """避免 linecache 缓存的上一个版本源码让 inspect.getsource 串行号。
+
+    源码契约测试会按行号截取函数；Windows 的 mtime 精度较粗，连续改文件后
+    linecache 可能仍命中旧内容，导致拿到同文件里的另一个函数。
+    """
+    import linecache
+
+    linecache.clearcache()
+    yield
+    linecache.clearcache()
+
+
+@pytest.fixture(autouse=True)
 def _stable_team_mode(monkeypatch):
     """测试不依赖本地 backend/.env 的分工模式。
 

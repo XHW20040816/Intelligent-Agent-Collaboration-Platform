@@ -7,6 +7,7 @@ app.api.*（此前 async_session 定义在 app.api.deps，导致 core→api 反�
 import os
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from app.config import settings
 
@@ -20,6 +21,12 @@ from app.config import settings
 def _build_engine_kwargs(url: str) -> dict:
     kwargs: dict = {"echo": False}
     if url.startswith("sqlite"):
+        return kwargs
+    # pytest-asyncio 每个用例一个事件循环。连接池跨循环复用会把上一个已关闭
+    # 循环的 asyncpg 连接带进新用例，触发 "Event loop is closed"；测试库直接
+    # 禁用池化，每次新建/关闭连接。
+    if os.environ.get("TEST_DATABASE_URL") and url == os.environ["TEST_DATABASE_URL"]:
+        kwargs["poolclass"] = NullPool
         return kwargs
     kwargs.update(
         # 默认 8+12=20/worker；4 worker 共 80，低于 PostgreSQL 默认 max_connections=100

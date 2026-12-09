@@ -34,6 +34,7 @@ from loguru import logger
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.core.agent_scope import agent_owner_scope
 from app.core.ioa_protocol import Performative, create_envelope
 from app.core.sanitize import redact_sensitive
 from app.core.team_formation import (
@@ -87,6 +88,7 @@ class Claim:
     round_no: int = 0
 
     def to_dict(self) -> dict:
+        """转为可写入群公约 / 日志的字典。"""
         return {
             "node_id": self.node_id,
             "agent_id": self.agent_id,
@@ -108,9 +110,11 @@ class Utterance:
     error: str = ""
 
     def is_silent(self) -> bool:
+        """是否为无有效内容的表态（未入群、未认领、未让出）。"""
         return self.action == "silent" and not self.claims and not self.yields
 
     def performative(self) -> Performative:
+        """把表态动作映射为 IoA 语用行为。"""
         return {
             "join": Performative.JOIN,
             "decline": Performative.DECLINE,
@@ -124,6 +128,7 @@ class Utterance:
 
 
 def normalize_action(value: object) -> str:
+    """把 Agent 返回的动作文本归一化为标准动作，无法识别时按 silent 处理。"""
     text = str(value or "").strip().lower().replace("-", "_").strip()
     text = _ACTION_ALIASES.get(text, text)
     return text if text in ACTIONS else "silent"
@@ -216,6 +221,7 @@ def apply_utterance(claims: dict[str, list[Claim]], utt: Utterance) -> None:
 
 @dataclass
 class Assignment:
+    """某个节点最终指派给哪个 Agent，以及认领时的信心。"""
     node_id: str
     agent_id: str
     confidence: float
@@ -223,6 +229,7 @@ class Assignment:
     candidates: list[dict]
 
     def to_dict(self) -> dict:
+        """转为可写入群公约 / 日志的字典。"""
         return {
             "agent_id": self.agent_id,
             "confidence": round(self.confidence, 3),
@@ -341,6 +348,7 @@ class LevelResult:
     llm_calls: int = 0
 
     def summary(self) -> dict:
+        """返回本层协商结果的摘要（状态、共识、分工、回退等）。"""
         return {
             "level": self.level,
             "status": self.status,
@@ -419,6 +427,7 @@ def _add_message(
 
 
 async def ensure_group(db, task, agents: list) -> AgentGroup:
+    """取出或创建任务对应的群，并把成员登记为受邀状态。"""
     group_id = new_group_id(task.id)
     group = (await db.execute(select(AgentGroup).where(AgentGroup.id == group_id))).scalar_one_or_none()
     if group is None:
@@ -489,11 +498,11 @@ async def _proxy_tokens(db, task_id: str, agents: list, owner_id: str, ttl: int)
     口径与任务下发一致：优先用该 Agent 自己登记的模型配置，取不到再回退任务
     归属用户的默认配置；都没有则不下发，Agent 用本地配置。
     """
-    from app.core.llm_token import create_agent_llm_token
     from app.core.llm_client import (
         resolve_agent_config_by_id,
         resolve_registered_agent_config,
     )
+    from app.core.llm_token import create_agent_llm_token
 
     tokens: dict[str, dict] = {}
     default_cfg = None
@@ -569,7 +578,12 @@ async def negotiate_level(
     agents = [
         a
         for a in (
-            await db.execute(select(Agent).where(Agent.status.in_(["online", "busy"])))
+            await db.execute(
+                select(Agent).where(
+                    Agent.status.in_(["online", "busy"]),
+                    agent_owner_scope(owner_id),
+                )
+            )
         ).scalars().all()
         if a.endpoint
     ]
@@ -1045,7 +1059,12 @@ async def request_help(
     agents = [
         a
         for a in (
-            await db.execute(select(Agent).where(Agent.status.in_(["online", "busy"])))
+            await db.execute(
+                select(Agent).where(
+                    Agent.status.in_(["online", "busy"]),
+                    agent_owner_scope(owner_id),
+                )
+            )
         ).scalars().all()
         if a.endpoint and a.id not in failed
     ]
@@ -1061,7 +1080,14 @@ async def request_help(
     charter = (subtask.input_data or {}).get("team_charter") or {}
     failed_name = ""
     if failed:
-        rows = (await db.execute(select(Agent).where(Agent.id.in_(failed)))).scalars().all()
+        rows = (
+            await db.execute(
+                select(Agent).where(
+                    Agent.id.in_(failed),
+                    agent_owner_scope(owner_id),
+                )
+            )
+        ).scalars().all()
         failed_name = "、".join(getattr(a, "name", a.id) for a in rows) or "、".join(sorted(failed))
 
     group.round += 1

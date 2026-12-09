@@ -1,3 +1,5 @@
+"""执行引擎（Flash 执行面）：按 DAG 分层调度子任务、调用 Agent、落盘产物、沙箱验证与自愈重试。"""
+
 import asyncio
 import json
 import os
@@ -12,6 +14,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.agent_scope import agent_owner_scope, agent_visible_to
 from app.core.code_index import (
     normalize_rel_path,
     syntax_error,
@@ -1656,6 +1659,17 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         select(Agent).where(Agent.id == subtask.agent_id)
     )
     agent = agent_result.scalar_one_or_none()
+    # 第二道闸：即使 subtask.agent_id 被旧数据/恶意写入指向别人的 Agent，
+    # 执行期也不能把提示词和产物送过去；降级为本节点无绑定，走本人候选或 LLM。
+    if agent is not None and not agent_visible_to(agent, owner_id):
+        logger.error(
+            f"[AgentScope] 子任务 {subtask_id[:8]} 绑定的 Agent {agent.id[:8]} "
+            f"不属于任务所有者 {owner_id or '<global>'}，已解除绑定"
+        )
+        subtask.agent_id = None
+        bound_agent_id = None
+        agent = None
+        await db.commit()
     # Agent 未匹配时回退到 DAG 节点声明的 agent_type，
     # 不能用 node_id 代替（否则 test/doc 节点会拿到 code_agent 的提示词与校验规则）
     agent_type = (
@@ -1770,8 +1784,17 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         # 查找 Agent 端点
         if preloaded_agent is not None:
             ag = preloaded_agent
+            if not agent_visible_to(ag, owner_id):
+                raise _AgentUnavailableError(
+                    f"Agent {agent_id[:8]} 不属于任务所有者"
+                )
         else:
-            ag_result = await db.execute(select(Agent).where(Agent.id == agent_id))
+            ag_result = await db.execute(
+                select(Agent).where(
+                    Agent.id == agent_id,
+                    agent_owner_scope(owner_id),
+                )
+            )
             ag = ag_result.scalar_one_or_none()
         if not ag or not ag.endpoint:
             raise _AgentUnavailableError(f"Agent {agent_id[:8]} has no endpoint")
@@ -2038,6 +2061,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
                     select(Agent).where(
                         Agent.type == agent_type,
                         Agent.status.in_(["online", "busy"]),
+                        agent_owner_scope(owner_id),
                     )
                 )).scalars().all()
                 race_agents = [
@@ -2099,6 +2123,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
                     query_text=subtask.description or "",
                     task_id=subtask.task_id,
                     find_backup=_request_group_help,
+                    owner_id=owner_id,
                 ),
                 subtask.task_id,
             )

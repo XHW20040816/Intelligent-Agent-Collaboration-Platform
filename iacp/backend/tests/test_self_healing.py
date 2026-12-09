@@ -218,7 +218,7 @@ class TestCircuitOpenContext:
         async def _not_cancelled(task_id):
             return False
 
-        async def _no_agents(db):
+        async def _no_agents(db, owner_id=""):
             return []
 
         async def _execute(agent_id, agent_type, attempt):

@@ -1,3 +1,5 @@
+"""任务服务：由意图解析结果创建任务与子任务，固化执行档位、分工模式并完成合同网授标。"""
+
 import asyncio
 import copy
 
@@ -7,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.agent_scope import agent_owner_scope
 from app.core.task_orchestrator import build_dag, validate_dag
 from app.core.team_formation import (
     ORCHESTRATOR_ID,
@@ -29,6 +32,7 @@ async def create_task_from_intent(
     runtime_profile: str = "flash",
     team_mode: str | None = None,
 ) -> TaskModel:
+    """由已解析的意图创建任务与子任务：固化执行档位与分工模式，校验 DAG 并完成合同网授标。"""
     from app.core.execution_router import engine_version_for, new_trace_id, normalize_profile
 
     profile = normalize_profile(runtime_profile)
@@ -55,9 +59,14 @@ async def create_task_from_intent(
     if not subtasks_def:
         raise HTTPException(status_code=400, detail="意图未生成任何子任务，无法创建任务")
 
-    # 只考虑在线/忙碌的实例；具体授标交给能力市场，不再按类型硬分组
+    # 授标只能在任务归属者可见的 Agent 里选：本人 + 全局（owner_id IS NULL）。
+    # 不过滤会在一人一 Agent 的多租户部署里把提示词发到别人的进程。
+    task_owner_id = owner_id if owner_id is not None else intent.owner_id
     agents_result = await db.execute(
-        select(Agent).where(Agent.status.in_(["online", "busy"]))
+        select(Agent).where(
+            Agent.status.in_(["online", "busy"]),
+            agent_owner_scope(task_owner_id),
+        )
     )
     all_agents = agents_result.scalars().all()
 
@@ -98,7 +107,7 @@ async def create_task_from_intent(
 
     task = TaskModel(
         intent_id=intent_id,
-        owner_id=owner_id if owner_id is not None else intent.owner_id,
+        owner_id=task_owner_id,
         dag_definition=dag_dict,
         status="pending",
         runtime_profile=profile,
@@ -227,6 +236,7 @@ def _prepend_plan_node(
 
 
 async def get_task(db: AsyncSession, task_id: str) -> TaskModel:
+    """按 ID 读取任务。"""
     result = await db.execute(
         select(TaskModel).where(TaskModel.id == task_id)
     )

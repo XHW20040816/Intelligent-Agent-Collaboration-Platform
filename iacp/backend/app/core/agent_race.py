@@ -16,11 +16,13 @@ from dataclasses import dataclass, field
 
 
 class RaceNoConsensus(RuntimeError):
+    """多 Agent 竞速未能形成多数共识。"""
     pass
 
 
 @dataclass
 class RaceCandidate:
+    """竞速中单个 Agent 的候选结果。"""
     agent_id: str
     output: dict | None = None
     passed: bool = False
@@ -30,6 +32,7 @@ class RaceCandidate:
 
 @dataclass
 class RaceResult:
+    """竞速的最终结果：胜出者、合并后的产物与全部候选。"""
     output: dict
     winner_id: str
     candidates: list[RaceCandidate] = field(default_factory=list)
@@ -115,6 +118,9 @@ async def run_race(
         done, pending = await asyncio.wait(tasks, timeout=timeout)
         for task in pending:
             task.cancel()
+        if pending:
+            # cancel 只是发信号；必须 await 让底层 HTTP 连接/子协程在返回前收尾
+            await asyncio.gather(*pending, return_exceptions=True)
         results = [t.result() for t in done if not t.cancelled() and t.exception() is None]
     else:
         results = await asyncio.gather(*tasks)
@@ -126,7 +132,7 @@ async def run_race(
 
     best = sorted(
         winners,
-        key=lambda r: (r.warnings, len(_signature(r.output))),
+        key=lambda r: (r.warnings, -len(_signature(r.output))),
     )[0]
     signatures = {_signature(r.output) for r in winners}
     merged, file_conflicts = _merge_outputs(best, winners)

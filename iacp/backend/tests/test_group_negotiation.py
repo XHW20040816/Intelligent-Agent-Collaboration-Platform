@@ -542,7 +542,7 @@ async def test_self_healing_uses_group_helper_before_same_type_fallback(monkeypa
     ) == {"ok": "primary"}
 
 
-async def _no_agents(db):
+async def _no_agents(db, owner_id=""):
     return []
 
 

@@ -1,3 +1,5 @@
+"""智能体服务：心跳与在线状态刷新、批量激活、语义索引重建与状态流转。"""
+
 import asyncio
 import time
 from datetime import datetime, timezone
@@ -7,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.agent_scope import agent_owner_scope
 from app.models.agent import Agent
 
 # 索引重建是重操作（加载 embedding 模型 + encode），放到后台单飞执行
@@ -172,10 +175,14 @@ async def activate_all_agents(
     return count
 
 
-async def list_online_agents(db: AsyncSession) -> list[dict]:
+async def list_online_agents(db: AsyncSession, owner_id: str = "") -> list[dict]:
+    """刷新在线状态后返回在线智能体列表，可按归属过滤。"""
     await refresh_all_agent_status(db)
     result = await db.execute(
-        select(Agent).where(Agent.status.in_(["online", "busy"]))
+        select(Agent).where(
+            Agent.status.in_(["online", "busy"]),
+            agent_owner_scope(owner_id),
+        )
     )
     agents = result.scalars().all()
     return [
@@ -185,6 +192,7 @@ async def list_online_agents(db: AsyncSession) -> list[dict]:
 
 
 async def get_agent(db: AsyncSession, agent_id: str) -> dict | None:
+    """按 ID 读取智能体。"""
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:
@@ -199,6 +207,7 @@ async def get_agent(db: AsyncSession, agent_id: str) -> dict | None:
 # ─── Agent 状态写入辅助函数 ─────────────────────────────────────────
 
 async def set_agent_busy(db: AsyncSession, agent_id: str) -> bool:
+    """把智能体状态置为忙碌。"""
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:
@@ -209,6 +218,7 @@ async def set_agent_busy(db: AsyncSession, agent_id: str) -> bool:
 
 
 async def set_agent_online(db: AsyncSession, agent_id: str) -> bool:
+    """把智能体状态置为在线并刷新心跳时间。"""
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:
@@ -222,6 +232,7 @@ async def set_agent_online(db: AsyncSession, agent_id: str) -> bool:
 
 
 async def set_agent_error(db: AsyncSession, agent_id: str, reason: str = "") -> bool:
+    """把智能体状态置为错误，并记录原因。"""
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:

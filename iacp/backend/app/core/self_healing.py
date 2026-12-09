@@ -68,6 +68,7 @@ def _get_max_retries() -> int:
 
 
 def get_healing_config() -> dict:
+    """返回自愈重试的参数配置。"""
     return HEALING_CONFIG
 
 
@@ -78,6 +79,7 @@ def get_healing_config() -> dict:
 # ═══════════════════════════════════════════════════════════════════
 
 class CircuitState(str, Enum):
+    """断路器状态：closed（正常）→ open（熔断）→ half_open（试探恢复）。"""
     CLOSED = "closed"         # 正常通行
     OPEN = "open"             # 熔断，拒绝请求
     HALF_OPEN = "half_open"   # 试探恢复
@@ -226,10 +228,12 @@ class CircuitBreaker:
             logger.warning(f"[CircuitBreaker] Redis 不可用，忽略失败记录: {e}")
 
     async def get_state(self, agent_key: str) -> CircuitState:
+        """读取某 Agent 当前的断路器状态。"""
         data = await self._read(agent_key)
         return CircuitState(data.get("state", CircuitState.CLOSED))
 
     async def reset(self, agent_key: str) -> None:
+        """清除某 Agent 的断路器记录，恢复为 closed。"""
         try:
             r = await self._get_redis()
             await r.delete(self._key(agent_key))
@@ -242,6 +246,7 @@ _circuit_breaker: CircuitBreaker | None = None
 
 
 def get_circuit_breaker() -> CircuitBreaker:
+    """获取进程内共享的断路器单例。"""
     global _circuit_breaker
     if _circuit_breaker is None:
         _circuit_breaker = CircuitBreaker()
@@ -373,6 +378,7 @@ async def self_healing_execute(
     query_text: str = "",
     task_id: str = "",
     find_backup: Callable[[AttemptContext, list[str]], Awaitable[dict | None]] | None = None,
+    owner_id: str = "",
 ) -> dict:
     """自愈编排：断路器 + 故障转移 + 降级策略 的完整执行流程。
 
@@ -480,7 +486,7 @@ async def self_healing_execute(
                         await on_attempt(ctx, e)
 
     # ─── 阶段 2: 故障转移 — 查找同类型备用 Agent ────────────────────────
-    online_agents = await list_online_agents(db)
+    online_agents = await list_online_agents(db, owner_id=owner_id)
     candidates = []
     for a in online_agents:
         if a["type"] == agent_type and a["id"] not in ctx.failed_agent_ids:
