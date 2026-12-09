@@ -1,5 +1,7 @@
 """
-知识库编排器 — 串起三层：RAG（找依据）、LLMWiki（整理知识）、Ontology（对齐业务）。
+知识库编排器 — 串起知识链路：RAG（找依据）、LLMWiki（整理知识）、
+Ontology（对齐业务），并在意图上下文中叠加第四层 Neo4j 图关联
+（派生投影、可从 PostgreSQL/事件日志重建）。
 
 供意图解析与 API 统一调用。
 """
@@ -59,7 +61,10 @@ async def organize_pending(
 
 
 async def query(user_input: str, db: AsyncSession, top_k: int = 5, owner_id: str | None = None) -> dict:
-    """三层统一查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据。
+    """三层事实知识查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据。
+
+    第四层 Neo4j 图关联不在这里返回，由 get_context_for_intent 在构建
+    意图上下文时叠加，避免把可选图能力耦合进基础查询。
 
     owner_id 不为 None 时，RAG 证据与 LLMWiki 条目都只取该用户自己的数据。
 
@@ -96,7 +101,7 @@ async def get_context_for_intent(
     max_chars: int = 1500,
     owner_id: str | None = None,
 ) -> str:
-    """为意图解析构建三层上下文（Ontology 概念 + LLMWiki 知识 + RAG 证据）。
+    """为意图解析构建四层上下文（Ontology + LLMWiki + RAG + Neo4j 图关联）。
 
     owner_id 必须传当前意图的创建者，否则会把别的用户的代码/凭据拼进本次 LLM 提示词。
     """

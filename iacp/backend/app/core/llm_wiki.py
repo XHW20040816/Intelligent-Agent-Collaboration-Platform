@@ -215,7 +215,7 @@ async def search_articles(
         if matched:
             return matched
 
-    # LLMWiki 层兜底：返回最近整理的条目，避免三层查询退化为只有 RAG
+    # LLMWiki 层兜底：返回最近整理的条目，避免事实知识查询退化为只有 RAG
     stmt = select(KnowledgeArticle)
     if owner_filter is not None:
         stmt = stmt.where(owner_filter)

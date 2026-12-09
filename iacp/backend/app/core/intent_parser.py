@@ -298,7 +298,7 @@ async def parse_intent(
     # 否则模型会把 "@ui-ux-pro-max" 当成任务描述抄进子任务里。
     task_text = strip_skill_triggers(user_input) or user_input
 
-    # 从知识库检索三层上下文（Ontology 对齐 → LLMWiki 取知识 → RAG 找依据），增强意图解析。
+    # 从知识库检索四层上下文（Ontology → LLMWiki → RAG → Neo4j 图关联），增强意图解析。
     # owner_id 用于把检索范围限定在发起者自己的证据，避免把其他用户任务的代码/凭据
     # 拼进本次 LLM 提示词。
     #

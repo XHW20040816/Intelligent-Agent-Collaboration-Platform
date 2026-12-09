@@ -15,7 +15,7 @@
                      │  意图解析  →  任务编排(DAG)  →  执行引擎            │
                      │  IntentParser  TaskOrchestrator  ExecutionEngine│
                      │       │              │               │          │
-                     │  三层知识库      自愈/容错        IoA 协议         │
+                     │  四层知识体系    自愈/容错        IoA 协议         │
                      │ (RAG/LLMWiki/  (断路器/降级)   (REQUEST/INFORM)   │
                      │  Ontology)                                        │
                      └───────────┬────────────────────────┬───────────┘
@@ -41,7 +41,7 @@
 - **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `docs/文档汇编/13_双执行面设计.md`。
 - **持久化事件与幂等**：Pro 的执行命令、状态变更先写 `outbox_events` 并与业务状态同事务提交，由 Relay 发布到 Kafka（本地可回退 Redis Streams）；`task.status_changed` 同时被通知 Worker 与图同步 Worker 两个消费者组消费（实时推送 / 执行图投影）。节点按 `execution_id + node_id + invocation_seq` 幂等，重放不会重复调用 Agent。
 - **独立 Worker 拓扑**：生产模式下 API 只做路由，Flash Worker 消费 Redis 队列、Pro Worker 消费执行命令、Notification Worker 统一扇出 WebSocket 事件；Kubernetes 清单见 `iacp/deploy/k8s/`。
-- **三层知识库**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系。三层协同为意图解析与执行提供上下文增强。
+- **四层知识体系**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系；Neo4j 图关联层把概念、文章、证据、任务与文件连成图，为意图解析补充关联深度。Neo4j 是**可重建的派生索引**，不是第二事实源。
 - **多模型支持**：智能体侧支持 OpenAI 兼容 与 Anthropic Messages 两种 API 格式，可按提供商配置不同模型。
 
 ---
@@ -55,7 +55,7 @@
 | ORM / 数据库 | SQLAlchemy (async) + PostgreSQL（默认，Alembic 完整迁移）/ SQLite（仅轻量单测，`create_all`） |
 | 缓存 / 状态 | Redis（断路器、任务取消、心跳） |
 | 向量检索 | ChromaDB + sentence-transformers + faiss-cpu（FAISS 用于智能体发现） |
-| 知识库 | 三层架构：RAG 证据层 + LLMWiki 知识整理层 + Ontology 业务本体层 |
+| 知识库 | 四层体系：RAG 证据层 + LLMWiki 知识整理层 + Ontology 业务本体层 + Neo4j 图关联层 |
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
@@ -87,7 +87,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   │   │   ├── embedding.py            # 共享 embedding 模型单例
 │   │   │   │   ├── llm_wiki.py             # LLMWiki 知识整理层
 │   │   │   │   ├── ontology.py             # Ontology 业务本体层
-│   │   │   │   ├── knowledge_base.py       # 三层知识库编排器
+│   │   │   │   ├── knowledge_base.py       # 四层知识编排器
 │   │   │   │   ├── agent_discovery.py      # 智能体注册与语义发现
 │   │   │   │   ├── agent_scheduler.py      # 负载/容量/心跳/成功率调度
 │   │   │   │   ├── agent_race.py           # 多 Agent 竞速与结果择优
@@ -378,7 +378,7 @@ POST /api/v1/tasks
 | `uploads` | 大文件分片上传（init / chunk / status / complete / abort，sha256 与病毒校验，zip 自动解压建项目，断点续传） |
 | `skills` | 技能加载与管理 |
 | `projects` | 项目维度管理（含文件树、文本预览、二进制文件下载） |
-| `knowledge` | 三层知识库（RAG 检索 / LLMWiki 整理 / Ontology 本体） |
+| `knowledge` | 四层知识体系（RAG 检索 / LLMWiki 整理 / Ontology 本体 / Neo4j 图关联） |
 | `messages` | IoA 消息记录 |
 | `config` | 模型/系统配置 |
 | `websocket` | 执行过程实时推送 |
@@ -417,7 +417,7 @@ npm run test:coverage   # 生成 coverage/
   - `src/__tests__/tokenStore.test.ts`（3 项）：仅持久化用户快照（token 不落 localStorage）、clear 只清用户快照、`iacp_user` 非法 JSON 容错。
   - `src/__tests__/uploader.test.ts`（5 项）：分片上传通道的 init/分片/complete 契约、单片 sha256 头、整文件 sha256 声明、断点续传跳过已收分片、会话失效后重新 init、signal 中止不发分片且保留续传记录。
   - `src/__tests__/i18nRuntime.test.ts`（2 项）：MutationObserver 变更根去重合并为单次 rAF 扫描、仅扫描变更根而非全量 body。
-  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）与 `Health.test.tsx`（2 项）：首页统计、任务状态与子任务、三层知识视图、系统健康页的基础渲染与降级态。
+  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）与 `Health.test.tsx`（2 项）：首页统计、任务状态与子任务、知识库视图、系统健康页的基础渲染与降级态。
 - 覆盖边界：当前以登录/注册、用户管理、离线草稿、登录态存储和核心页面基础渲染为主，复杂 DAG 交互与完整执行链路主要由 E2E 覆盖。
 
 ### 首屏加载与分包
@@ -649,7 +649,7 @@ OSS_PREFIX=iacp/
 
 - 后端默认数据库为 PostgreSQL；SQLite 仅用于轻量单测（`create_all`），`alembic upgrade head` 需要 PostgreSQL（`ALTER COLUMN` 等不受 SQLite 支持，见 23 号文档）。
 - RAG 模型默认通过 `HF_ENDPOINT=https://hf-mirror.com` 镜像加速下载，海外部署可覆盖该环境变量。
-- 知识库三层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表。
+- 知识库四层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表，Neo4j 图关联存于图库并可从 PostgreSQL/事件日志重建。
 - 主前端默认运行于 `http://localhost:5173`（含项目 IDE 路由 `/ide`），后端 CORS 默认允许该开发地址（`CORS_ORIGINS` 可覆盖）。
 - 项目上传文件保存在 `iacp/backend/uploads/`，与 `logs/`、`chroma_db/` 一样属于运行产物；项目产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析（`IACP_PROJECTS_ROOT` > `PROJECTS_ROOT` > 默认 `uploads/projects`），生产环境指向 NAS 挂载。
 - 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、`writable`，不含路径）；二者不一致时状态为 `degraded`。
