@@ -108,7 +108,6 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
 │   │   ├── tests/                   # 单元测试（pytest 804 passed / 1 skipped）
-│   │   ├── docs/                    # 质量基线、变异测试与双执行面设计文档
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -136,7 +135,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── k8s/                     # Kubernetes：API/Worker/HPA/Ingress + 演示中间件 + 部署说明
 │   │   └── systemd/iacp-agents.service   # Agent 进程守护
 │   └── docker-compose.yml           # PostgreSQL/Redis/Kafka/Neo4j + API + 独立 Worker + Nginx 前端
-├── docs/                            # 项目文档：测试文档（test.md）、分支保护说明
+├── docs/                            # 项目文档：文档汇编/IACP项目结论汇编.md（架构、测试、部署、实验结论）
 └── .venv/                           # 项目级 Python 虚拟环境
 ```
 
@@ -258,7 +257,7 @@ uvicorn app.main:app --reload --port 8010
 - 数据隔离：项目、意图、任务按创建者隔离；普通用户只能看到/操作自己的数据，管理员可查看全部。历史数据（`owner_id` 为空）仅管理员可见。
 - 知识库按用户归属隔离（普通用户只见自己的，管理员可查看全部）；技能库、智能体配置为全局共享资源：所有用户可读，只有管理员可写。
 
-### 5. 安装前端依赖并启动两套前端
+### 5. 安装前端依赖并启动前端
 
 主前端（`iacp/frontend`，默认端口 **5173**）：
 
