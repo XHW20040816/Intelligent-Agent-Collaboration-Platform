@@ -98,8 +98,8 @@ export const EN_TEXT: Record<string, string> = {
   暂无意图: 'No intents yet',
   暂无项目: 'No projects yet',
   暂无任务: 'No tasks yet',
-  '以自然语言意图驱动，编排多智能体协作交付软件；由三层知识库持续沉淀经验—— RAG 找依据 · LLMWiki 整理 · Ontology 对齐业务。':
-    'Natural-language intents orchestrate multi-agent software delivery, while a three-layer knowledge base accumulates experience: RAG for evidence, LLMWiki for curation, Ontology for business alignment.',
+  '以自然语言意图驱动，编排多智能体协作交付软件；由四层知识体系持续沉淀经验—— RAG 找依据 · LLMWiki 整理 · Ontology 对齐业务 · Neo4j 连关系。':
+    'Natural-language intents orchestrate multi-agent software delivery, while a four-layer knowledge system accumulates experience: RAG for evidence, LLMWiki for curation, Ontology for business alignment, and Neo4j for graph relations.',
   // ── 意图 ───────────────────────────────────────────────
   自然语言意图: 'Natural-language intent',
   提交意图: 'Submit intent',
@@ -173,9 +173,9 @@ export const EN_TEXT: Record<string, string> = {
   'Execution Monitor · 实时执行': 'Execution Monitor · live execution',
   '分层推进、实时日志与自愈重试，进程尽在掌握。':
     'Layered progress, live logs and self-healing retries keep every run in sight.',
-  'Knowledge Base · 三层知识架构': 'Knowledge Base · three-layer architecture',
-  'RAG 负责找依据 · LLMWiki 整理知识 · Ontology 对齐业务，像丰饶角般持续沉淀软件交付经验。':
-    'RAG finds evidence, LLMWiki curates knowledge, Ontology aligns business; experience accumulates over time.',
+  'Knowledge Base · 四层知识体系': 'Knowledge Base · four-layer knowledge system',
+  'RAG 负责找依据 · LLMWiki 整理知识 · Ontology 对齐业务 · Neo4j 连关系，像丰饶角般持续沉淀软件交付经验。':
+    'RAG finds evidence, LLMWiki curates knowledge, Ontology aligns business, Neo4j links relations; experience accumulates over time.',
   'Message Log · 智能体通信': 'Message Log · agent communication',
   '记录智能体之间的每一次通信路径与内容，如信使般传递意图与结果。':
     'Every path and payload between agents, carrying intents and results like a messenger.',
@@ -245,7 +245,7 @@ export const EN_TEXT: Record<string, string> = {
   '证据检索 (RAG) · 找依据': 'Evidence search (RAG) · find grounds',
   '知识库 (LLMWiki) · 整理知识': 'Knowledge (LLMWiki) · curate',
   '业务本体 (Ontology) · 对齐业务': 'Ontology · align business',
-  三层查询: 'Three-layer query',
+  事实知识查询: 'Factual knowledge query',
   语义检索: 'Semantic search',
   清空: 'Clear',
   过滤: 'Filter',
@@ -892,7 +892,7 @@ export const EN_TEXT: Record<string, string> = {
     'Like the citizen roll of the assembly: every citizen can be registered, verified and removed here.',
   '如展柜中的红绘陶器，一器一典——各场景的意图示例皆可复制至「意图提交」直接试炼。':
     'Like red-figure pottery in a display case, one piece and one tale: copy any scenario example into Submit intent and try it right away.',
-  三层查询失败: 'Three-layer query failed',
+  事实知识查询失败: 'Factual knowledge query failed',
   删除失败: 'Delete failed',
   '删除失败，请确认后端服务已启动': 'Delete failed; check that the backend is running',
   '上传失败：大文件中断后重新选择同一文件可从断点续传':
@@ -913,7 +913,7 @@ export const EN_TEXT: Record<string, string> = {
   '输入标签，逗号分隔': 'Enter tags, comma separated',
   '输入查询，返回业务概念 + 整理知识 + 原始依据...':
     'Enter a query to get business concepts + organized knowledge + raw evidence...',
-  输入查询词后开始三层统一查询: 'Enter a query to start the unified three-layer search',
+  输入查询词后开始事实知识查询: 'Enter a query to start the factual knowledge search',
   输入查询词后开始语义检索: 'Enter a query to start semantic retrieval',
   '输入查询文本，语义检索证据...': 'Enter a query to retrieve evidence semantically...',
   '输入项目名称（可选，留空自动生成）': 'Project name (optional, generated automatically if blank)',
@@ -1024,7 +1024,7 @@ export const EN_TEXT: Record<string, string> = {
   '整理知识 (LLMWiki)': 'Organize knowledge (LLMWiki)',
   '正在运行的子任务将继续完成，尚未开始的将被跳过。':
     'Running subtasks will finish; ones that have not started will be skipped.',
-  知识库三层架构说明: 'Knowledge base three-layer architecture',
+  知识库四层架构说明: 'Knowledge base four-layer architecture',
   '知识整理失败（需已注册可用模型 Agent）':
     'Knowledge organization failed (a registered, available model Agent is required)',
   执行已启动: 'Run started',
@@ -1068,8 +1068,8 @@ export const EN_TEXT: Record<string, string> = {
   'Hestia · 圣火长明': 'Hestia · The eternal flame',
   'https://api.openai.com/v1 或 https://api.anthropic.com':
     'https://api.openai.com/v1 or https://api.anthropic.com',
-  'IACP 知识库采用三层架构，各司其职：':
-    'The IACP knowledge base uses a three-layer architecture, each layer with its own job:',
+  'IACP 知识库采用四层体系，各司其职：':
+    'The IACP knowledge base uses a four-layer system, each layer with its own job:',
   'Intent Archive · 神谕卷宗': 'Intent Archive · The oracle scrolls',
   'LLM 模型': 'LLM model',
   'LLM 意图解析中...': 'LLM parsing intent...',

@@ -78,7 +78,7 @@ export default function Knowledge() {
   const [conceptModalOpen, setConceptModalOpen] = useState(false);
   const [conceptForm] = Form.useForm();
 
-  // 三层统一查询
+  // 事实知识统一查询（RAG / LLMWiki / Ontology；Neo4j 图关联由意图解析注入）
   const [triQuery, setTriQuery] = useState('');
   const [triLoading, setTriLoading] = useState(false);
   const [triResult, setTriResult] = useState<KnowledgeQueryResult | null>(null);
@@ -221,7 +221,7 @@ export default function Knowledge() {
       const data = await knowledgeApi.query(triQuery.trim());
       setTriResult(data);
     } catch {
-      message.error('三层查询失败');
+      message.error('事实知识查询失败');
       setTriResult(null);
     } finally {
       setTriLoading(false);
@@ -550,7 +550,7 @@ export default function Knowledge() {
 
   const triQueryTab = {
     key: 'query',
-    label: '三层查询',
+    label: '事实知识查询',
     children: (
       <Card>
         <Space.Compact style={{ width: '100%', marginBottom: 16 }}>
@@ -641,7 +641,7 @@ export default function Knowledge() {
           </Space>
         )}
 
-        {!triLoading && !triResult && <Empty description="输入查询词后开始三层统一查询" />}
+        {!triLoading && !triResult && <Empty description="输入查询词后开始事实知识查询" />}
       </Card>
     ),
   };
@@ -661,10 +661,11 @@ export default function Knowledge() {
     <div>
       <div className="page-art" style={{ backgroundImage: "url('/art/gen/knowledge.jpg')" }}>
         <div className="page-art-content">
-          <div className="page-art-kicker">Knowledge Base · 三层知识架构</div>
+          <div className="page-art-kicker">Knowledge Base · 四层知识体系</div>
           <h2 className="page-art-title">知识库</h2>
           <p className="page-art-sub">
-            RAG 负责找依据 · LLMWiki 整理知识 · Ontology 对齐业务，像丰饶角般持续沉淀软件交付经验。
+            RAG 找依据 · LLMWiki 整理知识 · Ontology 对齐业务 · Neo4j
+            连关系，像丰饶角般持续沉淀软件交付经验。
           </p>
         </div>
       </div>
@@ -702,15 +703,20 @@ export default function Knowledge() {
         </Col>
       </Row>
 
+      <Typography.Paragraph type="secondary" style={{ marginTop: 8, marginBottom: 0 }}>
+        第四层 Neo4j
+        图关联为派生投影，由意图解析自动注入，不在此单独计数；上图三张卡片对应可独立统计的前三层事实知识。
+      </Typography.Paragraph>
+
       <Tabs defaultActiveKey="rag" items={tabItems} style={{ marginTop: 16 }} />
 
       <Card
-        title="知识库三层架构说明"
+        title="四层知识体系说明"
         size="small"
         style={{ marginTop: 16 }}
         extra={<FileTextOutlined />}
       >
-        <Typography.Paragraph>IACP 知识库采用三层架构，各司其职：</Typography.Paragraph>
+        <Typography.Paragraph>IACP 知识库采用四层体系，各司其职：</Typography.Paragraph>
         <Typography.Paragraph>
           <Tag color="blue">RAG · 找依据</Tag>基于 <Tag color="purple">ChromaDB</Tag> +{' '}
           <Tag color="purple">sentence-transformers</Tag>，
@@ -724,6 +730,12 @@ export default function Knowledge() {
         <Typography.Paragraph>
           <Tag color="orange">Ontology · 对齐业务</Tag>抽取并维护业务概念、术语与层级关系（存入{' '}
           <code>ontology_concepts</code>），把知识对齐到业务语义。
+        </Typography.Paragraph>
+        <Typography.Paragraph>
+          <Tag color="gold">Neo4j · 连关系</Tag>
+          把概念、文章、证据、任务与文件连成图，作为前三层事实知识的
+          <strong>可重建派生投影</strong>
+          ；图关联由意图解析自动注入，未启用或查询失败时自动降级，不影响主链路。
         </Typography.Paragraph>
         <Typography.Paragraph type="secondary">
           数据持久化路径：{stats.persist_dir || 'backend/chroma_db/'}

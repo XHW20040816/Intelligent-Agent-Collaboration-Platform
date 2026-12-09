@@ -50,7 +50,7 @@ describe('知识库页', () => {
     ontologyMock.mockResolvedValue({ concepts: [] });
   });
 
-  it('渲染三层知识视图与统计数字', async () => {
+  it('渲染四层知识视图与统计数字', async () => {
     renderKnowledge();
     expect(await screen.findByText(/浏览证据/)).toBeInTheDocument();
     expect(await screen.findByText(/知识库 \(LLMWiki\)/)).toBeInTheDocument();

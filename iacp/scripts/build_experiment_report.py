@@ -237,7 +237,7 @@ def build(results: Path, out: Path) -> Path:
             "",
             "- 只有 `pass_rate` 与 `first_pass_rate` 上 extension ≥ direct 且"
             " `cost_per_accepted` 不高于 direct，才能说“IACP 编排优于直接调框架”。",
-            "- 三层知识库、竞速、断路器属于运行时机制，本报告不覆盖其性能收益；"
+            "- 四层知识体系、竞速、断路器属于运行时机制，本报告不覆盖其性能收益；"
             "它们的行为证据在 `docs/文档汇编/17_运行时行为验证.md`，不应与规划质量混写。",
             "- 若数字不支持上述结论，应如实写“未观察到显著优势”，并把它列为局限。",
             "",

@@ -73,8 +73,8 @@ export default function Dashboard() {
           <div className="hero-art-kicker">Intent-driven Agent Collaboration</div>
           <h1 className="hero-art-title">IACP · 智能体协作平台</h1>
           <p className="hero-art-sub">
-            以自然语言意图驱动，编排多智能体协作交付软件；由三层知识库持续沉淀经验—— RAG 找依据 ·
-            LLMWiki 整理 · Ontology 对齐业务。
+            以自然语言意图驱动，编排多智能体协作交付软件；由四层知识体系持续沉淀经验—— RAG 找依据 ·
+            LLMWiki 整理 · Ontology 对齐业务 · Neo4j 连关系。
           </p>
           <div className="hero-art-chips">
             <span className="hero-art-chip">{onlineAgents} 在线智能体</span>

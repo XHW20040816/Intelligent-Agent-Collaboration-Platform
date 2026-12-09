@@ -344,7 +344,7 @@ async def knowledge_ontology_create(
     return _concept_to_dict(concept)
 
 
-# ─── 三层统一查询 ──────────────────────────────────────────────────
+# ─── 事实知识统一查询（前三层） ─────────────────────────────────────
 
 @router.get("/query")
 async def knowledge_query(
@@ -353,7 +353,11 @@ async def knowledge_query(
     top_k: int = Query(5, ge=1, le=20),
     db: AsyncSession = Depends(get_db),
 ):
-    """三层统一查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据（按归属过滤）。"""
+    """事实知识查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据（按归属过滤）。
+
+    只返回前三层事实知识；第四层 Neo4j 图关联由意图解析
+    （knowledge_base.get_context_for_intent）自动叠加，不在本接口返回。
+    """
     result = await knowledge_base.query(q, db, top_k=top_k, owner_id=_owner_scope(request))
     return {
         "query": q,
