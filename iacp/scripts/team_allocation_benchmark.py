@@ -9,7 +9,7 @@
 
 用法（在 iacp/backend 下）：
     .\\venv\\Scripts\\python.exe ..\\scripts\\team_allocation_benchmark.py
-    .\\venv\\Scripts\\python.exe ..\\scripts\\team_allocation_benchmark.py --seed 20261209 --scenarios 40
+    .\\venv\\Scripts\\python.exe ..\\scripts\\team_allocation_benchmark.py --seed 20261209 --per-family 10
 """
 from __future__ import annotations
 
