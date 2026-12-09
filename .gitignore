@@ -10,12 +10,17 @@ __pycache__/
 
 # ── 运行产物 ────────────────────────────────────────────────────────
 *.db
+*.sqlite
 *.sqlite3
 *.log
 logs/
 chroma_db/
 **/uploads/projects/
 **/analysis/output/
+
+# 验证产物：由本地脚本/CI 生成并以 Actions artifact 归档，不随仓库分发
+k8s-evidence/*
+!k8s-evidence/README.md
 
 # ── 二进制调试符号与本地备份（大文件不入库，本地保留） ────────────────
 *.pdb
