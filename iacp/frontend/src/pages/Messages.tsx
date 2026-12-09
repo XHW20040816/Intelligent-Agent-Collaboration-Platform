@@ -1,5 +1,5 @@
 ﻿import { useEffect, useState } from 'react';
-import { Card, Table, Tag, Input, Space, Typography, Modal, Button, App } from 'antd';
+import { Card, Table, Tag, Input, Space, Typography, Modal, Button, App, Segmented } from 'antd';
 import {
   ReloadOutlined,
   SearchOutlined,
@@ -10,6 +10,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { messageApi } from '../api';
 import type { Message } from '../types';
+import GroupChat from '../components/GroupChat';
 
 const PERFORMATIVE_COLORS: Record<string, string> = {
   REQUEST: 'blue',
@@ -20,6 +21,15 @@ const PERFORMATIVE_COLORS: Record<string, string> = {
   SUBSCRIBE: 'orange',
   PROPOSE: 'geekblue',
   CANCEL: 'default',
+  // 动态成团（IM 群聊协商）
+  GROUP_CREATE: 'gold',
+  GROUP_INVITE: 'gold',
+  JOIN: 'green',
+  DECLINE: 'default',
+  LEAVE: 'default',
+  CHAT: 'blue',
+  COMMIT: 'purple',
+  REQUEST_HELP: 'volcano',
 };
 
 /** 提取内容预览文本 */
@@ -70,6 +80,8 @@ export default function MessagesPage() {
   const [sessionFilter, setSessionFilter] = useState('');
   const [selectedMsg, setSelectedMsg] = useState<Message | null>(null);
   const [expandedRows, setExpandedRows] = useState<string[]>([]);
+  // 群聊：按任务查看 IM 式动态成团的协商过程；列表：逐条消息表格
+  const [view, setView] = useState<string>('列表');
   const { message: appMessage } = App.useApp();
 
   const fetchMessages = async (sessionId?: string) => {
@@ -179,6 +191,12 @@ export default function MessagesPage() {
       </div>
 
       <Space style={{ marginBottom: 16 }} wrap>
+        <Segmented
+          value={view}
+          onChange={(value) => setView(String(value))}
+          options={['列表', '群聊']}
+          aria-label="消息视图"
+        />
         <Button icon={<ReloadOutlined />} onClick={() => fetchMessages()} loading={loading}>
           刷新
         </Button>
@@ -201,68 +219,72 @@ export default function MessagesPage() {
         </Typography.Text>
       </Space>
 
-      <Card size="small" styles={{ body: { padding: 0 } }}>
-        <Table
-          data-i18n-ignore
-          dataSource={messages}
-          columns={columns}
-          rowKey={(r) => r.id}
-          loading={loading}
-          pagination={{
-            pageSize: 25,
-            size: 'small',
-            showSizeChanger: true,
-            showTotal: (t) => `共 ${t} 条`,
-          }}
-          size="small"
-          scroll={{ x: 750 }}
-          onRow={(record) => ({
-            onClick: () => {
-              setExpandedRows((prev) =>
-                prev.includes(record.id)
-                  ? prev.filter((id) => id !== record.id)
-                  : [...prev, record.id],
-              );
-            },
-            style: { cursor: 'pointer' },
-          })}
-          expandable={{
-            expandedRowKeys: expandedRows,
-            onExpandedRowsChange: (keys) => setExpandedRows(keys as string[]),
-            expandedRowRender: (record) => (
-              <div style={{ padding: '8px 0' }}>
-                <Space size={8} wrap style={{ marginBottom: 8 }}>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    Session:
-                  </Typography.Text>
-                  <Tag
-                    color="blue"
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => filterBySession(record.session_id)}
-                  >
-                    {record.session_id.slice(0, 16)}...
-                  </Tag>
-                  <Button
-                    type="link"
-                    size="small"
-                    icon={<CopyOutlined />}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      navigator.clipboard.writeText(JSON.stringify(record.content, null, 2));
-                      appMessage.success('已复制');
-                    }}
-                  >
-                    复制内容
-                  </Button>
-                </Space>
-                {formatContent(record.content)}
-              </div>
-            ),
-            rowExpandable: () => true,
-            expandIcon: () => null,
-          }}
-        />
-      </Card>
+      {view === '群聊' ? (
+        <GroupChat />
+      ) : (
+        <Card size="small" styles={{ body: { padding: 0 } }}>
+          <Table
+            data-i18n-ignore
+            dataSource={messages}
+            columns={columns}
+            rowKey={(r) => r.id}
+            loading={loading}
+            pagination={{
+              pageSize: 25,
+              size: 'small',
+              showSizeChanger: true,
+              showTotal: (t) => `共 ${t} 条`,
+            }}
+            size="small"
+            scroll={{ x: 750 }}
+            onRow={(record) => ({
+              onClick: () => {
+                setExpandedRows((prev) =>
+                  prev.includes(record.id)
+                    ? prev.filter((id) => id !== record.id)
+                    : [...prev, record.id],
+                );
+              },
+              style: { cursor: 'pointer' },
+            })}
+            expandable={{
+              expandedRowKeys: expandedRows,
+              onExpandedRowsChange: (keys) => setExpandedRows(keys as string[]),
+              expandedRowRender: (record) => (
+                <div style={{ padding: '8px 0' }}>
+                  <Space size={8} wrap style={{ marginBottom: 8 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      Session:
+                    </Typography.Text>
+                    <Tag
+                      color="blue"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => filterBySession(record.session_id)}
+                    >
+                      {record.session_id.slice(0, 16)}...
+                    </Tag>
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigator.clipboard.writeText(JSON.stringify(record.content, null, 2));
+                        appMessage.success('已复制');
+                      }}
+                    >
+                      复制内容
+                    </Button>
+                  </Space>
+                  {formatContent(record.content)}
+                </div>
+              ),
+              rowExpandable: () => true,
+              expandIcon: () => null,
+            }}
+          />
+        </Card>
+      )}
 
       <Modal
         title="消息详情"

@@ -69,6 +69,7 @@ async def create_task(
             data.intent_id,
             owner_id=intent.owner_id,
             runtime_profile=data.runtime_profile or "flash",
+            team_mode=data.team_mode,
         )
     except ValueError as exc:
         if idem_key:

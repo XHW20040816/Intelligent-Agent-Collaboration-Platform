@@ -29,7 +29,12 @@ from app.services.agent_service import schedule_discovery_index_rebuild
 from app.services.intent_service import fail_stale_parsing_intents
 from app.services.maintenance import purge_refresh_tokens, run_message_cleanup
 
-REQUIRED_TABLES = {"agents", "projects", "intents", "tasks", "subtasks", "messages"}
+# 新增表一律进这张清单：库停在旧迁移时必须启动即失败，而不是等到
+# 动态成团执行到一半才因为缺表报错。
+REQUIRED_TABLES = {
+    "agents", "projects", "intents", "tasks", "subtasks", "messages",
+    "agent_groups", "group_members",
+}
 # 关键列用于识别“表存在但结构过旧”的库
 REQUIRED_COLUMNS = {
     # owner_id：智能体按用户隔离（缺列会让"我的智能体"列表直接抛 SQL 错误）

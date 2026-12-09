@@ -157,6 +157,67 @@ export interface Message {
   timestamp: string;
 }
 
+/** 动态成团：一个议题（DAG 层）的协商结论 */
+export interface GroupLevel {
+  level: number;
+  status: 'formed' | 'fallback' | 'interrupted' | string;
+  consensus: string;
+  assignments: Record<string, { agent_id: string | null; source: string; confidence?: number }>;
+  fallback_nodes?: string[];
+  rounds?: number;
+  llm_calls?: number;
+  joined?: string[];
+  confirmed?: string[];
+  reason?: string;
+}
+
+/** 动态成团：一个任务对应一个群 */
+export interface AgentGroup {
+  id: string;
+  task_id: string;
+  protocol: string | null;
+  status: string;
+  round: number;
+  max_rounds: number;
+  llm_calls: number;
+  fallback_levels: number;
+  levels: GroupLevel[];
+  created_at: string | null;
+  closed_at: string | null;
+  members: {
+    agent_id: string;
+    agent_name: string;
+    agent_type: string;
+    role: string;
+    status: string;
+    speaks: number;
+  }[];
+  help?: {
+    round: number;
+    node_id: string;
+    failed_agent: string;
+    asked: string[];
+    willing: string[];
+    helper: string | null;
+  }[];
+}
+
+export interface GroupMessage {
+  id: string;
+  msg_id: string;
+  sender_id: string;
+  sender_name: string;
+  sender_type: string;
+  performative: string;
+  content: Record<string, unknown>;
+  round: number | null;
+  timestamp: string;
+}
+
+export interface AgentGroupDetail extends AgentGroup {
+  messages: GroupMessage[];
+}
+
 export interface SkillConfig {
   id: string;
   name: string;

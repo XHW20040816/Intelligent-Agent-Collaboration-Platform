@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     # 无法回答"功能是否正确"，产物正确性会退化成 LLM 自评。
     sandbox_test_enabled: bool = True
     sandbox_test_timeout: int = 60
+    # 宿主路径（Docker 不可用/关闭）验证带第三方依赖的项目时，先把
+    # requirements.txt 装到项目内临时目录，再跑 import/测试/启动。
+    # 只允许 wheel（--only-binary），装不上则如实降级，不把环境问题当代码错误。
+    sandbox_install_deps: bool = True
+    sandbox_install_timeout: int = 120
     # 验证不通过时，自动把错误回灌给产出该文件的节点重试一次
     sandbox_repair_enabled: bool = True
     # OS 级资源限制（Windows Job Object / Unix setrlimit）：
@@ -399,6 +404,24 @@ class Settings(BaseSettings):
     agent_race_enabled: bool = False
     agent_race_candidates: int = 2
     agent_race_min_agree: int = 1
+
+    # ── 任务分配模式 ───────────────────────────────────────────────────
+    # central（默认主线）：集中式合同网授标，创建任务时一次定岗；
+    # im_group（对照实验组）：Flash 执行面按 DAG 层建群，编排器只做群消息
+    #   服务器，Agent 经 /group/speak 用 LLM 自主表态、多轮自然语言协商；
+    #   未认领的节点回退到 central 授标，并在群公约中标注 fallback。
+    # 这里只决定"未显式指定模式的新任务"的缺省值；任务一旦创建，模式随
+    # dag_definition["team"]["mode"] 固化，执行期不再读全局配置。
+    team_mode: str = "central"
+    # 对照实验开关：关闭时普通请求只能创建 central 任务，显式请求 im_group
+    # 会被拒绝；开启后可在同一进程内按任务选择 im_group，不必重启后端。
+    team_experiment_enabled: bool = False
+    # 每层协商的发言轮数上限：1=仅自评；2=自评+协商；≥3 时最后一轮为确认
+    team_group_max_rounds: int = 3
+    # 等待单个 Agent 发言（一次 LLM 调用）的秒数上限，超时记为未响应
+    team_group_speak_timeout_seconds: int = 90
+    # 每层参与协商的成员上限：控制每轮 LLM 调用数，超出时优先保留能力匹配者
+    team_group_max_members: int = 8
 
     # ── 成功率平滑（Beta 先验） ────────────────────────────────────────
     agent_metrics_prior_alpha: float = 2.0

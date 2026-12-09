@@ -64,6 +64,9 @@ class TaskCreate(BaseModel):
     intent_id: str
     # 缺省 flash：旧客户端不传档位时保持原版行为
     runtime_profile: Optional[str] = None
+    # central=集中式合同网（主线，缺省）；im_group=IoA 自由协商（仅对照实验，
+    # 需后端开启 TEAM_EXPERIMENT_ENABLED）。模式随任务固化，执行期不再切换。
+    team_mode: Optional[str] = None
 
 
 class TaskResponse(BaseModel):

@@ -1,0 +1,72 @@
+[
+  {
+    "name": "CodeAgent-01",
+    "type": "code_agent",
+    "script": "agents/code_agent/main.py",
+    "port": 8001,
+    "provider": ""
+  },
+  {
+    "name": "CodeAgent-02",
+    "type": "code_agent",
+    "script": "agents/code_agent_ts/main.py",
+    "port": 8011,
+    "provider": ""
+  },
+  {
+    "name": "CodeAgent-03",
+    "type": "code_agent",
+    "script": "agents/code_agent_py/main.py",
+    "port": 8012,
+    "provider": ""
+  },
+  {
+    "name": "TestAgent-01",
+    "type": "test_agent",
+    "script": "agents/test_agent/main.py",
+    "port": 8002,
+    "provider": ""
+  },
+  {
+    "name": "TestAgent-02",
+    "type": "test_agent",
+    "script": "agents/test_agent_pytest/main.py",
+    "port": 8013,
+    "provider": ""
+  },
+  {
+    "name": "ReviewAgent-01",
+    "type": "review_agent",
+    "script": "agents/review_agent/main.py",
+    "port": 8003,
+    "provider": ""
+  },
+  {
+    "name": "ReviewAgent-02",
+    "type": "review_agent",
+    "script": "agents/review_agent_sec/main.py",
+    "port": 8015,
+    "provider": ""
+  },
+  {
+    "name": "DocAgent-01",
+    "type": "doc_agent",
+    "script": "agents/doc_agent/main.py",
+    "port": 8004,
+    "provider": ""
+  },
+  {
+    "name": "DocAgent-02",
+    "type": "doc_agent",
+    "script": "agents/doc_agent_dev/main.py",
+    "port": 8014,
+    "provider": ""
+  },
+  {
+    "name": "PlanAgent-01",
+    "type": "plan_agent",
+    "script": "agents/plan_agent/main.py",
+    "port": 8005,
+    "provider": ""
+  }
+]

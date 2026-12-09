@@ -106,6 +106,29 @@ async def get_context_for_intent(
     if result["concepts"]:
         names = "; ".join(c["name"] for c in result["concepts"][:5])
         parts.append(f"## 业务概念 (Ontology)\n- {names}")
+        # 第四层：Neo4j 图关联。Ontology 只给概念名，图上还能给出这些概念
+        # 关联的文章与证据数量，让规划侧知道"已有知识有多深"。
+        try:
+            from app.pro.extensions import graph_context_for_concepts
+
+            graph = await graph_context_for_concepts(
+                [c.get("id") for c in result["concepts"][:5]],
+                owner_id=owner_id,
+            )
+            rows = graph.get("concepts") if graph.get("enabled") else []
+            lines = []
+            for row in (rows or [])[:3]:
+                articles = [a for a in (row.get("articles") or []) if a]
+                evidence = int(row.get("evidence_count") or 0)
+                if articles or evidence:
+                    lines.append(
+                        f"- {row.get('name') or row.get('concept_id')}: "
+                        f"关联文章 {len(articles)} 篇 / 证据 {evidence} 条"
+                    )
+            if lines:
+                parts.append("## 图关联知识 (Neo4j)\n" + "\n".join(lines))
+        except Exception as exc:  # noqa: BLE001 - 图查询失败不阻断解析
+            logger.warning(f"[KnowledgeBase] Neo4j 图上下文检索失败（降级为空）: {exc}")
 
     if result["articles"]:
         parts.append("## 整理后的知识 (LLMWiki)")

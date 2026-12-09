@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core import execution_engine as ee
+from app.core.project_files import _auto_project_name
 from app.models.base import Base
 from app.models.intent import Intent
 from app.models.project import Project
@@ -177,14 +178,14 @@ async def test_recreates_project_when_linked_one_missing(tmp_path, monkeypatch):
 
 def test_auto_project_name():
     long_input = "做一个带登录注册的电商后台管理系统，需要商品、订单、支付" * 3
-    name = ee._auto_project_name(Intent(id="abcdef123456", user_input=long_input))
+    name = _auto_project_name(Intent(id="abcdef123456", user_input=long_input))
     assert len(name) <= 24
     assert name.startswith("做一个带登录注册")
 
-    multiline = ee._auto_project_name(Intent(id="x", user_input="第一行标题\n详细描述"))
+    multiline = _auto_project_name(Intent(id="x", user_input="第一行标题\n详细描述"))
     assert multiline == "第一行标题"
 
-    fallback = ee._auto_project_name(Intent(id="abcdef123456", user_input="   "))
+    fallback = _auto_project_name(Intent(id="abcdef123456", user_input="   "))
     assert fallback == "任务abcdef12"
 
 

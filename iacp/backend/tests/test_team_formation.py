@@ -2,12 +2,20 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from app.core.ioa_protocol import validate_envelope
 from app.core.team_formation import (
+    TEAM_MODE_CENTRAL,
+    TEAM_MODE_IOA,
     build_team_messages,
     form_team,
     normalize_agent_type,
+    normalize_team_mode,
     persist_team_messages,
+    resolve_team_mode,
+    team_mode_of_subtask,
+    team_mode_of_task,
 )
 from app.models.message import Message
 
@@ -134,3 +142,64 @@ def test_persist_team_messages_writes_auditable_rows():
         "ACCEPT_PROPOSAL",
     }
     assert all(row.session_id == "team-task-9" for row in db.rows)
+
+
+# ─── 分工模式：合同网主线 vs IoA 对照实验组 ───────────────────────────
+
+
+def test_normalize_team_mode_defaults_to_central_and_maps_aliases():
+    assert normalize_team_mode(None) == TEAM_MODE_CENTRAL
+    assert normalize_team_mode("") == TEAM_MODE_CENTRAL
+    assert normalize_team_mode("central") == TEAM_MODE_CENTRAL
+    assert normalize_team_mode("capability") == TEAM_MODE_CENTRAL
+    assert normalize_team_mode("im_group") == TEAM_MODE_IOA
+    assert normalize_team_mode("IM-GROUP") == TEAM_MODE_IOA
+    assert normalize_team_mode("ioa") == TEAM_MODE_IOA
+    assert normalize_team_mode("free_negotiation") == TEAM_MODE_IOA
+
+
+def test_resolve_team_mode_keeps_contract_net_as_default():
+    assert resolve_team_mode(None) == TEAM_MODE_CENTRAL
+    assert resolve_team_mode("central") == TEAM_MODE_CENTRAL
+
+
+def test_resolve_team_mode_requires_experiment_switch_for_ioa():
+    with pytest.raises(ValueError, match="对照实验"):
+        resolve_team_mode("im_group")
+
+    assert (
+        resolve_team_mode("im_group", experiment_enabled=True) == TEAM_MODE_IOA
+    )
+    # 旧的实验部署方式（全局 default=im_group）仍然可用
+    assert (
+        resolve_team_mode("im_group", default="im_group") == TEAM_MODE_IOA
+    )
+
+
+def test_team_mode_of_task_reads_frozen_mode_with_legacy_fallbacks():
+    frozen = SimpleNamespace(
+        dag_definition={"team": {"mode": "im_group", "market": "capability"}}
+    )
+    legacy_ioa = SimpleNamespace(
+        dag_definition={"team": {"protocol": "ioa-im-group-v1"}}
+    )
+    legacy_central = SimpleNamespace(dag_definition={"team": {"market": "capability"}})
+    missing = SimpleNamespace(dag_definition={"nodes": []})
+
+    assert team_mode_of_task(frozen) == TEAM_MODE_IOA
+    assert team_mode_of_task(legacy_ioa) == TEAM_MODE_IOA
+    assert team_mode_of_task(legacy_central) == TEAM_MODE_CENTRAL
+    assert team_mode_of_task(missing) == TEAM_MODE_CENTRAL
+
+
+def test_team_mode_of_subtask_reads_frozen_value():
+    assert (
+        team_mode_of_subtask(SimpleNamespace(input_data={"team_mode": "im_group"}))
+        == TEAM_MODE_IOA
+    )
+    assert (
+        team_mode_of_subtask(SimpleNamespace(input_data={"team_mode": "central"}))
+        == TEAM_MODE_CENTRAL
+    )
+    assert team_mode_of_subtask(SimpleNamespace(input_data={})) is None
+    assert team_mode_of_subtask(SimpleNamespace(input_data=None)) is None

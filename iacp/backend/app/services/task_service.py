@@ -6,12 +6,15 @@ from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.task_orchestrator import build_dag, validate_dag
 from app.core.team_formation import (
     ORCHESTRATOR_ID,
+    TEAM_MODE_IOA,
     form_team,
     normalize_agent_type,
     persist_team_messages,
+    resolve_team_mode,
 )
 from app.models.agent import Agent
 from app.models.intent import Intent
@@ -24,10 +27,18 @@ async def create_task_from_intent(
     intent_id: str,
     owner_id: str | None = None,
     runtime_profile: str = "flash",
+    team_mode: str | None = None,
 ) -> TaskModel:
     from app.core.execution_router import engine_version_for, new_trace_id, normalize_profile
 
     profile = normalize_profile(runtime_profile)
+    # 分工模式随任务固化：之后的执行、重投与续跑都只读这个值，改全局配置
+    # 或重启实验后端都不会把已有任务从合同网主线切到 IoA 对照链路。
+    mode = resolve_team_mode(
+        team_mode,
+        default=settings.team_mode,
+        experiment_enabled=settings.team_experiment_enabled,
+    )
     result = await db.execute(select(Intent).where(Intent.id == intent_id))
     intent = result.scalar_one_or_none()
     if not intent:
@@ -72,9 +83,15 @@ async def create_task_from_intent(
         node.agent_id = awards_by_node[node.node_id].selected_agent_id
 
     dag_dict = dag.model_dump()
+    im_group = mode == TEAM_MODE_IOA
     dag_dict["team"] = {
-        "protocol": "centralized-cfp-v1",
-        "market": "capability",
+        # mode 是执行期唯一依据；protocol/market 保留给前端与审计读取。
+        "mode": mode,
+        # ioa-im-group-v1：执行时按层建群协商，这里的 awards 只是创建时的临时绑定
+        # （协商失败时的回退依据）；centralized-cfp-v1：创建时一次性授标即最终绑定。
+        "protocol": "ioa-im-group-v1" if im_group else "centralized-cfp-v1",
+        "provisional": im_group,
+        "market": "im_group" if im_group else "capability",
         "orchestrator": ORCHESTRATOR_ID,
         "awards": [award.summary() for award in awards],
     }
@@ -95,8 +112,11 @@ async def create_task_from_intent(
     # 前端看到一条永远无法执行的空任务。
     await db.flush()
 
-    # 组队信封（CfP/PROPOSE/ACCEPT/REJECT）与任务同事务落库，失败整单回滚
-    persist_team_messages(db, task.id, awards)
+    # 组队信封（CfP/PROPOSE/ACCEPT/REJECT）与任务同事务落库，失败整单回滚。
+    # im_group 模式不合成这些信封：Agent 的真实表态发生在执行时的群聊里，
+    # 事后替它"补一份投标"会把集中式打分冒充成协商记录。
+    if not im_group:
+        persist_team_messages(db, task.id, awards)
 
     # 项目级规划优先：project_spec 已经合并了 constraints 与子任务文件，
     # 语言/框架以它为准，避免 constraints 与 project_spec 各说一套。
@@ -131,6 +151,7 @@ async def create_task_from_intent(
                 "project": dag.project,
                 # 组队依据：跨类型授标时，执行侧可解释"为什么是这个 Agent"
                 "team_bid": selected_bid.to_dict() if selected_bid else None,
+                "team_mode": mode,
             },
         )
         db.add(sub)

@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.config import settings
 from app.core import jwt_keys
 from app.core.auth_cookies import ACCESS_COOKIE
+from app.core.observability import log_swallowed
 from app.core.origin_guard import allowed_origins
 from app.core.redis_client import (
     CHANNEL_SUBTASK_STATUS,
@@ -73,8 +74,8 @@ async def _release_ws_slot(user_id: str, slot: str) -> None:
     try:
         r = await get_redis()
         await r.srem(key, slot)
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "_release_ws_slot", exc, level="warning")
 
 
 async def _touch_ws_slot(user_id: str, slot: str) -> None:
@@ -84,8 +85,8 @@ async def _touch_ws_slot(user_id: str, slot: str) -> None:
     try:
         r = await get_redis()
         await r.expire(f"ws:conn:{user_id}", _WS_SLOT_TTL)
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "_touch_ws_slot", exc, level="warning")
 
 
 def _ws_token(websocket: WebSocket) -> tuple[str, bool]:
@@ -329,8 +330,8 @@ async def websocket_status(
                 await safe_send({"type": "ping"})
         except asyncio.CancelledError:
             pass
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "keepalive", exc, level="warning")
 
     tasks = [
         asyncio.create_task(forward_messages()),
@@ -351,8 +352,8 @@ async def websocket_status(
                 await safe_send({"type": "pong"})
     except WebSocketDisconnect:
         logger.info("[WebSocket] 客户端已断开")
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "websocket_status", exc, level="warning")
     finally:
         for task in tasks:
             task.cancel()
@@ -363,10 +364,10 @@ async def websocket_status(
                 await pubsub.unsubscribe()
                 close = getattr(pubsub, "aclose", None) or pubsub.close
                 await close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log_swallowed(__name__, "websocket_status", exc, level="warning")
         await _release_ws_slot(user_key, ws_slot)
         try:
             await websocket.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "websocket_status", exc, level="warning")

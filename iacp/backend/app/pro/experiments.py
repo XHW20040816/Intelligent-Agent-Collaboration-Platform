@@ -25,6 +25,8 @@ from typing import Awaitable, Callable
 
 from loguru import logger
 
+from app.core.observability import log_swallowed
+
 DATASETS_PATH = Path(__file__).with_name("experiment_datasets.json")
 PlanCall = Callable[[list[dict]], Awaitable[str]]
 
@@ -158,8 +160,8 @@ async def baseline_autogen_direct(
     finally:
         try:
             await client.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "baseline_autogen_direct", exc, level="warning")
 
     messages = list(getattr(result, "messages", []) or [])
     plan_text = ""

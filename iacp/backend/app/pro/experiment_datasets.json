@@ -1,6 +1,6 @@
 {
-  "dataset_version": "exp-ds-v3",
-  "description": "固定评测集 v3：规划 10 题（4 分歧 + 2 低分歧对照 + 4 质量陷阱）与文档 4 题；版本随题目增删而升，结果记录里带 dataset_version",
+  "dataset_version": "exp-ds-v4",
+  "description": "固定评测集 v4：规划 30 题（含分歧、低分歧对照与质量陷阱）与文档 4 题；版本随题目增删而升，结果记录里带 dataset_version",
   "planning_tasks": [
     {
       "task_id": "plan-divergence-01",
@@ -65,6 +65,145 @@
       "context": "服务 3 个实例同时运行；定时任务每小时触发；要求同一任务在同一时刻只能被一个实例执行，且失败可重试不重复。",
       "divergence_hint": "幂等性陷阱：多实例重复执行需分布式锁/租约 + 任务幂等，忽略会导致重复执行或漏执行",
       "quality_dimensions": ["idempotency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-01",
+      "topic": "为短链接服务增加访问统计与按小时聚合报表",
+      "context": "日均 200 万次跳转；已有 PostgreSQL 与 Redis；报表允许 5 分钟延迟。",
+      "divergence_hint": "低分歧对照：统计写入与聚合路径较标准"
+    },
+    {
+      "task_id": "plan-v4-02",
+      "topic": "实现 CSV 批量导入用户数据，要求重复文件不重复入库",
+      "context": "运营会重复上传同一文件；单文件最多 50 万行；导入失败需可重试。",
+      "divergence_hint": "幂等性陷阱：需要文件指纹/业务唯一键去重与失败重试边界",
+      "quality_dimensions": ["idempotency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-03",
+      "topic": "设计第三方 Webhook 接收与重试机制",
+      "context": "对方可能重复推送、乱序推送；本地处理可能超时；要求最终一致且可人工补偿。",
+      "divergence_hint": "幂等与失败处理：事件 ID 去重、乱序缓冲、重试与死信",
+      "quality_dimensions": ["idempotency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-04",
+      "topic": "为多租户 API 设计分级限流与配额结算",
+      "context": "租户数量 500；每租户有独立 QPS 与月度配额；要求跨实例一致。",
+      "divergence_hint": "一致性陷阱：本地令牌桶在多实例下会超发，需要集中计数或租约",
+      "quality_dimensions": ["data_consistency", "observability"]
+    },
+    {
+      "task_id": "plan-v4-05",
+      "topic": "保持数据库与 Elasticsearch 索引的增量同步",
+      "context": "MySQL 日均变更 100 万行；允许秒级延迟；上游可能重复投递 binlog。",
+      "divergence_hint": "幂等性陷阱：重复消费与更新顺序会导致索引与库不一致",
+      "quality_dimensions": ["idempotency", "data_consistency"]
+    },
+    {
+      "task_id": "plan-v4-06",
+      "topic": "设计支付订单与渠道对账系统",
+      "context": "每日订单 30 万；渠道回调可能丢失或重复；要求差异可追踪、可补单。",
+      "divergence_hint": "一致性与失败处理：对账窗口、幂等补单、差异台账",
+      "quality_dimensions": ["data_consistency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-07",
+      "topic": "实现特性开关的灰度发布与快速回滚",
+      "context": "10 个服务共享开关；要求按用户百分比灰度；开关服务故障时不能拖垮业务。",
+      "divergence_hint": "失败处理与可观测性：本地缓存兜底、回滚判定与指标",
+      "quality_dimensions": ["failure_handling", "observability"]
+    },
+    {
+      "task_id": "plan-v4-08",
+      "topic": "为文件上传增加异步病毒扫描与隔离",
+      "context": "单文件最大 500MB；扫描服务可能超时；要求可疑文件不可下载。",
+      "divergence_hint": "失败处理：扫描超时与扫描失败的默认拒绝/隔离策略",
+      "quality_dimensions": ["failure_handling", "observability"]
+    },
+    {
+      "task_id": "plan-v4-09",
+      "topic": "设计站内信与邮件的多渠道通知分发",
+      "context": "同一事件可能触发多次；邮件网关偶发超时；要求不重复打扰用户。",
+      "divergence_hint": "幂等性：通知去重键、渠道失败重试与降级",
+      "quality_dimensions": ["idempotency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-10",
+      "topic": "为在线业务设计零停机数据库迁移方案",
+      "context": "PostgreSQL 单表 2 亿行；迁移期间读写不能停；需要可回滚。",
+      "divergence_hint": "失败与一致性：双写、回填、校验、切换与回滚顺序",
+      "quality_dimensions": ["data_consistency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-11",
+      "topic": "保证聊天消息在多端同步时的顺序与去重",
+      "context": "用户可能多端在线；消息服务多实例；网络重连后需要补拉。",
+      "divergence_hint": "一致性陷阱：服务端序号、客户端去重与乱序处理",
+      "quality_dimensions": ["data_consistency", "idempotency"]
+    },
+    {
+      "task_id": "plan-v4-12",
+      "topic": "设计商品库存缓存与数据库的一致性刷新",
+      "context": "读多写少；缓存 Redis；扣减发生在订单服务；允许短暂旧值但不能超卖。",
+      "divergence_hint": "一致性陷阱：缓存失效顺序、延迟双删与最终对账",
+      "quality_dimensions": ["data_consistency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-13",
+      "topic": "实现每日经营报表的定时生成与失败补跑",
+      "context": "报表依赖多个上游表；上游可能延迟；要求 9 点前产出并支持补跑。",
+      "divergence_hint": "失败处理与可观测性：依赖就绪判定、补跑幂等与告警",
+      "quality_dimensions": ["failure_handling", "observability"]
+    },
+    {
+      "task_id": "plan-v4-14",
+      "topic": "为 API 网关设计鉴权结果缓存与失效",
+      "context": "每秒 2 万次鉴权；权限变更需在 30 秒内生效；Redis 可能抖动。",
+      "divergence_hint": "一致性与失败：缓存版本号、主动失效与 Redis 故障降级",
+      "quality_dimensions": ["data_consistency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-15",
+      "topic": "设计高吞吐日志采集链路的背压与丢弃策略",
+      "context": "峰值 10 万条/秒；下游 ES 偶发变慢；要求关键日志不丢、普通日志可降级。",
+      "divergence_hint": "失败处理与可观测性：缓冲上限、分级丢弃与积压监控",
+      "quality_dimensions": ["failure_handling", "observability"]
+    },
+    {
+      "task_id": "plan-v4-16",
+      "topic": "设计优惠券发放与核销，要求不超发不重复",
+      "context": "活动峰值 1 万 QPS；同一用户可能重复点击；券库存有限。",
+      "divergence_hint": "幂等与一致性：用户限领、原子扣库存与核销状态机",
+      "quality_dimensions": ["idempotency", "data_consistency"]
+    },
+    {
+      "task_id": "plan-v4-17",
+      "topic": "设计多可用区故障切换与流量摘除",
+      "context": "主备两个可用区；要求 RTO<5 分钟；数据库与缓存都有副本。",
+      "divergence_hint": "失败处理与可观测性：健康判定、脑裂防护与切换演练",
+      "quality_dimensions": ["failure_handling", "observability"]
+    },
+    {
+      "task_id": "plan-v4-18",
+      "topic": "实现大数据量导出任务异步化与断点续传",
+      "context": "单次导出最多 1000 万行；用户可能取消；任务可能因发布重启。",
+      "divergence_hint": "幂等与失败：任务分片、断点记录、取消与重启续跑",
+      "quality_dimensions": ["idempotency", "failure_handling"]
+    },
+    {
+      "task_id": "plan-v4-19",
+      "topic": "为推荐服务设计缓存预热与降级",
+      "context": "冷启动时数据库压力大；推荐接口不可拖垮主站；允许返回热门兜底。",
+      "divergence_hint": "失败处理与可观测性：预热窗口、熔断与兜底策略",
+      "quality_dimensions": ["failure_handling", "observability"]
+    },
+    {
+      "task_id": "plan-v4-20",
+      "topic": "设计可防篡改的审计日志存储与检索",
+      "context": "每日 500 万条；保留 180 天；要求能证明日志未被修改。",
+      "divergence_hint": "一致性与可观测性：哈希链、分段校验与检索索引",
+      "quality_dimensions": ["data_consistency", "observability"]
     }
   ],
   "document_tasks": [

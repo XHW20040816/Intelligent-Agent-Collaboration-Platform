@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from app.config import settings
+from app.core.observability import log_swallowed
 from app.core.redis_client import get_redis
 
 BAN_KEY_PREFIX = "ipban:"
@@ -47,5 +48,5 @@ async def clear(ip: str) -> None:
     try:
         redis = await get_redis()
         await redis.delete(BAN_KEY_PREFIX + ip, FAIL_KEY_PREFIX + ip)
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "clear", exc, level="warning")

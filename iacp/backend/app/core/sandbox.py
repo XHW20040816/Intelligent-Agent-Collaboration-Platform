@@ -4,7 +4,7 @@
 真正跑不跑得起来，取决于跨文件 import、入口能不能加载、依赖缺不缺——这些
 只有把文件放成目录、交给解释器/编译器才看得出来。
 
-这里做五级验证，由弱到强：
+这里做六级验证，由弱到强：
 
 1. **compile**（硬门槛，默认开启）：`python -m compileall` / `node --check`。
    编译不过 = 项目一定起不来，没得商量。
@@ -13,13 +13,16 @@
    **不执行任何生成代码**——之前这一步是真的 `import` 入口模块，等于在
    默认配置下把 LLM 生成的顶层代码跑了一遍（连库、读环境变量），和
    "run 有风险所以默认关"自相矛盾。
-3. **test**（默认开启）：真正运行项目自带测试（Python `pytest`，Node
+3. **deps**（宿主路径按需）：Docker 不可用时，把 `requirements.txt` 以
+   `--only-binary` 装进项目内 `.sandbox_deps`，供 import/测试/启动使用；
+   装不上则降级为"未完整验证"，不把环境问题判成代码错误。
+4. **test**（默认开启）：真正运行项目自带测试（Python `pytest`，Node
    `npm test`）。"能 import"离"功能正确"还有距离；测试失败会把问题文件写进
    `broken_files` 触发修复轮，跑不起来则如实标记为 degraded。
-4. **typecheck**（TS 项目）：`tsc --noEmit -p tsconfig.json`。只有 `node --check`
+5. **typecheck**（TS 项目）：`tsc --noEmit -p tsconfig.json`。只有 `node --check`
    的项目会把类型错误漏成"验证通过"，这是假阳性。缺 tsc / 缺 node_modules
    时跳过并标记 `degraded`，不再谎称"验证通过"。
-5. **run**（可选，默认关闭）：真正启动入口进程几秒钟，看它是"活着"还是
+6. **run**（可选，默认关闭）：真正启动入口进程几秒钟，看它是"活着"还是
    "抛 Traceback 退出"。这是唯一能说"能起来"的证据，但执行 LLM 生成的代码
    有风险，所以做成显式开关（`SANDBOX_RUN_ENABLED`）。
 
@@ -49,6 +52,7 @@ from loguru import logger
 
 from app.config import settings
 from app.core import container
+from app.core.observability import log_swallowed
 from app.core.process_limits import (
     ProcessLimiter,
     has_limit_failure,
@@ -59,7 +63,7 @@ from app.core.process_limits import (
 _SKIP_DIRS = {
     ".git", "__pycache__", "node_modules", "venv", ".venv", "env",
     ".idea", ".vscode", "dist", "build", ".pytest_cache", ".mypy_cache",
-    ".sandbox", ".iacp",
+    ".sandbox", ".iacp", ".sandbox_deps",
 }
 
 # compileall 的错误输出形如：
@@ -231,7 +235,7 @@ def _copy_tree_for_sandbox(src: Path, dst: Path, max_files: int = 400) -> int:
 # 启动探测"找不到入口"，把好项目误判成启动失败。
 _CONTAINER_SKIP_DIRS = {
     ".git", "__pycache__", "node_modules", "venv", ".venv", "env",
-    ".idea", ".vscode", ".pytest_cache", ".mypy_cache", ".iacp",
+    ".idea", ".vscode", ".pytest_cache", ".mypy_cache", ".iacp", ".sandbox_deps",
 }
 
 
@@ -363,8 +367,8 @@ async def _run_cmd(
                     pass
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=5)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_swallowed(__name__, "_run_cmd", exc, level="warning")
                 limiter.close()
                 return 126, "", limit_failed_marker(limit_failure + "，已终止")
 
@@ -383,8 +387,8 @@ async def _run_cmd(
             pass
         try:
             await asyncio.wait_for(proc.wait(), timeout=5)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "_run_cmd", exc, level="warning")
         finally:
             if limiter is not None:
                 limiter.close()
@@ -750,8 +754,88 @@ def _pytest_failed_files(text: str, known: list[str]) -> list[str]:
     return list(dict.fromkeys(files))
 
 
+def _pythonpath(root: Path, deps_dir: str = "") -> str:
+    paths = [str(root)]
+    if deps_dir:
+        paths.append(deps_dir)
+    return os.pathsep.join(paths)
+
+
+def _has_requirements(root: Path) -> bool:
+    req = root / "requirements.txt"
+    if not req.is_file():
+        return False
+    for line in req.read_text(encoding="utf-8", errors="replace").splitlines():
+        text = line.strip()
+        if text and not text.startswith("#"):
+            return True
+    return False
+
+
+async def _install_host_deps(
+    root: Path, timeout: int
+) -> tuple[StageResult | None, str]:
+    """宿主路径的依赖安装：把 requirements 装进项目内临时 target。
+
+    只在"这一轮确实会在主机上执行生成代码"时做：
+    - isolation=off，或 auto 且 Docker 不可用；
+    - isolation=on 时容器不可用会直接拒绝执行，不在主机装依赖；
+    - Docker 可用时不装，镜像构建阶段已经装过同样的 requirements。
+    """
+    if not _has_requirements(root):
+        return None, ""
+    mode = container.isolation_mode()
+    if mode == "on":
+        return None, ""
+    if mode == "auto" and await container.docker_ready():
+        return None, ""
+
+    deps_dir = root / ".sandbox_deps"
+    shutil.rmtree(deps_dir, ignore_errors=True)
+    deps_dir.mkdir(parents=True, exist_ok=True)
+    code, out, err = await _run_cmd(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--no-warn-script-location",
+            "--no-cache-dir",
+            # 只装 wheel，避免构建 sdist 时执行第三方 setup.py
+            "--only-binary=:all:",
+            "--timeout",
+            "30",
+            "--retries",
+            "1",
+            "--target",
+            str(deps_dir),
+            "-r",
+            str(root / "requirements.txt"),
+        ],
+        cwd=root,
+        timeout=timeout,
+        env_extra={"PIP_NO_INPUT": "1", "PYTHONPATH": str(root)},
+        limited=True,
+    )
+
+    stage = StageResult("deps", True)
+    if code == 0:
+        stage.warnings.append(f"宿主依赖已安装到 {deps_dir.name}（--only-binary）")
+        return stage, str(deps_dir)
+
+    # 环境装不上依赖不是生成代码的错：不判 broken，但必须让结论变成"未完整验证"。
+    stage.skipped = "依赖安装失败"
+    stage.degraded = (
+        f"requirements.txt 依赖安装失败（退出码 {code}），"
+        f"已跳过 import/测试/启动验证：{_truncate(err or out, 400)}"
+    )
+    return stage, ""
+
+
 async def _run_python_tests(
-    root: Path, test_files: list[str], timeout: int
+    root: Path, test_files: list[str], timeout: int, deps_dir: str = ""
 ) -> tuple[StageResult, list[str]]:
     """真正运行生成的 pytest 测试，而不是只看测试文件"长得像测试"。"""
     stage = StageResult("test", True)
@@ -768,7 +852,7 @@ async def _run_python_tests(
         ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", *files],
         timeout,
         env_extra={
-            "PYTHONPATH": str(root),
+            "PYTHONPATH": _pythonpath(root, deps_dir),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUNBUFFERED": "1",
         },
@@ -815,7 +899,9 @@ async def _run_python_tests(
     return stage, failed
 
 
-async def _import_entry(root: Path, entry: str, timeout: int) -> StageResult:
+async def _import_entry(
+    root: Path, entry: str, timeout: int, deps_dir: str = ""
+) -> StageResult:
     """真实 import 入口模块（**会执行顶层代码**，仅在显式开启时使用）。
 
     `-E -s -B`：忽略 PYTHON* 环境变量、不加载用户 site-packages、不写 pyc。
@@ -827,10 +913,14 @@ async def _import_entry(root: Path, entry: str, timeout: int) -> StageResult:
     if not module:
         return StageResult("import-exec", True, skipped="入口路径无效")
 
+    # `-E` 会忽略 PYTHONPATH；宿主依赖目录改用 -c 显式插入 sys.path
+    import_code = f"import {module}"
+    if deps_dir:
+        import_code = f"import sys; sys.path.insert(0, {deps_dir!r}); import {module}"
     code, out, err, iso_note = await _execute_generated(
         root, "python",
-        [sys.executable, "-E", "-s", "-B", "-c", f"import {module}"],
-        ["python3", "-E", "-s", "-B", "-c", f"import {module}"],
+        [sys.executable, "-E", "-s", "-B", "-c", import_code],
+        ["python3", "-E", "-s", "-B", "-c", import_code],
         timeout,
     )
     text = (err or "") + "\n" + (out or "")
@@ -930,7 +1020,9 @@ def _find_service_file(root: Path, entries: list[str]) -> str:
     return ""
 
 
-async def _run_probe(root: Path, entry: str, timeout: int) -> StageResult:
+async def _run_probe(
+    root: Path, entry: str, timeout: int, deps_dir: str = ""
+) -> StageResult:
     """真正启动入口，判断它是"在提供服务"还是"跑完就退"。
 
     三种判定（不再拿 returncode=0 当成启动成功）：
@@ -950,7 +1042,7 @@ async def _run_probe(root: Path, entry: str, timeout: int) -> StageResult:
         [sys.executable, entry],
         ["python3", entry],
         timeout,
-        env_extra={"PYTHONPATH": str(root), "PYTHONUNBUFFERED": "1"},
+        env_extra={"PYTHONPATH": _pythonpath(root, deps_dir), "PYTHONUNBUFFERED": "1"},
     )
     stage.warnings.append(iso_note)
     if iso_note.startswith("容器隔离不可用"):
@@ -1446,33 +1538,66 @@ async def verify_project(
                 # 唯一可自动化的证据。测试失败会进入 broken_files，触发修复轮。
                 # 没有测试文件时不新增阶段，保持"编译验证通过"的原口径。
                 test_files = _find_python_tests(tmp_dir)
-                if settings.sandbox_test_enabled and static_stage.ok and test_files:
+
+                # 宿主路径补装依赖：带第三方库的项目不再因为主机没装包而
+                # 把 import/测试全部降级；装不上则明确标注"未完整验证"。
+                should_run = settings.sandbox_run_enabled if allow_run is None else allow_run
+                entries = _pick_entries(tmp_dir, entry_points)
+                needs_deps = (
+                    (settings.sandbox_test_enabled and bool(test_files))
+                    or settings.sandbox_import_exec
+                    or (should_run and bool(entries))
+                )
+                deps_stage: StageResult | None = None
+                deps_dir = ""
+                if settings.sandbox_install_deps and needs_deps:
+                    deps_stage, deps_dir = await _install_host_deps(
+                        tmp_dir,
+                        max(20, min(settings.sandbox_install_timeout, total_timeout)),
+                    )
+                    if deps_stage is not None:
+                        result.stages.append(deps_stage)
+                deps_ok = deps_stage is None or (
+                    deps_stage.ok
+                    and not deps_stage.skipped
+                    and not deps_stage.degraded
+                )
+                if not deps_ok:
+                    result.degraded.append(
+                        "依赖未就绪，跳过 import/测试/启动验证（环境问题，不判代码 broken）"
+                    )
+
+                if settings.sandbox_test_enabled and static_stage.ok and test_files and deps_ok:
                     test_stage, test_broken = await _run_python_tests(
                         tmp_dir,
                         test_files,
                         max(10, min(settings.sandbox_test_timeout, total_timeout)),
+                        deps_dir=deps_dir,
                     )
                     result.stages.append(test_stage)
                     result.broken_files.extend(test_broken)
 
                 # 真实执行导入是可选加强项（会跑模块顶层代码），默认关闭
-                if settings.sandbox_import_exec and static_stage.ok:
+                if settings.sandbox_import_exec and static_stage.ok and deps_ok:
                     for entry in _pick_entries(tmp_dir, entry_points):
-                        stage = await _import_entry(tmp_dir, entry, min(45, total_timeout))
-                        result.stages.append(stage)
-                        if not stage.ok:
-                            result.broken_files.append(entry)
-
-                should_run = settings.sandbox_run_enabled if allow_run is None else allow_run
-                entries = _pick_entries(tmp_dir, entry_points)
-                if should_run and entries:
-                    for entry in entries[:1]:
-                        stage = await _run_probe(
-                            tmp_dir, entry, max(3, settings.sandbox_run_timeout)
+                        stage = await _import_entry(
+                            tmp_dir, entry, min(45, total_timeout), deps_dir=deps_dir
                         )
                         result.stages.append(stage)
                         if not stage.ok:
                             result.broken_files.append(entry)
+
+                if should_run and entries and deps_ok:
+                    for entry in entries[:1]:
+                        stage = await _run_probe(
+                            tmp_dir, entry, max(3, settings.sandbox_run_timeout),
+                            deps_dir=deps_dir,
+                        )
+                        result.stages.append(stage)
+                        if not stage.ok:
+                            result.broken_files.append(entry)
+                elif should_run and entries and not deps_ok:
+                    result.degraded.append("依赖未就绪，未做启动验证")
                 else:
                     # "没跑过"必须说出来。默认配置下 RUN 是关的，以前这里什么都不记，
                     # 项目页就写着"编译验证通过"，用户以为"能起来"已经验过了。

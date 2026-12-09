@@ -2,6 +2,8 @@
 
 > Intelligent Agent Collaboration Platform
 > 一个基于大语言模型（LLM）的多智能体协同编程平台。用户用自然语言描述软件开发需求，系统自动完成 **意图解析 → 任务编排（DAG）→ 多智能体协同执行 → 自愈容错 → 知识沉淀**，最终产出可用的代码、测试、审查报告与文档。
+>
+> **核心主张：本系统的卖点是“多智能体协作的可靠执行闭环”，不是“多智能体让首轮生成质量更高”。** 在 30 道规划题 × 3 次重复的扩样实验中，同提示词单次调用与 IACP 编排同为 87/90 = 96.7%（配对均值差 0.000，95% CI [-0.067, +0.056]），裸模型为 37/90 = 41.1%，首轮质量主要由质量维度提示词与上下文决定；编排的可测增量是**失败恢复（v4 记录 8/9，v5 全文复核 9/9）、执行前拦截（30 例结构缺陷 19/30 → 30/30）、过程可审计与成本分层**。把这条边界写清楚，实验结论与系统定位才一致。
 ---
 
 ## 一、整体架构
@@ -31,13 +33,13 @@
 - **意图转译五元组**：将自然语言解析为「目标 / 约束 / 资源 / 优先级 / 验证条件」结构化 JSON，并提取语义上下文（领域、术语、非功能约束、置信度）。
 - **任务编排 DAG**：将子任务构建为有向无环图，自动校验依赖合法性与环检测，按拓扑顺序调度执行。
 - **项目级文件规划**：意图解析同时生成 `project_spec`（文件树、入口点、节点文件归属），检查文件冲突与遗漏，避免多 Agent 产物无法拼接。
-- **沙箱验证与修复**：对生成项目执行编译、静态 import 检查、**项目自带测试（pytest / npm test）**及可选启动验证；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
-- **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信；任务创建时由**集中式能力市场**逐节点发起 `CALL_FOR_PROPOSALS`，在线 Agent 以 `PROPOSE` 提交结构化投标，编排器按类型/能力匹配、语义、负载与成功率执行 `ACCEPT_PROPOSAL / REJECT_PROPOSAL`，允许跨类型中标。边界是集中式合同网式授标，不是 OpenBMB 式自由 IM 群聊。
+- **沙箱验证与修复**：对生成项目执行编译、静态 import 检查、**项目自带测试（pytest / npm test）**及可选启动验证；宿主路径会先把 `requirements.txt` 装进项目内临时依赖目录（仅 wheel），Docker 路径在镜像构建阶段安装；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
+- **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信。任务分配以 **集中式合同网（Contract Net）为主线**：任务创建时逐节点发起 `CALL_FOR_PROPOSALS`，编排器按类型/能力匹配、语义、负载与成功率授标，允许跨类型中标，模式随任务固化。`im_group`（IM 群聊式动态成团）仅作为**对照实验组**：编排器只做群消息服务器，Agent 经 `/group/speak` 用 LLM 自主表态、多轮自然语言协商，未被认领的节点回退到集中式授标并如实标注。启用对照实验需后端 `TEAM_EXPERIMENT_ENABLED=true`，并在创建任务时显式传 `team_mode=im_group`（详见下文「IoA 自由协商对照实验组」）。
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
 - **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
 - **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `docs/文档汇编/13_双执行面设计.md`。
-- **持久化事件与幂等**：Pro 的执行命令、状态变更先写 `outbox_events` 并与业务状态同事务提交，由 Relay 发布到 Kafka（本地可回退 Redis Streams）；节点按 `execution_id + node_id + invocation_seq` 幂等，重放不会重复调用 Agent。
+- **持久化事件与幂等**：Pro 的执行命令、状态变更先写 `outbox_events` 并与业务状态同事务提交，由 Relay 发布到 Kafka（本地可回退 Redis Streams）；`task.status_changed` 同时被通知 Worker 与图同步 Worker 两个消费者组消费（实时推送 / 执行图投影）。节点按 `execution_id + node_id + invocation_seq` 幂等，重放不会重复调用 Agent。
 - **独立 Worker 拓扑**：生产模式下 API 只做路由，Flash Worker 消费 Redis 队列、Pro Worker 消费执行命令、Notification Worker 统一扇出 WebSocket 事件；Kubernetes 清单见 `iacp/deploy/k8s/`。
 - **三层知识库**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系。三层协同为意图解析与执行提供上下文增强。
 - **多模型支持**：智能体侧支持 OpenAI 兼容 与 Anthropic Messages 两种 API 格式，可按提供商配置不同模型。
@@ -325,6 +327,39 @@ PRO_PLAN_REVIEW_ENABLED=true   # Pro 任务规划阶段触发 AutoGen 群聊审�
 
 各智能体的注册信息见 [`iacp/agents.json`](iacp/agents.json)。
 
+### IoA 自由协商对照实验组（`team_mode=im_group`）
+
+主线始终是集中式合同网：任务创建时一次性完成 CfP → 投标 → 授标，执行期不再改变分工。IoA 自由协商只用于对照实验，把一次任务的群聊看作一个多智能体系统：一个任务一个群，每个 DAG 层是一个议题；Agent 是否入群、认领哪个节点由它自己调用 LLM 决定，编排器只负责路由、落库、轮次计数和终止判定。
+
+分工模式随任务固化到 `dag_definition["team"]["mode"]` 与子任务 `input_data.team_mode`，普通请求默认 `central`；执行引擎只读这个固化值，不再读全局 `TEAM_MODE`，因此实验配置不会影响已在跑的主线任务。
+
+在 `backend/.env` 打开实验开关（随后执行 `alembic upgrade head`，新增 `agent_groups` / `group_members` 两张表）：
+
+```env
+TEAM_EXPERIMENT_ENABLED=true           # 允许按任务请求 im_group；关闭时只接受 central
+TEAM_GROUP_MAX_ROUNDS=3                # 每层发言轮数上限：1=仅自评；2=自评+协商；≥3 最后一轮为确认
+TEAM_GROUP_SPEAK_TIMEOUT_SECONDS=90    # 等待单个 Agent 发言（一次 LLM 调用）的上限
+TEAM_GROUP_MAX_MEMBERS=8               # 每层参与协商的成员上限
+```
+
+创建对照实验任务时显式传模式：
+
+```json
+POST /api/v1/tasks
+{ "intent_id": "...", "runtime_profile": "flash", "team_mode": "im_group" }
+```
+
+每层的协商过程：
+
+1. **发议题**：编排器把本层待认领节点发进群（首层 `GROUP_CREATE`，其后 `CHAT`），所有在线 Agent 都可以入群；
+2. **自评**：每个 Agent 回复 `JOIN`（可附带认领）或 `DECLINE`；
+3. **协商**：已入群成员看到彼此认领后可修改认领、让出节点或 `LEAVE`；
+4. **确认**：编排器按认领汇总分工草案（`COMMIT`），被指派的成员 `CONFIRM`；多人认领同一节点时先由成员自行让出，未让出则按信心、负载、成功率择优。
+
+未被认领的节点、或整层无人有效响应时，回退到集中式授标，并在群公约和子任务的 `input_data.team_charter` 里标注 `source=fallback`。协商发言全部落在 `messages` 表（带 `group_id` / `round`），可在前端「消息」页的「群聊」视图查看；`GET /api/v1/messages/groups` 与 `GET /api/v1/messages/groups/{group_id}` 提供群公约、成员和完整记录。
+
+边界：决策是分散的（认领全部来自 Agent 自己的发言），传输是集中的（经后端转发）；只作用于 Flash 执行面的分层循环，Pro 由 LangGraph 逐节点调度，仍使用创建任务时的集中式授标。
+
 ---
 
 ## 五、API 概览（`/api/v1`）
@@ -332,6 +367,7 @@ PRO_PLAN_REVIEW_ENABLED=true   # Pro 任务规划阶段触发 AutoGen 群聊审�
 | 路由 | 功能 |
 | --- | --- |
 | `health` | 健康检查（`GET /health` 与 `GET /api/v1/health`） |
+| `ops` / `metrics` | 管理员运行指标：分档成功率、Outbox 延迟、Neo4j 同步滞后，以及被刻意吞掉异常的进程内计数（`swallowed_exceptions`） |
 | `auth` / `users` | JWT 登录、刷新令牌、改密/管理员重置密码、MFA、用户管理 |
 | `roles` / `audit-logs` | 角色与权限矩阵管理、结构化审计日志查询 |
 | `agents` | 智能体注册、发现、心跳、状态查询 |
@@ -358,7 +394,7 @@ pytest tests/test_storage_backend.py -q # 仅存储后端（9 项，不联网）
 python analysis/log_analysis.py         # 生成日志/测试统计与可视化（输出至 analysis/output/）
 ```
 
-对照/消融实验（固定评测集 `exp-ds-v3`、四臂对比、判定器版本与口径说明）见 `docs/文档汇编/20_对照与消融实验.md`；规划子集上 IACP 编排通过率 10/10，裸模型 1/10、直接调 AutoGen 0/10；同提示词单次调用也为 10/10（见文档 2.3 节），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 9 个失败方案救回 8 个（恢复率 0.889；第 9 个 `plan-divergence-01` 后续经确定性判定器修正为通过，不属于修订救回）；实验范围与适用说明见同文档第 6 节。
+任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）见 `docs/文档汇编/25_IoA对照实验.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）见 `docs/文档汇编/20_对照与消融实验.md`；规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]，见文档 2.1/2.3 节），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案救回 8 个（恢复率 0.889；第 9 个 `plan-divergence-01` 后续经确定性判定器修正为通过，不属于修订救回）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用；实验范围与适用说明见同文档第 6 节。
 
 测试规模：**后端 pytest 722 passed / 1 skipped**（全量运行口径，见 `docs/文档汇编/22_安全清单修复实施记录.md`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：`docs/文档汇编/12_后端性能基线.md` 记录关键端点延迟（脚本 `scripts/perf_baseline.py` 可重复追加复测）；`docs/文档汇编/11_变异测试报告.md` 记录 `build_changes` 的变异测试结论（mutmut 27/27 杀死，变异目标副本由 `scripts/gen_mutation_target.py` 自动生成并受守护测试约束）；双执行面设计见 `docs/文档汇编/13_双执行面设计.md`。
 
@@ -511,7 +547,9 @@ docker compose up -d --build
 
 Compose 默认设置 `EXECUTION_MODE=external`：`backend` 只做路由，`flash-worker` / `pro-worker`
 独立执行任务，`outbox-relay` 负责把 Outbox 事件发到 Kafka，`notification-worker` 把 Pro 事件
-转成与 Flash 一致的 WebSocket 消息；Neo4j 仅作只读知识图投影，未启用时不影响主链路。
+转成与 Flash 一致的 WebSocket 消息。图同步 Worker 除消费 `ontology.changed` 外，还消费
+`task.status_changed`，把 **Task → SubTask → Agent / File** 投影成执行图，并为意图解析提供
+图关联文章/证据上下文；Neo4j 未启用或图查询失败时自动降级，不影响主链路。
 默认入口为 `http://localhost`（可用 `WEB_PORT` 修改）。后端容器监听 8000，entrypoint 会先执行
 Alembic 迁移再启动多 worker（Worker 容器不重复迁移）；宿主未映射 8010，API 由 Nginx 的 `/api`
 反代。默认编排**不包含 5 个 Agent**，需要执行任务时须另行部署 Agent，并确保其 `PLATFORM_URL`

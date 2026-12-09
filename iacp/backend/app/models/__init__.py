@@ -8,6 +8,7 @@ from app.models.base import Base, TimestampMixin
 from app.models.config import SystemConfig
 from app.models.device_trust import DeviceTrust
 from app.models.email_delivery import EmailDeliveryLog
+from app.models.group import AgentGroup, GroupMember
 from app.models.intent import Intent
 from app.models.knowledge import KnowledgeArticle
 from app.models.message import Message
@@ -44,6 +45,8 @@ __all__ = [
     "AuditLog",
     "DeviceTrust",
     "EmailDeliveryLog",
+    "AgentGroup",
+    "GroupMember",
     "RecoveryCode",
     "PermissionPoint",
     "PathRule",

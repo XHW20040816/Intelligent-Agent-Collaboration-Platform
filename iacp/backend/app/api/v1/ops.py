@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import func, select
 
 from app.api.deps import require_user
+from app.core.observability import swallowed_counts
 from app.core.time_utils import iso_utc
 from app.db import async_session
 
@@ -122,4 +123,5 @@ async def ops_metrics(request: Request):
         "idempotency_records": int(idempotent_total),
         "cross_profile_violations": int(cross_profile_rows),
         "neo4j_sync": neo4j_last_sync,
+        "swallowed_exceptions": swallowed_counts(),
     }

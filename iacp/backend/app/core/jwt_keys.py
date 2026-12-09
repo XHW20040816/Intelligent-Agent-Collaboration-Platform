@@ -27,6 +27,7 @@ from loguru import logger
 
 from app.config import settings
 from app.core.kms import build_provider
+from app.core.observability import log_swallowed
 
 DEFAULT_KID = "legacy"
 _cache: dict | None = None
@@ -179,8 +180,8 @@ def decode(token: str, verify_exp: bool = True) -> dict:
     header_kid = ""
     try:
         header_kid = str(jwt.get_unverified_header(token).get("kid") or "")
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "decode", exc, level="warning")
     if header_kid:
         keys.sort(key=lambda item: 0 if item[0] == header_kid else 1)
     for _kid, secret in keys:

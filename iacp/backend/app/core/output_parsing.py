@@ -6,6 +6,12 @@ from __future__ import annotations
 
 import json
 
+from app.core.observability import log_swallowed
+
+
+class MalformedAgentOutput(ValueError):
+    """模型声称返回 JSON 契约，但内容无法解析。"""
+
 LANG_EXT = {
     "python": "py", "py": "py",
     "typescript": "ts", "ts": "ts", "tsx": "tsx",
@@ -126,6 +132,22 @@ def _json_output(raw: str) -> dict | None:
     return None
 
 
+def _looks_like_json_contract(raw: str) -> bool:
+    """是否明确声称自己是 files/code JSON 契约。
+
+    只认强信号：```json 围栏，或未加围栏但以 {"files" / {"code" 开头。
+    """
+    stripped = raw.lstrip()
+    if stripped.startswith("```"):
+        header = stripped.split("\n", 1)[0].lower()
+        if "json" not in header:
+            return False
+        body = stripped.split("\n", 1)[1] if "\n" in stripped else ""
+        stripped = body.lstrip()
+    compact = stripped[:80].replace(" ", "").replace("\t", "")
+    return compact.startswith('{"files"') or compact.startswith('{"code"')
+
+
 def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") -> dict:
     """解析 LLM 输出，支持多文件代码块。
 
@@ -155,6 +177,21 @@ def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") 
         if isinstance(data.get("files"), dict):
             return {"files": data["files"], "language": data.get("language", fallback_language)}
         return {"code": data["code"], "language": data.get("language", fallback_language)}
+
+    # 声称是 JSON 契约却解析失败：绝不能把半截 JSON 当代码写盘后判成功。
+    # 这里只对"明确的契约信号"生效（```json 围栏 / 开头的 {"files" / {"code"），
+    # 避免把合法代码中出现的花括号误判为畸形 JSON。
+    if _looks_like_json_contract(raw):
+        log_swallowed(
+            __name__,
+            "parse_agent_output",
+            ValueError("malformed JSON contract"),
+            level="warning",
+        )
+        raise MalformedAgentOutput(
+            f"{agent_type} 输出疑似 JSON 契约但解析失败（长度 {len(raw)}）；"
+            "已拒绝按代码写入，避免畸形产物被当作成功"
+        )
 
     # 没有代码围栏、只用 `### file: path` 分段的输出：按标记切成多文件，
     # 否则整段会被当成单个文件写出（tests/ 的内容全塞进一个 4.py）

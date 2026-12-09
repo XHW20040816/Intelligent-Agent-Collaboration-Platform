@@ -13,6 +13,7 @@ from loguru import logger
 from app.config import settings
 from app.core import consumer_health
 from app.core.instance import install_log_context, instance_id
+from app.core.observability import log_swallowed
 
 # 心跳间隔与探针过期阈值（scripts/worker_healthcheck.py 读取同一组环境变量）
 HEARTBEAT_INTERVAL_SECONDS = 5.0
@@ -68,8 +69,8 @@ def install_stop_handlers(stop: asyncio.Event) -> None:
             # Windows 主线程外不支持 add_signal_handler
             try:
                 signal.signal(sig, lambda *_: stop.set())
-            except Exception:
-                pass
+            except Exception as exc:
+                log_swallowed(__name__, "install_stop_handlers", exc, level="warning")
 
 
 async def run_worker(kind: str, body: Callable[[asyncio.Event], Awaitable[None]]) -> None:
@@ -95,6 +96,6 @@ async def run_worker(kind: str, body: Callable[[asyncio.Event], Awaitable[None]]
         heartbeat.cancel()
         try:
             await heartbeat
-        except (asyncio.CancelledError, Exception):
-            pass
+        except (asyncio.CancelledError, Exception) as exc:
+            log_swallowed(__name__, "run_worker_shutdown", exc, level="debug")
         logger.info(f"[Worker] {kind} 已停止")

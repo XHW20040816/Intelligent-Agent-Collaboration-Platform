@@ -1,17 +1,14 @@
 import asyncio
-import hashlib
 import json
 import os
 import time
 import uuid
-from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
 from loguru import logger
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -28,6 +25,16 @@ from app.core.llm_client import (
     resolve_first_agent_config,
     resolve_model_config,
     resolve_registered_agent_config,
+)
+from app.core.observability import log_swallowed
+from app.core.project_files import (
+    _load_existing_project_files,
+    _missing_entry_files,
+    _project_inventory,
+    _project_write_lease,
+    _resolve_or_create_project,
+    _safe_project_path,
+    _write_manifest,
 )
 from app.core.project_manifest import merge_dependency_file, validate_project_files
 from app.core.redis_client import (
@@ -49,6 +56,11 @@ from app.core.self_healing import (
 )
 from app.core.skill_loader import get_skills_system_prompt
 from app.core.task_orchestrator import topological_levels
+from app.core.team_formation import (
+    TEAM_MODE_IOA,
+    team_mode_of_subtask,
+    team_mode_of_task,
+)
 from app.core.validator import validate_execution_result
 from app.models.agent import Agent
 from app.models.intent import Intent
@@ -322,6 +334,37 @@ async def _notify_terminal(db, task, status: str) -> None:
         logger.warning(f"[Email] 任务 {getattr(task, 'id', '?')} 终态通知异常: {exc}")
 
 
+async def _negotiate_team_for_level(
+    db: AsyncSession,
+    task: TaskModel,
+    level_index: int,
+    level_subtasks: list,
+    owner_id: str,
+    team_mode: str | None = None,
+) -> None:
+    """任务固化为 im_group 时，本层执行前在群内协商分工并改绑节点。
+
+    模式来自任务创建时固化的 dag_definition["team"]["mode"]（对照实验组），
+    不在执行期读全局 TEAM_MODE——否则改一次实验配置会把主线任务也切走。
+    认领全部来自 Agent 自己的发言，未被认领的节点由协商引擎回退到集中式授标。
+    协商本身出任何异常都保留原有（创建任务时的）绑定，任务不因协商故障失败。
+    只作用于 Flash 执行面的分层循环；Pro 由 LangGraph 逐节点调度，不经过这里。
+    """
+    if (team_mode or team_mode_of_task(task)) != TEAM_MODE_IOA:
+        return
+    from app.core.group_negotiation import negotiate_level
+
+    try:
+        await negotiate_level(db, task, level_index, level_subtasks, owner_id=owner_id)
+    except Exception as exc:  # noqa: BLE001 - 协商是增强能力，不能拖垮任务执行
+        logger.warning(f"[Group] 第 {level_index} 层协商异常，保留原授标绑定: {exc}")
+        await db.rollback()
+        # 回滚会让 ORM 对象过期；异步会话下惰性刷新会抛 MissingGreenlet，显式刷新
+        for st in level_subtasks:
+            await db.refresh(st)
+        await db.refresh(task)
+
+
 async def execute_task(task_id: str, preclaimed: bool = False):
     """执行任务（后台运行，自行管理 DB session）。
 
@@ -347,6 +390,9 @@ async def execute_task(task_id: str, preclaimed: bool = False):
             # 任务归属：证据入库时写入 metadata，供知识库按用户隔离检索
             # （getattr 兼容测试替身/旧数据中缺少 owner_id 的情况）
             owner_id = getattr(task, "owner_id", "") or ""
+            # 分工模式以任务创建时的固化为准：central 主线不建群，
+            # im_group 仅在实验任务上启用，不受之后全局配置变更影响。
+            team_mode = team_mode_of_task(task)
 
             # 分布式锁: 防止重复执行。TTL 需大于任务超时，否则长任务执行期间
             # 锁过期会被其它 worker 的启动恢复误判为孤儿任务。
@@ -401,7 +447,7 @@ async def execute_task(task_id: str, preclaimed: bool = False):
                     await publish_task_status(task_id, "failed")
                     return {"error": "task has no executable subtasks"}
 
-                for level in levels:
+                for level_index, level in enumerate(levels):
                     # 层间可能长时间没有子任务心跳（上一层的协程都结束了），
                     # 这里补一次续期，避免被看门狗误判为孤儿任务。
                     await touch_task_heartbeat(task_id)
@@ -421,6 +467,11 @@ async def execute_task(task_id: str, preclaimed: bool = False):
                             str(st.node_id or ""),
                         ),
                     )
+                    # 对照实验组：任务固化为 im_group 时，先在群内协商本层分工
+                    await _negotiate_team_for_level(
+                        db, task, level_index, level_tasks, owner_id, team_mode
+                    )
+
                     for st in level_tasks:
                         if st.status == "pending":
                             st.status = "waiting"
@@ -529,8 +580,8 @@ async def execute_task(task_id: str, preclaimed: bool = False):
                         )
                         try:
                             await db.rollback()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            log_swallowed(__name__, "execute_task", exc, level="warning")
 
                 final_status = task.status
                 await publish_task_status(task_id, final_status)
@@ -550,9 +601,13 @@ async def execute_task(task_id: str, preclaimed: bool = False):
                     # 会占着写锁，收敛用的新会话会一直等到锁超时。
                     try:
                         await db.rollback()
-                    except BaseException:
-                        pass
+                    except BaseException as exc:
+                        log_swallowed(__name__, "execute_task", exc, level="debug")
                     await _settle_aborted_project(task_id)
+                if team_mode == TEAM_MODE_IOA:
+                    from app.core.group_negotiation import close_task_group
+
+                    await close_task_group(task_id)
                 await release_lock(f"task:exec:{task_id}", lock_token)
                 await clear_cancellation(task_id)
                 await clear_task_heartbeat(task_id)
@@ -588,192 +643,6 @@ async def _read_response_json(resp: httpx.Response) -> dict:
     return json.loads(b"".join(chunks).decode("utf-8"))
 
 
-# 模型产出禁止写入的目录：node_modules 里的 tsc 会被验证流程当编译器执行，
-# 允许模型写入等于把"生成项目"变成主机任意代码执行。manifest 的 .iacp
-# 由 _write_manifest 直接拼路径，不走这里，因此无需例外。
-_PROTECTED_DIRS = {
-    "node_modules", "venv", ".venv", "env", "__pycache__", ".git",
-    ".sandbox", ".iacp", ".pytest_cache", ".mypy_cache",
-}
-
-
-def _safe_project_path(root: Path, rel_path: str) -> Path:
-    """将模型返回的相对路径安全地拼接到项目目录，拒绝路径穿越与保留目录。"""
-    rel = str(rel_path).replace("\\", "/").lstrip("/")
-    parts = [p for p in rel.split("/") if p and p != "."]
-    for part in parts:
-        if part.lower() in _PROTECTED_DIRS:
-            raise ValueError(f"禁止写入保留目录: {part}")
-    root_resolved = root.resolve()
-    candidate = (root_resolved / rel).resolve()
-    if os.path.commonpath([str(candidate), str(root_resolved)]) != str(root_resolved):
-        raise ValueError(f"非法文件路径: {rel_path}")
-    return candidate
-
-async def _resolve_project_dir(db: AsyncSession, task_id: str) -> Path | None:
-    """按 task → intent → project 找到项目的磁盘目录。"""
-    task_row = await db.execute(select(TaskModel).where(TaskModel.id == task_id))
-    task = task_row.scalar_one_or_none()
-    if not task or not task.intent_id:
-        return None
-    intent_row = await db.execute(select(Intent).where(Intent.id == task.intent_id))
-    intent = intent_row.scalar_one_or_none()
-    if not intent or not intent.project_id:
-        return None
-    return PROJECTS_DIR / intent.project_id
-
-
-async def _load_existing_project_files(
-    db: AsyncSession,
-    task_id: str,
-    paths: list[str],
-    max_total: int = 120_000,
-) -> dict[str, str]:
-    """读取本节点要重写的文件现状。
-
-    没有这一步，"在已有项目上加功能"是做不到的：模型只会凭空写出同名文件，
-    把用户原来的实现整段覆盖掉。拿到现状后 prompt 里会明确要求保留现有接口。
-    """
-    if not paths:
-        return {}
-    project_dir = await _resolve_project_dir(db, task_id)
-    if project_dir is None or not project_dir.is_dir():
-        return {}
-
-    out: dict[str, str] = {}
-    used = 0
-    for rel in paths:
-        try:
-            filepath = _safe_project_path(project_dir, rel)
-        except ValueError:
-            continue
-        if not filepath.is_file():
-            continue
-        try:
-            content = await asyncio.to_thread(filepath.read_text, "utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-        if used + len(content) > max_total:
-            logger.warning(f"[Context] 已有文件总量超限，{rel} 不再注入")
-            break
-        out[rel] = content
-        used += len(content)
-    return out
-
-
-async def _project_inventory(
-    db: AsyncSession, task_id: str, limit: int = 200
-) -> list[str]:
-    """项目目录里已有的文件清单（只列路径，不含内容）。
-
-    规划只列"这次要新建的文件"，但用户往往是"在已有项目上加功能"。
-    不给清单的话，模型看不到已有模块，会重新造一遍同名文件并覆盖原实现。
-    """
-    project_dir = await _resolve_project_dir(db, task_id)
-    if project_dir is None or not project_dir.is_dir():
-        return []
-
-    def _walk() -> list[str]:
-        out: list[str] = []
-        for root, dirs, names in os.walk(project_dir):
-            # 依赖目录与 .iacp（项目元数据/manifest）不是项目内容，
-            # 列进上下文只会白占 token，还可能被模型当成要改的文件。
-            dirs[:] = [
-                d for d in dirs
-                if d not in (".iacp", "__pycache__", "node_modules", ".git", "venv", ".venv")
-            ]
-            for name in names:
-                if name.endswith((".tmp", ".pyc")):
-                    continue
-                rel = Path(root, name).relative_to(project_dir).as_posix()
-                out.append(rel)
-                if len(out) >= limit:
-                    return out
-        return out
-
-    try:
-        return await asyncio.to_thread(_walk)
-    except OSError as exc:
-        logger.warning(f"[Context] 读取项目清单失败: {exc}")
-        return []
-
-
-def _auto_project_name(intent: Intent) -> str:
-    """给自动创建的项目取一个可读名字：意图首行的前 24 个字符。"""
-    raw = (intent.user_input or "").strip()
-    first_line = raw.splitlines()[0] if raw else ""
-    name = first_line.strip()[:24].strip()
-    if not name:
-        name = f"任务{(intent.id or '')[:8]}"
-    return name
-
-
-async def _resolve_or_create_project(
-    db: AsyncSession, intent: Intent, fallback_owner_id: str = ""
-) -> Project:
-    """取意图关联的项目；没有关联就自动建一个，避免产物无处可落。
-
-    前端"选择关联项目"是可选项：不选项目、也不勾"创建新项目"直接提交意图，
-    是用户最容易走的一条路。此前 `_save_code_to_project` 遇到
-    `intent.project_id is None` 直接 return，结果是任务显示"已完成"、
-    但代码全部被丢弃（既不落盘，也没有任何项目可见）。
-
-    这里改为兜底自动建项目并回填 `intent.project_id`，保证这条路径同样有产物。
-    """
-    if intent.project_id:
-        result = await db.execute(select(Project).where(Project.id == intent.project_id))
-        project = result.scalar_one_or_none()
-        if project is not None:
-            return project
-        logger.warning(
-            f"[ProjectSave] 意图 {intent.id[:8]} 关联的项目 {intent.project_id[:8]} 已不存在，重新创建"
-        )
-
-    # 项目 ID 由意图 ID 派生：多 worker 同时首次落盘时，两边会算出同一个 ID，
-    # 后插入的那个撞主键而不是各自建一个项目（否则用户会看到两个同名项目，
-    # 其中一个只有一半文件）。
-    project_id = "proj_" + hashlib.sha1(intent.id.encode("utf-8")).hexdigest()[:16]
-    existing = (
-        await db.execute(select(Project).where(Project.id == project_id))
-    ).scalar_one_or_none()
-    if existing is not None:
-        intent.project_id = existing.id
-        await db.commit()
-        return existing
-
-    project = Project(
-        id=project_id,
-        name=_auto_project_name(intent),
-        description="由意图执行自动创建",
-        # 旧数据的 intent 可能没有 owner_id，用任务上的归属兜底，
-        # 否则自动建出来的项目 owner 为空，只有管理员能看到，等于白建
-        owner_id=intent.owner_id or fallback_owner_id or "",
-        files=[],
-        file_count=0,
-        total_size=0,
-    )
-    db.add(project)
-    try:
-        await db.flush()
-    except IntegrityError:
-        # 并发首次落盘：另一个 worker 刚建好同一个项目
-        await db.rollback()
-        project = (
-            await db.execute(select(Project).where(Project.id == project_id))
-        ).scalar_one_or_none()
-        if project is None:
-            raise
-        intent.project_id = project.id
-        await db.commit()
-        return project
-    intent.project_id = project.id
-    await db.commit()
-    logger.info(
-        f"[ProjectSave] 意图 {intent.id[:8]} 未关联项目，已自动创建：{project.name}"
-    )
-    return project
-
-
 # ─── 产物落盘：节点级增量提交 ────────────────────────────────────────
 #
 # 语义变更：以前是"整任务成功才提交项目"——第三个节点挂掉，前两个节点的代码
@@ -787,61 +656,6 @@ async def _resolve_or_create_project(
 #
 # 落盘是幂等的：同一 path 重复写只是覆盖，project.files 按 path 合并，
 # 因此节点级 flush 与任务级 finalize 可以重复调用，重跑节点也不会产生重复记录。
-
-# 进程内按项目串行化写盘：同一层多个节点并发完成时，都去改 project.files 这个
-# JSON 列，不加锁会互相覆盖（A 节点写的文件记录被 B 节点读到旧快照后写没）。
-# key 带 loop id：测试/worker 各自的事件循环不能共用同一个 Lock。
-_project_locks: dict[tuple[int, str], asyncio.Lock] = {}
-
-
-def _project_lock(project_id: str) -> asyncio.Lock:
-    try:
-        loop_id = id(asyncio.get_running_loop())
-    except RuntimeError:
-        loop_id = 0
-    key = (loop_id, project_id)
-    lock = _project_locks.get(key)
-    if lock is None:
-        # 换事件循环时清掉旧条目，避免字典随测试/重启无限增长
-        if len(_project_locks) > 256:
-            for stale in [k for k in _project_locks if k[0] != loop_id]:
-                _project_locks.pop(stale, None)
-        lock = asyncio.Lock()
-        _project_locks[key] = lock
-    return lock
-
-
-@asynccontextmanager
-async def _project_write_lease(project_id: str):
-    """项目写的跨进程互斥：进程内 Lock + Redis 锁。
-
-    进程内 asyncio.Lock 在 `uvicorn --workers > 1` 下形同虚设：两个 worker 各读
-    一份 `project.files` 快照、各自整列覆盖，后提交的把前一个写的文件记录抹掉
-    （磁盘文件还在，但项目页少文件、`file_count` 对不上）。
-
-    拿不到 Redis 锁不阻塞写盘（磁盘写本身幂等、丢不起产物），但必须留日志：
-    否则又退化成"看起来没事、其实丢记录"。
-    """
-    async with _project_lock(project_id):
-        token: str | None = None
-        lock_name = f"project:write:{project_id}"
-        try:
-            token = await acquire_lock(
-                lock_name, ttl_seconds=120, retry_times=10, retry_delay=0.2
-            )
-        except Exception as exc:  # Redis 不可用：单进程靠本地锁，多进程靠行锁
-            logger.debug(f"[ProjectSave] 获取项目写锁异常: {exc}")
-        if token is None:
-            logger.warning(
-                f"[ProjectSave] 项目 {project_id[:8]} 未取得跨进程写锁，"
-                "退化为单进程串行（多 worker 下可能丢文件记录）"
-            )
-        try:
-            yield
-        finally:
-            if token:
-                await release_lock(lock_name, token)
-
 
 def _node_label(subtask: SubTask) -> str:
     node = str(subtask.node_id or subtask.id)
@@ -942,73 +756,6 @@ def _collect_planned(
     return planned, node_files
 
 
-def _write_manifest(project_dir: Path, data: dict) -> None:
-    """把"这批文件是怎么来的"写到 .iacp/manifest.json。
-
-    没有它，用户看到半成品项目只能看到文件列表，不知道哪个节点没跑完、
-    哪个文件是哪个节点写的、编译为什么没过。目录以 . 开头，不会混进项目
-    文件清单与上下文注入。
-    """
-    try:
-        meta_dir = project_dir / ".iacp"
-        meta_dir.mkdir(parents=True, exist_ok=True)
-        target = meta_dir / "manifest.json"
-        tmp = target.with_name("manifest.json.tmp")
-        tmp.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        os.replace(tmp, target)
-    except OSError as exc:
-        logger.warning(f"[ProjectSave] 写 manifest 失败: {exc}")
-
-
-def _missing_entry_files(
-    subtasks, project_dir: Path, spec: dict
-) -> tuple[list[str], list[str]]:
-    """规划声明的入口文件是否真的落到了磁盘上。
-
-    返回 (缺失的入口路径, 声明过它的节点 ID)。
-
-    为什么单独查：`compileall` 少一个文件不会报错，`_pick_entries` 找不到声明的
-    入口时会静默退化成"随便找个 main.py"，于是"入口都没生成"的项目拿到
-    "编译验证通过"。缺件属于"一定起不来"，必须判失败，并且要能定位回节点，
-    否则自动修复只重跑编译出错的节点，漏掉该写却没写的那个。
-    """
-    entries: list[str] = []
-    for item in (spec or {}).get("entry_points") or []:
-        if not isinstance(item, str):
-            continue
-        rel = normalize_rel_path(item)
-        if rel and rel not in entries:
-            entries.append(rel)
-    if not entries:
-        return [], []
-
-    missing: list[str] = []
-    for rel in entries:
-        try:
-            exists = (Path(project_dir) / rel).is_file()
-        except OSError:
-            exists = False
-        if not exists:
-            missing.append(rel)
-    if not missing:
-        return [], []
-
-    owners: list[str] = []
-    for st in subtasks:
-        files = {
-            normalize_rel_path(str(f))
-            for f in ((st.input_data or {}).get("files") or [])
-            if isinstance(f, str)
-        }
-        if any(m in files for m in missing):
-            node = str(st.node_id or st.id)
-            if node not in owners:
-                owners.append(node)
-    return missing, owners
-
-
 async def _persist_planned(
     db: AsyncSession,
     task: TaskModel,
@@ -1105,8 +852,8 @@ async def _persist_planned(
             # 独立会话收敛/失败落库会等这把锁，表现为任务卡在 running。
             try:
                 await db.rollback()
-            except Exception:  # noqa: BLE001 - 回滚失败由连接关闭兜底
-                pass
+            except Exception as exc:  # noqa: BLE001 - 回滚失败由连接关闭兜底
+                log_swallowed(__name__, "_persist_planned", exc, level="warning")
             raise
 
         file_infos: list[dict] = []
@@ -1602,8 +1349,8 @@ async def _finalize_project(db: AsyncSession, task: TaskModel, outcome: str) -> 
         logger.warning(f"[ProjectSave] 项目收敛失败（不影响任务状态）: {exc}")
         try:
             await db.rollback()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "_finalize_project", exc, level="warning")
         return result
 
 
@@ -1736,16 +1483,16 @@ async def _run_with_cancel(coro, task_id: str, poll_interval: float = 2.0):
                 waiter.cancel()
                 try:
                     await waiter
-                except BaseException:
-                    pass
+                except BaseException as exc:
+                    log_swallowed(__name__, "_run_with_cancel", exc, level="debug")
                 raise TaskCancelledError(f"任务 {task_id} 已被取消")
     finally:
         if not waiter.done():
             waiter.cancel()
             try:
                 await waiter
-            except BaseException:
-                pass
+            except BaseException as exc:
+                log_swallowed(__name__, "_run_with_cancel", exc, level="debug")
 
 
 async def _finish_subtask(
@@ -1947,7 +1694,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         logger.warning(f"[LLM] 解析前端注册模型配置失败: {exc}")
         _cfg = None
     if _cfg is not None:
-        from app.api.v1.llm_proxy import create_agent_llm_token
+        from app.core.llm_token import create_agent_llm_token
 
         _pro_llm_proxy = {
             "token": create_agent_llm_token(
@@ -2259,6 +2006,28 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
             )
         await db.commit()
 
+    async def _request_group_help(ctx, failed_agent_ids: list[str]) -> dict | None:
+        """动态成团模式下，节点失败后先在群内求助，由成员自行决定是否接手。
+
+        有人接手时子任务已改绑给它；无人应答返回 None，继续走同类型备用链路。
+        模式取子任务创建时的固化值（旧数据回退到任务级固化值），不看全局配置。
+        """
+        mode = team_mode_of_subtask(subtask) or team_mode_of_task(_task_row)
+        if mode != TEAM_MODE_IOA:
+            return None
+        from app.core.group_negotiation import request_help
+
+        helper = await request_help(
+            db,
+            subtask,
+            owner_id=owner_id,
+            failed_agent_ids=failed_agent_ids,
+            reason=str(ctx.last_error)[:300] if ctx.last_error else (subtask.error_message or ""),
+        )
+        if helper is None:
+            return None
+        return {"id": helper.id, "name": getattr(helper, "name", helper.id)}
+
     try:
         # 可选并行竞速：同类型多个在线 Agent 同时执行，校验后择优。
         # 默认关闭（AGENT_RACE_ENABLED=false），避免成本与耗时翻倍。
@@ -2329,6 +2098,7 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
                     on_attempt=_on_self_healing_attempt,
                     query_text=subtask.description or "",
                     task_id=subtask.task_id,
+                    find_backup=_request_group_help,
                 ),
                 subtask.task_id,
             )
@@ -2416,8 +2186,8 @@ async def _execute_subtask(db: AsyncSession, subtask: SubTask, all_subtasks: dic
         # 等待中的 Agent/LLM 调用可能刚被中断，当前会话状态不可靠，使用独立会话落库
         try:
             await db.rollback()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "_execute_subtask", exc, level="warning")
         from app.db import async_session
 
         async with async_session() as session:

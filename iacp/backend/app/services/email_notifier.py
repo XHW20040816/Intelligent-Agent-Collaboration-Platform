@@ -29,6 +29,7 @@ from typing import Any
 from loguru import logger
 
 from app.config import settings
+from app.core.observability import log_swallowed
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -104,8 +105,8 @@ def _send_sync(to: str, subject: str, body: str) -> None:
     finally:
         try:
             client.quit()
-        except Exception:  # pragma: no cover - 关闭连接失败不影响结果
-            pass
+        except Exception as exc:  # pragma: no cover - 关闭连接失败不影响结果
+            log_swallowed(__name__, "_send_sync", exc, level="warning")
 
 
 async def _check_rate_limit(to: str) -> bool:

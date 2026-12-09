@@ -31,6 +31,7 @@ from pathlib import Path
 from loguru import logger
 
 from app.config import settings
+from app.core.observability import log_swallowed
 
 READY_TTL = 60
 BUILD_FAIL_TTL = 300
@@ -70,8 +71,8 @@ async def _docker_cmd(args: list[str], timeout: int) -> tuple[int, str, str]:
             pass
         try:
             await proc.wait()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "_docker_cmd", exc, level="warning")
         return 124, "", f"docker 命令超时（>{timeout}s）"
     return (
         proc.returncode or 0,
@@ -288,8 +289,8 @@ async def ensure_image(
             pass
         try:
             await proc.wait()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "ensure_image", exc, level="warning")
         note = f"镜像构建超时（>{build_timeout}s）"
         _build_fail_cache[tag] = (time.monotonic(), note)
         return None, note

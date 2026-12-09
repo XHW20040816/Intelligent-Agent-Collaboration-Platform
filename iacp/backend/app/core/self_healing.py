@@ -17,6 +17,8 @@ from typing import Any, Awaitable, Callable
 
 from loguru import logger
 
+from app.core.observability import log_swallowed
+
 
 async def _check_task_cancelled(task_id: str) -> bool:
     """检查任务是否已被取消（惰性导入避免循环依赖）。"""
@@ -32,6 +34,10 @@ async def _check_task_cancelled(task_id: str) -> bool:
 class TaskCancelledError(Exception):
     """任务已被取消的异常，用于在自愈流程中中断执行。"""
     pass
+
+
+class CircuitOpenError(RuntimeError):
+    """断路器 OPEN 跳过主 Agent；保留原因给群内求助与最终错误信息。"""
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -227,8 +233,8 @@ class CircuitBreaker:
         try:
             r = await self._get_redis()
             await r.delete(self._key(agent_key))
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "reset", exc, level="warning")
 
 
 # 全局单例
@@ -354,6 +360,7 @@ class AttemptContext:
         self.failed_agent_ids: list[str] = [] # 本子任务已失败的 Agent
         self.is_degraded: bool = False        # 是否已进入降级模式
         self.degradation_level: int = 0       # 降级层级
+        self.last_error: Exception | None = None  # 最近一次失败的原因（群内求助时告知成员）
 
 
 async def self_healing_execute(
@@ -365,15 +372,17 @@ async def self_healing_execute(
     on_attempt: Callable[[AttemptContext, Exception | None], Awaitable[None]] | None = None,
     query_text: str = "",
     task_id: str = "",
+    find_backup: Callable[[AttemptContext, list[str]], Awaitable[dict | None]] | None = None,
 ) -> dict:
     """自愈编排：断路器 + 故障转移 + 降级策略 的完整执行流程。
 
     执行顺序:
     1. 检查主 Agent 断路器状态
     2. 断路器关闭 → 尝试主 Agent
-    3. 断路器打开 / 主 Agent 失败 → 查找同类型备用 Agent
-    4. 所有 Agent 不可用 / 失败 → 降级策略
-    5. 降级耗尽 → LLM 纯文本兜底
+    3. 主 Agent 失败 → （可选）群内求助：由 find_backup 找自愿接手的成员
+    4. 断路器打开 / 主 Agent 失败 / 求助无果 → 查找同类型备用 Agent
+    5. 所有 Agent 不可用 / 失败 → 降级策略
+    6. 降级耗尽 → LLM 纯文本兜底
 
     Args:
         primary_agent_id: 首选 Agent ID (可为 None)
@@ -382,6 +391,8 @@ async def self_healing_execute(
         execute_with_agent: 使用特定 Agent 执行的函数 (agent_id, agent_type, attempt) -> dict
         execute_llm_fallback: LLM 兜底函数 (agent_type, attempt) -> dict
         on_attempt: 每次尝试后的回调，参数 (AttemptContext, 异常或 None)
+        find_backup: 主 Agent 失败后的群内求助回调 (ctx, 已失败的 Agent ID 列表) -> {id, name} | None。
+            返回 None、抛异常或接手者也失败时，继续走原有的同类型备用链路。
 
     Returns:
         执行结果 dict
@@ -410,6 +421,12 @@ async def self_healing_execute(
             logger.warning(
                 f"[SelfHealing] 断路器 OPEN，跳过主 Agent {primary_agent_id[:8]}..."
             )
+            # 跳过不等于没有原因：求助成员与最终错误都要能看到"熔断"这个根因
+            circuit_error = CircuitOpenError(
+                f"断路器 OPEN，跳过主 Agent {primary_agent_id}"
+            )
+            ctx.last_error = circuit_error
+            last_error = circuit_error
             ctx.failed_agent_ids.append(primary_agent_id)
         else:
             try:
@@ -423,10 +440,44 @@ async def self_healing_execute(
             except Exception as e:
                 await cb.record_failure(primary_agent_id, probe_token)
                 ctx.failed_agent_ids.append(primary_agent_id)
+                ctx.last_error = e
                 last_error = e
                 logger.warning(
                     f"[SelfHealing] 主 Agent {primary_agent_id[:8]} 失败: {e}"
                 )
+
+    # ─── 阶段 1.5: 群内求助（仅动态成团模式启用）──────────────────────
+    # 求助是增强能力：回调异常、无人应答或接手者失败都不能改变原有自愈结果。
+    if find_backup is not None and ctx.failed_agent_ids:
+        if await _check_task_cancelled(task_id):
+            raise TaskCancelledError(f"任务 {task_id} 已被取消")
+        helper = None
+        try:
+            helper = await find_backup(ctx, list(ctx.failed_agent_ids))
+        except Exception as exc:
+            log_swallowed(__name__, "find_backup", exc, level="warning")
+        if helper and helper.get("id"):
+            helper_id = str(helper["id"])
+            allowed, probe_token = await cb.acquire_request(helper_id)
+            if allowed:
+                ctx.agent_id = helper_id
+                ctx.attempt += 1
+                try:
+                    logger.info(
+                        f"[SelfHealing] 群内求助 → {helper.get('name', helper_id[:8])} 接手"
+                    )
+                    result = await execute_with_agent(helper_id, agent_type, ctx.attempt)
+                    await cb.record_success(helper_id, probe_token)
+                    if on_attempt:
+                        await on_attempt(ctx, None)
+                    return result
+                except Exception as e:
+                    await cb.record_failure(helper_id, probe_token)
+                    ctx.failed_agent_ids.append(helper_id)
+                    last_error = e
+                    logger.warning(f"[SelfHealing] 接手者 {helper_id[:8]} 也失败: {e}")
+                    if on_attempt:
+                        await on_attempt(ctx, e)
 
     # ─── 阶段 2: 故障转移 — 查找同类型备用 Agent ────────────────────────
     online_agents = await list_online_agents(db)
@@ -452,8 +503,8 @@ async def self_healing_execute(
                 f"[SelfHealing] 故障转移候选按语义排序: "
                 f"{[(c['name'], round(scored_map.get(c['id'], -1), 2)) for c in candidates[:3]]}"
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "self_healing_execute", exc, level="warning")
 
     for idx, alt_agent in enumerate(candidates[:HEALING_CONFIG["failover_max_agents"]]):
         if await _check_task_cancelled(task_id):

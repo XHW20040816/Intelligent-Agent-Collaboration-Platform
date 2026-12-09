@@ -26,6 +26,16 @@ class Performative(str, Enum):
     CALL_FOR_PROPOSALS = "CALL_FOR_PROPOSALS"
     ACCEPT_PROPOSAL = "ACCEPT_PROPOSAL"
     REJECT_PROPOSAL = "REJECT_PROPOSAL"
+    # IM 群聊式动态成团：建群 → 表态 → 协商 → 定团
+    GROUP_CREATE = "GROUP_CREATE"
+    GROUP_INVITE = "GROUP_INVITE"
+    JOIN = "JOIN"
+    DECLINE = "DECLINE"
+    LEAVE = "LEAVE"
+    CHAT = "CHAT"
+    COMMIT = "COMMIT"
+    # 执行期：节点失败后在群内求助，由成员自行决定是否接手
+    REQUEST_HELP = "REQUEST_HELP"
 
 
 def create_envelope(
@@ -35,8 +45,10 @@ def create_envelope(
     performative: Performative,
     content: dict,
     in_reply_to: str | None = None,
+    group_id: str | None = None,
+    round_no: int | None = None,
 ) -> dict:
-    return {
+    envelope = {
         "msg_id": str(uuid.uuid4()),
         "session_id": session_id,
         "sender_id": sender_id,
@@ -46,6 +58,12 @@ def create_envelope(
         "in_reply_to": in_reply_to,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+    # 群聊字段只在群消息里出现，保持执行期 REQUEST/INFORM 信封与旧版一致
+    if group_id is not None:
+        envelope["group_id"] = group_id
+    if round_no is not None:
+        envelope["round"] = round_no
+    return envelope
 
 
 def validate_envelope(data: dict) -> IoAEnvelope:

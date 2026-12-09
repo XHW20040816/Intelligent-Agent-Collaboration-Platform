@@ -206,6 +206,56 @@ class TestDegradationChain:
         assert chain == [None]
 
 
+class TestCircuitOpenContext:
+    """断路器 OPEN 跳过主 Agent 时，仍要把原因传给群内求助与最终错误。"""
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("_clean_circuit_state")
+    async def test_open_circuit_keeps_reason_for_group_help(self, monkeypatch):
+        import app.services.agent_service as agent_service
+        from app.core import self_healing as sh
+
+        async def _not_cancelled(task_id):
+            return False
+
+        async def _no_agents(db):
+            return []
+
+        async def _execute(agent_id, agent_type, attempt):
+            raise AssertionError("断路器 OPEN 时不应执行主 Agent")
+
+        async def _llm(agent_type, attempt):
+            return {"ok": "llm"}
+
+        seen = {}
+
+        async def _backup(ctx, failed_ids):
+            seen["error"] = ctx.last_error
+            seen["failed_ids"] = list(failed_ids)
+            return None
+
+        monkeypatch.setattr(sh, "_check_task_cancelled", _not_cancelled)
+        monkeypatch.setattr(agent_service, "list_online_agents", _no_agents)
+
+        cb = sh.get_circuit_breaker()
+        await cb.reset("primary-open")
+        for _ in range(HEALING_CONFIG["circuit_failure_threshold"]):
+            await cb.record_failure("primary-open")
+
+        result = await sh.self_healing_execute(
+            primary_agent_id="primary-open",
+            agent_type="code_agent",
+            db=None,
+            execute_with_agent=_execute,
+            execute_llm_fallback=_llm,
+            find_backup=_backup,
+        )
+
+        assert result == {"ok": "llm"}
+        assert seen["failed_ids"] == ["primary-open"]
+        assert isinstance(seen["error"], sh.CircuitOpenError)
+
+
 class TestAdaptiveParams:
     """自适应参数测试。"""
 

@@ -1,12 +1,21 @@
-"""基于能力市场的集中式动态组队（Contract Net 风格）。
+"""基于能力市场的集中式动态组队（Contract Net 风格），是本系统的任务分配主线。
+
+分工模式在**创建任务时固化**到任务的 dag_definition["team"]["mode"] 与子任务
+input_data["team_mode"]，执行期只读这个固化值，不再读全局 TEAM_MODE。因此：
+- central（默认主线）：集中式合同网授标，创建任务时一次定岗；
+- im_group：IoA 式自由协商，仅作为对照实验组，需显式请求该模式并通过实验开关。
+
+实验开关见 settings.team_experiment_enabled：关闭时，普通请求只能创建 central
+任务；开启后可在同一个后端实例内按任务选择 im_group，无需重启进程或改全局配置。
 
 现状修正：任务分配不是"固定 4 个角色轮流上岗"。每个 DAG 节点先由编排器
 发起一次能力征集（CALL_FOR_PROPOSALS），在线 Agent 依据"类型/能力匹配 +
 语义相关度 + 实时负载 + 历史成功率"形成投标（PROPOSE），编排器择优授标
 （ACCEPT_PROPOSAL）并拒绝其余投标（REJECT_PROPOSAL）。
 
-边界（不冒充 OpenBMB 式自由 IM 群聊）：
+边界（这里是集中式合同网，不是 Agent 间自由协商）：
 - 组队是**集中式**的：编排器是唯一决策者，Agent 之间不互相协商、不组建群聊；
+  投标由编排器代入 Agent 视角逐项打分得到，并非 Agent 自己发出的消息；
 - 投标是**结构化**的：字段固定、可审计，落到 messages 表；
 - 允许跨类型授标：当同类型 Agent 不可用或明显更差时，具备对应能力的其它
   类型 Agent 可以中标；但没有能力依据时不会乱点鸳鸯谱。
@@ -26,6 +35,10 @@ from app.models.message import Message
 
 ORCHESTRATOR_ID = "orchestrator-01"
 BROADCAST = "broadcast"
+
+TEAM_MODE_CENTRAL = "central"
+TEAM_MODE_IOA = "im_group"
+TEAM_MODES = (TEAM_MODE_CENTRAL, TEAM_MODE_IOA)
 
 # 同类型匹配的权重高于"仅能力匹配"：能力匹配封顶 0.8，避免跨类型 Agent
 # 在同等条件下抢走本类型 Agent 的活。
@@ -50,6 +63,76 @@ def normalize_agent_type(value: str | None) -> str:
             text = text[: -len(suffix)]
             break
     return text.strip("-_ ") or "code"
+
+
+def normalize_team_mode(value: str | None) -> str:
+    """把请求/配置里的分工模式归一成 central 或 im_group。
+
+    别名（ioa / negotiation / free 等）一律归入 im_group（IoA 自由协商），
+    其余值（含空值）归入 central。未知值不报错，避免旧配置把任务卡死。
+    """
+    text = str(value or "").strip().lower().replace("-", "_")
+    if text in ("im_group", "ioa", "ioa_group", "negotiation", "free", "free_negotiation"):
+        return TEAM_MODE_IOA
+    return TEAM_MODE_CENTRAL
+
+
+def resolve_team_mode(
+    explicit: str | None,
+    *,
+    default: str = TEAM_MODE_CENTRAL,
+    experiment_enabled: bool = False,
+) -> str:
+    """决定新任务采用的分工模式。
+
+    - 未显式指定：用 default（正常部署为 central，即合同网主线）；
+    - 显式 central：始终允许；
+    - 显式 im_group：属于对照实验组，必须通过实验开关，或整个部署已把
+      default 设为 im_group（旧的实验部署方式）。
+
+    返回前做归一化；不允许时抛 ValueError，由 API 层转成 400。
+    """
+    fallback = normalize_team_mode(default)
+    if not str(explicit or "").strip():
+        return fallback
+    requested = normalize_team_mode(explicit)
+    if requested == TEAM_MODE_IOA and fallback != TEAM_MODE_IOA and not experiment_enabled:
+        raise ValueError(
+            "IoA 自由协商（im_group）仅作为对照实验组：请设置 "
+            "TEAM_EXPERIMENT_ENABLED=true 后按任务显式指定，或把 TEAM_MODE=im_group。"
+        )
+    return requested
+
+
+def _detect_team_mode(payload) -> str:
+    """从 dag_definition["team"] 的字段里识别模式（兼容历史任务）。"""
+    text = str(payload or "").strip().lower().replace("_", "-")
+    if "im-group" in text or text == "ioa":
+        return TEAM_MODE_IOA
+    return TEAM_MODE_CENTRAL
+
+
+def team_mode_of_task(task) -> str:
+    """读任务创建时固化的分工模式；无记录的历史任务按 central（主线）处理。"""
+    dag = getattr(task, "dag_definition", None)
+    team = dag.get("team") if isinstance(dag, dict) else None
+    if isinstance(team, dict):
+        for key in ("mode", "market", "protocol"):
+            value = team.get(key)
+            if value:
+                return _detect_team_mode(value)
+    return TEAM_MODE_CENTRAL
+
+
+def team_mode_of_subtask(subtask) -> str | None:
+    """读子任务创建时固化的分工模式；旧数据没有该字段时返回 None。"""
+    data = getattr(subtask, "input_data", None)
+    if not isinstance(data, dict):
+        return None
+    value = data.get("team_mode")
+    if not str(value or "").strip():
+        return None
+    return normalize_team_mode(value)
 
 
 def _capability_tokens(agent) -> set[str]:

@@ -16,6 +16,7 @@
 ]
 
 环境变量:
+    AGENTS_CONFIG       - Agent 清单文件名（相对项目根目录，默认 agents.json）
     PLATFORM_URL        - 后端平台地址 (默认 http://localhost:8000/api/v1)
     AGENT_HOST          - Agent HTTP 监听地址（容器内应设 0.0.0.0）
     AGENT_ENDPOINT_BASE - 注册端点前缀，按端口生成 {base}:{port}，
@@ -29,7 +30,9 @@ import time
 import json
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-AGENTS_CONFIG_FILE = os.path.join(ROOT, "agents.json")
+# 默认读 agents.json；对照实验等场景可用环境变量 AGENTS_CONFIG 换成另一份清单
+# （如 agents.experiment.json），不改动默认拓扑
+AGENTS_CONFIG_FILE = os.path.join(ROOT, os.environ.get("AGENTS_CONFIG", "agents.json"))
 BACKEND_ENV_FILE = os.path.join(ROOT, "backend", ".env")
 PLATFORM_URL = os.environ.get("PLATFORM_URL", "http://localhost:8000/api/v1")
 

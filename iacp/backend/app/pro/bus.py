@@ -18,6 +18,7 @@ from loguru import logger
 
 from app.config import is_production, settings
 from app.core import consumer_health
+from app.core.observability import log_swallowed
 from app.core.redis_client import get_redis
 
 
@@ -144,8 +145,8 @@ async def close_bus() -> None:
     if _producer is not None:
         try:
             await _producer.stop()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "close_bus", exc, level="warning")
         _producer = None
 
 
@@ -232,18 +233,18 @@ async def _process_stream_message(r, stream: str, group: str, msg_id, fields, ha
                 maxlen=2000,
                 approximate=True,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "_process_stream_message", exc, level="warning")
         # 毒消息/业务失败：进 DLQ 后 ACK，避免无限重投堵塞分区
         try:
             await r.xack(stream, group, msg_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "_process_stream_message", exc, level="warning")
     else:
         try:
             await r.xack(stream, group, msg_id)
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "_process_stream_message", exc, level="warning")
 
 
 async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: asyncio.Event):

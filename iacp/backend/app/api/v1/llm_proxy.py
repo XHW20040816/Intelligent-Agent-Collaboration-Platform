@@ -15,7 +15,6 @@ Agent 用令牌调用本接口，由后端解密已注册的模型凭据并完�
 import json
 import time
 import uuid
-from datetime import datetime, timedelta, timezone
 
 import jwt
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -30,6 +29,7 @@ from app.core.llm_client import (
     chat_completion_with_config,
     resolve_registered_agent_config,
 )
+from app.core.llm_token import TOKEN_TYPE, create_agent_llm_token
 from app.core.redis_client import (
     RateLimitBackendUnavailable,
     rate_limit_count,
@@ -38,23 +38,10 @@ from app.core.redis_client import (
 
 router = APIRouter(prefix="/llm", tags=["llm-proxy"])
 
-TOKEN_TYPE = "agent_llm"
+# 旧调用方仍从 llm_proxy 取这个函数；实现已下沉到 core，避免 core 反向依赖 api。
+__all__ = ["create_agent_llm_token"]
 
 RATE_LIMIT_WINDOW_SECONDS = 60
-
-
-def create_agent_llm_token(task_id: str, agent_id: str, ttl_seconds: int) -> str:
-    """签发短期任务令牌：只允许调用 LLM 代理，不能访问其他接口。"""
-    now = datetime.now(timezone.utc)
-    return jwt_keys.encode(
-        {
-            "type": TOKEN_TYPE,
-            "sub": task_id,
-            "agent_id": agent_id,
-            "iat": int(now.timestamp()),
-            "exp": int((now + timedelta(seconds=ttl_seconds)).timestamp()),
-        }
-    )
 
 
 def _content_length(content: object) -> int:

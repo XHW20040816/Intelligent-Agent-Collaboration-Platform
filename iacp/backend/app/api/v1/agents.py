@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db
 from app.config import settings
+from app.core.observability import log_swallowed
 from app.core.time_utils import iso_utc
 from app.models.agent import Agent
 from app.schemas.agent import (
@@ -638,8 +639,8 @@ async def agent_heartbeat(agent_id: str, request: Request, db: AsyncSession = De
             # 扩缩容指令：被暂停的实例上报心跳时被告知保持 paused
             if body.get("desired_status") == "paused" and not status_changed:
                 agent.status = AgentStatus.PAUSED.value
-    except Exception:
-        pass  # 无 body 或非法 JSON 仍视为纯心跳
+    except Exception as exc:
+        log_swallowed(__name__, "agent_heartbeat", exc, level="warning")
     await db.commit()
     if status_changed:
         schedule_discovery_index_rebuild()
@@ -704,6 +705,11 @@ async def delete_agent(
     await db.execute(
         update(SubTask).where(SubTask.agent_id == agent_id).values(agent_id=None)
     )
+    # 群成员记录外键指向 agents：不先清掉会让删除 Agent 直接触发外键约束失败。
+    # 群聊消息与群公约保留，历史协商记录里仍能看到它发过言。
+    from app.models.group import GroupMember
+
+    await db.execute(delete(GroupMember).where(GroupMember.agent_id == agent_id))
 
     name = agent.name
     await db.delete(agent)

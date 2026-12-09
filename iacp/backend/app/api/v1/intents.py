@@ -132,6 +132,12 @@ async def delete_intent(intent_id: str, request: Request, db: AsyncSession = Dep
     task_ids = [t.id for t in tasks]
     if task_ids:
         await db.execute(delete(SubTask).where(SubTask.task_id.in_(task_ids)))
+        # 群与群成员外键指向 tasks / agent_groups：先自底向上清掉，再删任务
+        from app.models.group import AgentGroup, GroupMember
+
+        group_ids = select(AgentGroup.id).where(AgentGroup.task_id.in_(task_ids))
+        await db.execute(delete(GroupMember).where(GroupMember.group_id.in_(group_ids)))
+        await db.execute(delete(AgentGroup).where(AgentGroup.task_id.in_(task_ids)))
         await db.execute(
             delete(Message).where(
                 Message.session_id.in_(task_ids + [intent_id])

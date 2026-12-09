@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import permissions
+from app.core.observability import log_swallowed
 from app.core.redis_client import get_pubsub_redis, get_redis
 from app.db import async_session
 
@@ -60,5 +61,5 @@ async def role_sync_loop() -> None:
             if pubsub is not None:
                 try:
                     await pubsub.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log_swallowed(__name__, "role_sync_loop", exc, level="warning")

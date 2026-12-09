@@ -30,6 +30,8 @@ from typing import Optional
 
 from loguru import logger
 
+from app.core.observability import log_swallowed
+
 
 class StorageError(RuntimeError):
     """存储后端不可用或配置缺失。"""
@@ -389,5 +391,5 @@ def archive_directory(src_dir: Path | str, key_prefix: str, storage: BaseStorage
             for f in work.glob("*"):
                 f.unlink(missing_ok=True)
             work.rmdir()
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "archive_directory", exc, level="warning")

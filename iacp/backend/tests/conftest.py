@@ -7,7 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import subprocess
+import sys
 import warnings
+from pathlib import Path
+from urllib.parse import urlparse
 
 import pytest
 import pytest_asyncio
@@ -54,9 +58,59 @@ def _require_isolated_test_env():
     )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _ensure_test_schema(_require_isolated_test_env):
+    """测试库先迁移到 head，避免"缺表 → 几百个 error"掩盖真实失败。
+
+    只对名字含 test 的库自动迁移；显式 ALLOW_NON_ISOLATED_TESTS=1 时绝不
+    改动非测试库。迁移失败时给出明确命令与 stderr，而不是让每个用例各自报错。
+    """
+    db_url = os.environ.get("TEST_DATABASE_URL") or settings.database_url
+    db_name = urlparse(db_url).path.lstrip("/")
+    if "test" not in db_name.lower():
+        warnings.warn(
+            f"跳过自动迁移：当前库 {db_name!r} 不是测试库；请手动执行 alembic upgrade head",
+            stacklevel=1,
+        )
+        return
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    # alembic env.py 读取 DATABASE_URL；显式覆盖，避免 .env 把测试库指回开发库
+    env["DATABASE_URL"] = db_url
+    proc = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=backend_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[-3000:]
+        pytest.fail(
+            "测试库迁移失败，请先修复迁移后再跑测试。\n"
+            f"命令：cd {backend_dir} && python -m alembic upgrade head\n"
+            f"{detail}",
+            pytrace=False,
+        )
+
+
+@pytest.fixture(autouse=True)
+def _stable_team_mode(monkeypatch):
+    """测试不依赖本地 backend/.env 的分工模式。
+
+    开发环境可能为了演示把 TEAM_MODE 设成 im_group；单元测试统一从
+    合同网主线开始，需要实验模式的用例在用例体内显式 monkeypatch。
+    """
+    monkeypatch.setattr(settings, "team_mode", "central")
+    monkeypatch.setattr(settings, "team_experiment_enabled", False)
+
+
 @pytest.fixture(autouse=True)
 def _no_docker_in_tests(monkeypatch):
     monkeypatch.setattr(settings, "sandbox_docker_isolation", "off")
+    # 单测不访问 PyPI；需要验证依赖安装的用例自行打开并 monkeypatch
+    monkeypatch.setattr(settings, "sandbox_install_deps", False)
 
 
 @pytest.fixture(autouse=True)

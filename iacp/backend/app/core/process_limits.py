@@ -23,6 +23,8 @@ from ctypes import wintypes
 
 from loguru import logger
 
+from app.core.observability import log_swallowed
+
 # JobObjectExtendedLimitInformation
 _JOB_EXTENDED_LIMIT = 9
 _JOB_OBJECT_LIMIT_PROCESS_TIME = 0x00000002
@@ -199,8 +201,8 @@ class ProcessLimiter:
         if self._job is not None:
             try:
                 self._windows_api().CloseHandle(self._job)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_swallowed(__name__, "close", exc, level="warning")
             self._job = None
 
 

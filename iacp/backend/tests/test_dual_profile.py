@@ -102,6 +102,90 @@ async def test_task_creation_rejects_unknown_profile(tmp_path, monkeypatch):
     await engine.dispose()
 
 
+# ─── 1.1 任务分配模式固化（合同网主线 / IoA 对照实验组）──────────────
+
+
+@pytest.mark.asyncio
+async def test_task_creation_freezes_contract_net_mode(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "team_mode", "central")
+    monkeypatch.setattr(settings, "team_experiment_enabled", False)
+    engine, Session = await _session(tmp_path, "team-central.db")
+    async with Session() as db:
+        db.add(
+            Intent(
+                id="i-central",
+                user_input="写一个服务",
+                status="parsed",
+                parsed=_parsed(),
+                owner_id="u-1",
+            )
+        )
+        await db.commit()
+
+    async with Session() as db:
+        task = await task_service.create_task_from_intent(
+            db, "i-central", owner_id="u-1"
+        )
+        assert task.dag_definition["team"]["mode"] == "central"
+        assert task.dag_definition["team"]["protocol"] == "centralized-cfp-v1"
+        assert task.dag_definition["team"]["provisional"] is False
+        assert all(st.input_data["team_mode"] == "central" for st in task.subtasks)
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_task_creation_rejects_ioa_without_experiment_switch(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "team_mode", "central")
+    monkeypatch.setattr(settings, "team_experiment_enabled", False)
+    engine, Session = await _session(tmp_path, "team-reject.db")
+    async with Session() as db:
+        db.add(
+            Intent(
+                id="i-reject",
+                user_input="x",
+                status="parsed",
+                parsed=_parsed(),
+                owner_id="u-1",
+            )
+        )
+        await db.commit()
+
+    async with Session() as db:
+        with pytest.raises(ValueError, match="对照实验"):
+            await task_service.create_task_from_intent(
+                db, "i-reject", owner_id="u-1", team_mode="im_group"
+            )
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_task_creation_accepts_ioa_in_experiment(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "team_mode", "central")
+    monkeypatch.setattr(settings, "team_experiment_enabled", True)
+    engine, Session = await _session(tmp_path, "team-ioa.db")
+    async with Session() as db:
+        db.add(
+            Intent(
+                id="i-ioa",
+                user_input="x",
+                status="parsed",
+                parsed=_parsed(),
+                owner_id="u-1",
+            )
+        )
+        await db.commit()
+
+    async with Session() as db:
+        task = await task_service.create_task_from_intent(
+            db, "i-ioa", owner_id="u-1", team_mode="im_group"
+        )
+        assert task.dag_definition["team"]["mode"] == "im_group"
+        assert task.dag_definition["team"]["protocol"] == "ioa-im-group-v1"
+        assert task.dag_definition["team"]["provisional"] is True
+        assert all(st.input_data["team_mode"] == "im_group" for st in task.subtasks)
+    await engine.dispose()
+
+
 # ─── 2. 路由与 Outbox ────────────────────────────────────────────────
 
 @pytest.mark.asyncio

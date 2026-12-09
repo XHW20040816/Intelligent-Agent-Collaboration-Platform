@@ -433,6 +433,9 @@ export const messageApi = {
     api
       .get('/messages', { params: { session_id: sessionId, page, page_size: pageSize } })
       .then((r) => r.data),
+  // 动态成团：群列表与单个群的完整群聊记录
+  groups: () => api.get('/messages/groups').then((r) => r.data),
+  group: (groupId: string) => api.get(`/messages/groups/${groupId}`).then((r) => r.data),
 };
 
 // ─── Skills ─────────────────────────────────────────────────────────

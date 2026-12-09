@@ -161,7 +161,7 @@ async def test_document_experiment_mechanics(tmp_path: Path):
 
 def test_dataset_file_contract():
     ds = experiments.load_datasets()
-    assert ds["dataset_version"] == "exp-ds-v3"
+    assert ds["dataset_version"] == "exp-ds-v4"
     # 7.8：任务集必须包含多轮分歧空间提示
     assert len(ds["planning_tasks"]) >= 3
     assert all("divergence_hint" in t for t in ds["planning_tasks"])

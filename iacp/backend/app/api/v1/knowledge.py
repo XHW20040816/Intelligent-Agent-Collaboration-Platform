@@ -68,6 +68,32 @@ async def project_concepts_graph(project_id: str, request: Request):
     )
 
 
+@router.get("/graph/tasks/{task_id}")
+async def task_graph_view(task_id: str, request: Request):
+    """任务执行血缘：Task → SubTask → Agent / File（Neo4j 执行图）。"""
+    user = require_user(request)
+    from app.pro.extensions import task_graph
+
+    return await task_graph(
+        task_id,
+        owner_id=user.get("id"),
+        allow_all=user.get("role") == "admin",
+    )
+
+
+@router.get("/graph/files/impact")
+async def file_impact_view(request: Request, path: str = Query(...)):
+    """文件影响面：哪些任务/节点改过这个文件，用于修复范围判断。"""
+    user = require_user(request)
+    from app.pro.extensions import file_impact
+
+    return await file_impact(
+        path,
+        owner_id=user.get("id"),
+        allow_all=user.get("role") == "admin",
+    )
+
+
 @router.post("/graph/rebuild")
 async def rebuild_graph_projection(request: Request):
     """从 PostgreSQL 全量重建 Neo4j 图投影（方案 11.5），仅管理员。"""

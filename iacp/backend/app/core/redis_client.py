@@ -30,6 +30,7 @@ import redis.asyncio as aioredis
 from loguru import logger
 
 from app.config import get_worker_count, settings
+from app.core.observability import log_swallowed
 
 # Redis 不可用时的进程内降级状态，仅限单 worker 使用
 _fallback_locks: dict[str, float] = {}
@@ -103,17 +104,36 @@ async def get_pubsub_redis() -> aioredis.Redis:
     return aioredis.Redis(connection_pool=pool)
 
 
+async def _close_quietly(obj) -> None:
+    """关闭/断开 Redis 对象；只吞掉"事件循环已关闭"这一种预期错误。
+
+    pytest-asyncio 每个用例一个事件循环，池绑定在上一个已关闭的循环时，
+    disconnect 会在 proactor 层抛 RuntimeError。此时连接已不可用，继续
+    清理只会让测试夹具在 setup 阶段整体报错。
+    """
+    if obj is None:
+        return
+    try:
+        if hasattr(obj, "disconnect"):
+            await obj.disconnect()
+        else:
+            await obj.close()
+    except RuntimeError as exc:
+        if "Event loop is closed" not in str(exc):
+            raise
+
+
 async def close_redis():
-    """关闭连接池，应用关闭时调用。"""
+    """关闭连接池，应用关闭时调用；可重复调用。"""
     global _pool, _pubsub_pool, _pubsub
     if _pubsub is not None:
-        await _pubsub.close()
+        await _close_quietly(_pubsub)
         _pubsub = None
     if _pool is not None:
-        await _pool.disconnect()
+        await _close_quietly(_pool)
         _pool = None
     if _pubsub_pool is not None:
-        await _pubsub_pool.disconnect()
+        await _close_quietly(_pubsub_pool)
         _pubsub_pool = None
 
 
@@ -521,8 +541,8 @@ async def clear_cancellation(task_id: str) -> None:
     try:
         r = await get_redis()
         await r.delete(f"{CANCEL_NAMESPACE}:{task_id}")
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "clear_cancellation", exc, level="warning")
     finally:
         _local_cancellations.pop(task_id, None)
 
@@ -566,8 +586,8 @@ async def unregister_worker() -> None:
     try:
         r = await get_redis()
         await r.delete(f"{WORKER_PREFIX}{os.getpid()}")
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "unregister_worker", exc, level="warning")
 
 
 # ─── 任务执行心跳 ─────────────────────────────────────────────────────
@@ -608,8 +628,8 @@ async def clear_task_heartbeat(task_id: str) -> None:
     try:
         r = await get_redis()
         await r.delete(f"{TASK_HB_NAMESPACE}:{task_id}")
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "clear_task_heartbeat", exc, level="warning")
 
 
 # ─── Flash 执行队列（DB 行是事实源，Redis 只做低延迟通知） ─────────────

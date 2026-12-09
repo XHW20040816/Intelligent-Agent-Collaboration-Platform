@@ -16,6 +16,8 @@ from functools import lru_cache
 
 from loguru import logger
 
+from app.core.observability import log_swallowed
+
 REGISTRY_PATH = os.path.join(
     os.path.dirname(__file__), "..", "..", "config", "fallback_prompts.json"
 )
@@ -57,8 +59,8 @@ def get_fallback_template(agent_type: str) -> str:
 
         if agent_type in AGENT_PROMPTS:
             return AGENT_PROMPTS[agent_type]
-    except Exception:  # pragma: no cover - 循环导入兜底
-        pass
+    except Exception as exc:  # pragma: no cover - 循环导入兜底
+        log_swallowed(__name__, "get_fallback_template", exc, level="warning")
     return GENERIC_TEMPLATE.replace("{agent_type}", agent_type)
 
 
@@ -68,6 +70,6 @@ def registered_types() -> list[str]:
         from app.core.execution_engine import AGENT_PROMPTS
 
         types |= set(AGENT_PROMPTS)
-    except Exception:
-        pass
+    except Exception as exc:
+        log_swallowed(__name__, "registered_types", exc, level="warning")
     return sorted(types)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -49,6 +50,34 @@ async def main() -> int:
         action="store_true",
         help="增加 extension_repair 臂：审查拒绝后回灌意见修订一次（自愈消融）",
     )
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=1,
+        help="每个任务重复运行次数（统计均值/方差用；默认 1）",
+    )
+    parser.add_argument(
+        "--shard-index",
+        type=int,
+        default=0,
+        help="分片序号（0-based），配合 --shard-count 并行跑大数据集",
+    )
+    parser.add_argument(
+        "--shard-count",
+        type=int,
+        default=1,
+        help="分片总数；>1 时按步长切分 planning_tasks",
+    )
+    parser.add_argument(
+        "--arms",
+        default="",
+        help="逗号分隔的规划对照臂，如 baseline,baseline_rubric,extension",
+    )
+    parser.add_argument(
+        "--agent-id",
+        default="",
+        help="固定使用某个已注册 Agent 的模型配置（实验可复现，避免按注册顺序漂移）",
+    )
     args = parser.parse_args()
 
     import inspect
@@ -57,7 +86,24 @@ async def main() -> int:
     from app.pro.graph import _pro_extension_model_config, _pro_model_caller
 
     model_config = None
-    if args.caller == "env":
+    pinned_model = ""
+    if args.agent_id:
+        from app.core.llm_client import resolve_agent_config_by_id
+        from app.db import async_session
+        from app.pro.llm_adapter import pro_chat_completion
+
+        async with async_session() as db:
+            cfg = await resolve_agent_config_by_id(db, args.agent_id)
+        if cfg is None:
+            print(f"指定 Agent 无可用模型配置: {args.agent_id}", file=sys.stderr)
+            return 2
+        pinned_model = cfg.model
+
+        async def call_model(messages: list[dict]) -> str:
+            result = await pro_chat_completion(cfg, messages, temperature=0.2)
+            return result.text
+
+    elif args.caller == "env":
         from app.core.llm_client import resolve_env_model_config
         from app.pro.llm_adapter import pro_chat_completion
 
@@ -69,6 +115,7 @@ async def main() -> int:
                 file=sys.stderr,
             )
             return 2
+        pinned_model = model_config.model
 
         async def call_model(messages: list[dict]) -> str:
             result = await pro_chat_completion(model_config, messages, temperature=0.2)
@@ -90,25 +137,63 @@ async def main() -> int:
             )
 
     out = Path(args.out)
+    shard_count = max(1, args.shard_count)
+    shard_index = max(0, min(args.shard_index, shard_count - 1))
+    arms = [a.strip() for a in args.arms.split(",") if a.strip()] or None
+    tasks = None
+    dataset_version = ""
+    if shard_count > 1 or arms or args.repeat > 1:
+        from app.pro.experiments import load_datasets
+
+        ds = load_datasets()
+        dataset_version = ds["dataset_version"]
+        tasks = ds["planning_tasks"][shard_index::shard_count]
 
     if args.kind in ("planning", "all"):
-        summary = await run_planning_experiment(
-            call_model,
-            out / "planning",
-            max_rounds=args.max_rounds,
-            model_config=model_config,
-            with_repair=args.with_repair,
-        )
-        direct = summary["arms"].get("direct")
-        repair = summary["arms"].get("extension_repair")
-        print(
-            f"[planning] pass_rate baseline={summary['arms']['baseline']['pass_rate']} "
-            f"direct={direct['pass_rate'] if direct else 'n/a'} "
-            f"extension={summary['arms']['extension']['pass_rate']} "
-            f"repair={repair['pass_rate'] if repair else 'n/a'} "
-            f"first_pass={summary['arms']['extension'].get('first_pass_rate')}"
-        )
-    if args.kind in ("document", "all"):
+        for rep in range(max(1, args.repeat)):
+            if args.repeat == 1 and shard_count == 1:
+                record_dir = out / "planning"
+            else:
+                record_dir = (
+                    out / "planning" / f"rep-{rep + 1}" / f"shard-{shard_index + 1}"
+                )
+            record_dir.mkdir(parents=True, exist_ok=True)
+            meta = {
+                "agent_id": args.agent_id,
+                "model": pinned_model or "db-first-agent",
+                "caller": args.caller,
+                "repeat": args.repeat,
+                "repetition": rep + 1,
+                "shard_index": shard_index,
+                "shard_count": shard_count,
+                "arms": arms or ["baseline", "extension"],
+                "dataset_version": dataset_version,
+            }
+            (record_dir / "run-meta.json").write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            summary = await run_planning_experiment(
+                call_model,
+                record_dir,
+                tasks=tasks,
+                max_rounds=args.max_rounds,
+                model_config=model_config,
+                with_repair=args.with_repair,
+                arms=arms,
+            )
+            direct = summary["arms"].get("direct")
+            repair = summary["arms"].get("extension_repair")
+            rubric = summary["arms"].get("baseline_rubric")
+            print(
+                f"[planning rep={rep + 1} shard={shard_index + 1}/{shard_count}] "
+                f"pass_rate baseline={summary['arms']['baseline']['pass_rate']} "
+                f"rubric={rubric['pass_rate'] if rubric else 'n/a'} "
+                f"direct={direct['pass_rate'] if direct else 'n/a'} "
+                f"extension={summary['arms']['extension']['pass_rate']} "
+                f"repair={repair['pass_rate'] if repair else 'n/a'} "
+                f"first_pass={summary['arms']['extension'].get('first_pass_rate')}"
+            )
+    if args.kind in ("document", "all") and (args.kind == "document" or shard_index == 0):
         summary = await run_document_experiment(
             call_model, out / "document", model_config=model_config
         )

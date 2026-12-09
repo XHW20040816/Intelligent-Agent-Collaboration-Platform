@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.observability import log_swallowed
 from app.models.audit_log import AuditLog
 
 
@@ -252,8 +253,8 @@ def schedule_from_request(request, response) -> None:
             else:
                 # 未声明可信代理时只记录 TCP 对端地址，避免伪造头污染审计溯源
                 ip = request.client.host if request.client else ""
-        except Exception:
-            pass
+        except Exception as exc:
+            log_swallowed(__name__, "schedule_from_request", exc, level="warning")
         _spawn_background(
             record_background(
                 actor_id=str(user.get("id") or ""),

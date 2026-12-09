@@ -31,7 +31,7 @@ def test_project_write_blocks_protected_dirs():
 
 def test_agent_generated_files_block_protected_dirs():
     """Agent 生成文件的写盘路径同样不能写 node_modules。"""
-    src = _src("core/execution_engine.py")
+    src = _src("core/project_files.py")
     assert "_PROTECTED_DIRS" in src
     assert "node_modules" in src
     assert "part.lower() in _PROTECTED_DIRS" in src

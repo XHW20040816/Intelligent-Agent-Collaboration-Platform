@@ -160,6 +160,7 @@ async def _write_task_event(
     task.state_version = int(task.state_version or 0) + 1
     payload = {
         "task_id": task.id,
+        "owner_id": task.owner_id or "",
         "execution_id": task.execution_id,
         "runtime_profile": "pro",
         "engine_version": task.engine_version or PRO_ENGINE_VERSION,
@@ -174,6 +175,9 @@ async def _write_task_event(
                 "subtask_id": subtask.id,
                 "node_id": subtask.node_id,
                 "agent_type": (subtask.input_data or {}).get("agent_type"),
+                # 图投影需要文件归属，才能回答"这个文件被哪些任务/节点改过"
+                "files": list((subtask.input_data or {}).get("files") or []),
+                "description": subtask.description or "",
             }
         )
     outbox.enqueue(

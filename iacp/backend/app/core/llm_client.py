@@ -16,6 +16,8 @@ from typing import AsyncIterator
 from loguru import logger
 from openai import AsyncOpenAI
 
+from app.core.observability import log_swallowed
+
 
 class ApiFormat(str, Enum):
     OPENAI_CHAT = "openai_chat"
@@ -696,8 +698,8 @@ async def _anthropic_sse_events(resp) -> AsyncIterator[dict]:
             if data_lines:
                 try:
                     yield json.loads("\n".join(data_lines))
-                except json.JSONDecodeError:
-                    pass
+                except json.JSONDecodeError as exc:
+                    log_swallowed(__name__, "stream_sse_event", exc, level="warning")
                 data_lines = []
             continue
         if line.startswith("data:"):
@@ -706,8 +708,8 @@ async def _anthropic_sse_events(resp) -> AsyncIterator[dict]:
     if data_lines:
         try:
             yield json.loads("\n".join(data_lines))
-        except json.JSONDecodeError:
-            pass
+        except json.JSONDecodeError as exc:
+            log_swallowed(__name__, "stream_sse_event", exc, level="warning")
 
 
 # ─── 工具调用 ───────────────────────────────────────────────────────
