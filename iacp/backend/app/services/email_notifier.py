@@ -33,6 +33,18 @@ from app.core.observability import log_swallowed
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
+# 后台发送任务必须留强引用：事件循环对 task 只持弱引用，不留引用时任务可能在
+# 跑完前被 GC 回收，表现就是"任务完成邮件偶尔不发"。跑完（或异常）后丢弃。
+# 与 app/core/audit.py 的 _spawn_background 同一套写法。
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_background(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
 _STATUS_TEXT = {
     "completed": "已完成",
     "failed": "执行失败",
@@ -236,7 +248,7 @@ async def notify_task_terminal(
     title = getattr(task, "title", "") or ""
     subject, body = build_task_email(title, status, task.id, base_url)
     # 后台发送：任务协程返回后仍会完成，但不阻塞编排收尾
-    asyncio.create_task(
+    _spawn_background(
         send_email(email, subject, body, related_task_id=str(task.id or ""))
     )
     return True

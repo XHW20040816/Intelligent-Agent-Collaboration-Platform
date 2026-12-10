@@ -170,6 +170,35 @@ async def test_notify_task_terminal_schedules_mail_for_owner(smtp_on, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_notify_task_terminal_holds_strong_reference_to_background_task(
+    smtp_on, monkeypatch
+):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_send(to, subject, body, related_task_id: str = ""):
+        started.set()
+        await release.wait()
+        return True
+
+    monkeypatch.setattr(en, "send_email", slow_send)
+    task = SimpleNamespace(id="task-keep", title="x", owner_id="u1")
+    before = set(en._background_tasks)
+
+    assert await en.notify_task_terminal(_FakeDB("owner@example.com"), task, "completed") is True
+    await started.wait()
+
+    # 事件循环对 task 只持弱引用：模块不留引用时，后台发送可能在跑完前被 GC，
+    # 表现为"任务完成邮件偶尔不发"。
+    assert len(en._background_tasks) == len(before) + 1
+
+    release.set()
+    await asyncio.sleep(0.05)
+    # 完成后必须 discard，否则常驻进程里这个集合只增不减
+    assert len(en._background_tasks) == len(before)
+
+
+@pytest.mark.asyncio
 async def test_notify_task_terminal_skips_without_email_or_owner(smtp_on):
     task = SimpleNamespace(id="task-2", title="x", owner_id="u2")
     assert await en.notify_task_terminal(_FakeDB(""), task, "failed") is False

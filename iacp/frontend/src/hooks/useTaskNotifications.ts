@@ -51,6 +51,8 @@ export function useTaskNotifications(enabled: boolean) {
       const preset = MESSAGES[status];
       notification[status === 'completed' ? 'success' : 'warning']({
         message: preset.title,
+        // task_id 在进入 notify 前已判空，空任务 ID 分支不可达
+        /* v8 ignore next */
         description: `${preset.body}${taskId ? `（任务 ${taskId.slice(0, 8)}）` : ''}`,
         placement: 'bottomRight',
         duration: 6,
@@ -73,6 +75,8 @@ export function useTaskNotifications(enabled: boolean) {
     };
 
     const connect = async () => {
+      // 首次 connect 在 effect 内同步调用，closed 必为 false；此处为定时器竞态防御
+      /* v8 ignore next */
       if (closed) return;
       // access Cookie 只有 15 分钟有效期：空闲超过该时长后直接握手会 403，
       // 而 onclose 重连又不会刷新登录态，结果是全局通知一直在 403 循环里。

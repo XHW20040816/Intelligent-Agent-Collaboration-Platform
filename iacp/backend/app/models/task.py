@@ -50,7 +50,9 @@ class SubTask(Base, TimestampMixin):
     description = Column(String)
     status = Column(String, default="pending")
     # 显式优先级（1-5，5 最高）：拓扑层决定并行边界，层内按它排序。
-    priority = Column(Integer, default=3, server_default="3")
+    # nullable 必须与迁移一致（c1d2e3f4a5b6 里是 NOT NULL）：否则 ORM 允许写
+    # None、到 DB 才报错，而且 autogenerate 每次都会生成一条无意义的 modify_nullable。
+    priority = Column(Integer, nullable=False, default=3, server_default="3")
     # 该节点的验收条件；随任务落库，执行时注入提示词供节点自检。
     acceptance = Column(JSON, default=list)
     dependencies = Column(JSON, default=[])

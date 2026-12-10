@@ -249,6 +249,18 @@ class Settings(BaseSettings):
     # 推到 WS（iacp:subtask:stream 频道）；Agent 未提供该端点时自动回退 /task。
     # 新版 agent_server.py 已内置 /task/stream，旧版 Agent 自动回退。
     agent_stream_enabled: bool = False
+    # 用户自建智能体托管：子进程监听地址（默认仅回环，同机/同 Pod 可访问）
+    managed_agent_host: str = "127.0.0.1"
+    # 托管子进程注册/心跳的平台地址（含 /api/v1 前缀）。
+    # 默认对齐 README 的本地启动端口 8010；容器内可用
+    # MANAGED_AGENT_PLATFORM_URL 覆盖为 http://127.0.0.1:8000/api/v1。
+    managed_agent_platform_url: str = "http://127.0.0.1:8010/api/v1"
+    # 托管进程 stdout/stderr 日志目录；为空则写 backend/logs
+    managed_agent_log_dir: str = ""
+    # 托管进程数量上限：每个实例是独立 Python + uvicorn 进程，不设上限时
+    # 单个账号可以把宿主机内存吃满。全局与单用户两层闸门，超出返回 429。
+    managed_agent_max_processes: int = 5
+    managed_agent_max_per_user: int = 2
 
     # ── 首次管理员引导 ──────────────────────────────────────────────
     # 非空时，首个管理员注册必须携带 X-Bootstrap-Token，防止公网部署被抢占。

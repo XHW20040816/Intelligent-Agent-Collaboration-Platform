@@ -421,7 +421,11 @@ async def test_gate_timeout_does_not_override_cancelled(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_lease_gate_global_cap(monkeypatch):
     if not await _redis_ready():
-        pytest.skip("Redis 未启动，跳过跨进程闸门测试")
+        pytest.fail(
+            "需要 Redis：跨进程闸门只在真实 KV 上成立，静默跳过等于并发上限从未被验证；"
+            "请启动 Redis 或设置 TEST_REDIS_URL",
+            pytrace=False,
+        )
 
     from app.core.redis_client import get_redis
 
@@ -462,7 +466,11 @@ async def test_lease_gate_global_cap(monkeypatch):
 async def test_lease_gate_reclaims_expired_lease():
     """持有者崩溃（不释放）时，租约过期自动回收配额，不会永久泄漏。"""
     if not await _redis_ready():
-        pytest.skip("Redis 未启动，跳过跨进程闸门测试")
+        pytest.fail(
+            "需要 Redis：跨进程闸门只在真实 KV 上成立，静默跳过等于并发上限从未被验证；"
+            "请启动 Redis 或设置 TEST_REDIS_URL",
+            pytrace=False,
+        )
 
     import time as _time
 

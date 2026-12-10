@@ -131,9 +131,12 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
         method = request.method
+        # 公开路径按去尾斜杠后的路径比较：/api/v1/auth/login/ 与 /login 等价，
+        # 否则中间件会先回 401，FastAPI 的 307 重定向永远走不到。
+        normalized = path.rstrip("/") or "/"
 
         # 1. 公开路径直接放行
-        if path in PUBLIC_PATHS:
+        if normalized in PUBLIC_PATHS:
             return await call_next(request)
 
         # OPTIONS 预检免鉴权
@@ -153,7 +156,7 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         #    Authorization: Bearer <任务令牌>，先按 access token 校验就会 401
         #    「无效的 Token 类型」，框架层只看到"认证失败"然后静默回退。
         #    判定顺序错了，等于这条链路永远进不去。
-        if _is_agent_self_service(path, method):
+        if _is_agent_self_service(normalized, method):
             # LLM 代理只认任务令牌，会话身份没有意义，不必多查一次库。
             if not path.startswith("/api/v1/llm/"):
                 # 匿名调用方（Agent 进程）不受影响；带会话的调用方（管理员在

@@ -30,6 +30,19 @@ if (!window.matchMedia) {
   });
 }
 
+// React Flow（DAG 可视化）依赖 ResizeObserver，jsdom 未实现，这里给一个最小桩
+if (!globalThis.ResizeObserver) {
+  class ResizeObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    writable: true,
+    value: ResizeObserverStub,
+  });
+}
+
 afterEach(() => {
   cleanup();
   localStorage.clear();

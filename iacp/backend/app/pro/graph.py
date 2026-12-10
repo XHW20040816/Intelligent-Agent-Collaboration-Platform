@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import datetime, timezone
 from typing import Awaitable, Callable, TypedDict
 
 from loguru import logger
@@ -34,6 +33,7 @@ from app.core.redis_client import (
     release_lock,
     touch_task_heartbeat,
 )
+from app.core.time_utils import utcnow
 from app.models.task import SubTask
 from app.models.task import Task as TaskModel
 from app.pro import checkpoint as checkpoint_store
@@ -71,10 +71,6 @@ class ProState(TypedDict, total=False):
     plan_backend: str
     diagnostics: list
     owner_id: str
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def langgraph_available() -> bool:
@@ -167,7 +163,7 @@ async def _write_task_event(
         "state_version": task.state_version,
         "trace_id": getattr(task, "trace_id", None) or "",
         "status": status,
-        "occurred_at": _utcnow_naive().isoformat() + "Z",
+        "occurred_at": utcnow().isoformat() + "Z",
     }
     if subtask is not None:
         payload.update(
@@ -230,7 +226,7 @@ def _enqueue_node_knowledge_events(db, task: TaskModel, st: SubTask) -> None:
             "owner_id": base["owner_id"],
             "task_id": task.id,
             "node_id": base["node_id"],
-            "occurred_at": _utcnow_naive().isoformat() + "Z",
+            "occurred_at": utcnow().isoformat() + "Z",
         },
     )
 
@@ -256,7 +252,7 @@ def _schedule_local_node_side_effects(task: TaskModel, st: SubTask) -> None:
             "owner_id": base["owner_id"],
             "task_id": task.id,
             "node_id": base["node_id"],
-            "occurred_at": _utcnow_naive().isoformat() + "Z",
+            "occurred_at": utcnow().isoformat() + "Z",
         }
         bg = asyncio.create_task(sync_ontology_event(payload))
         _local_side_effect_tasks.add(bg)
@@ -349,7 +345,7 @@ async def _phase_load_task(state: ProState) -> ProState:
                 for st in subs:
                     if st.status not in TERMINAL_SUBTASK:
                         st.status = "cancelled"
-                        st.completed_at = _utcnow_naive()
+                        st.completed_at = utcnow()
                 task.status = "cancelled"
                 await _write_task_event(db, task, "cancelled")
                 await db.commit()
@@ -392,7 +388,7 @@ async def _phase_load_task(state: ProState) -> ProState:
                 if st.status not in TERMINAL_SUBTASK:
                     st.status = "cancelled"
                     st.error_message = "上游节点失败或依赖无法满足"
-                    st.completed_at = _utcnow_naive()
+                    st.completed_at = utcnow()
             task.status = "failed"
             await _write_task_event(db, task, "failed")
             await db.commit()
@@ -709,7 +705,7 @@ async def _apply_completed_result(db, task, st, result: dict, state: dict) -> No
     if st is not None and st.status != "completed":
         st.status = "completed"
         st.output_data = result.get("output") or st.output_data
-        st.completed_at = _utcnow_naive()
+        st.completed_at = utcnow()
         await _write_task_event(
             db, task, "completed", event_type="subtask.status_changed", subtask=st
         )

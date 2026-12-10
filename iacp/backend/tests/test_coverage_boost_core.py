@@ -21,6 +21,7 @@ from pydantic import ValidationError
 import app.config as config_module
 from app.config import Settings, settings
 from app.core import container, execution_engine, execution_router, permissions
+from app.core.time_utils import utcnow
 
 # ─── app/config.py：环境变量解析与生产环境校验 ──────────────────────
 
@@ -745,8 +746,9 @@ def test_node_label():
     assert execution_engine._node_label(empty) == ""
 
 
-def test_utcnow_naive_is_utc_without_tzinfo():
-    now = execution_engine._utcnow_naive()
+def test_utcnow_is_utc_without_tzinfo():
+    # 统一实现已下沉到 time_utils.utcnow()（库内 naive UTC 口径）
+    now = utcnow()
     assert now.tzinfo is None
     expected = datetime.now(timezone.utc).replace(tzinfo=None)
     assert abs((expected - now).total_seconds()) < 5
@@ -1203,4 +1205,5 @@ def test_required_permission_prefers_dynamic_rule(monkeypatch):
     ],
 )
 def test_builtin_required_permission(path, method, expected):
-    assert permissions._builtin_required_permission(path, method) == expected
+    # _builtin_rule 返回 (是否显式登记, 所需权限)，这里只关心权限值
+    assert permissions._builtin_rule(path, method)[1] == expected

@@ -38,9 +38,17 @@ def _run_probe(path: Path, stale_after: str = "60") -> subprocess.CompletedProce
 
 @pytest.fixture(autouse=True)
 def _clean_registry():
-    consumer_health.reset("topic-a", "topic-b")
+    """整个注册表隔离，而不是只清 topic-a/b。
+
+    注册表是进程内全局状态，Worker 相关用例会往里面 mark 自己的主题名。
+    只清固定的两个主题时，快照断言 (1, 2) 会随测试执行顺序变化 —— 串行跑
+    过、换个顺序或与别的进程并发就挂。这里保存/清空/还原全量状态。
+    """
+    saved = dict(consumer_health._registry)
+    consumer_health._registry.clear()
     yield
-    consumer_health.reset("topic-a", "topic-b")
+    consumer_health._registry.clear()
+    consumer_health._registry.update(saved)
 
 
 def test_snapshot_counts_only_connected_subscriptions():

@@ -12,6 +12,8 @@ export default function AriaLiveMirror() {
 
   useEffect(() => {
     const live = liveRef.current;
+    // 组件渲染完成后 ref 必然已挂载，此防御分支在真实渲染路径下不可达
+    /* v8 ignore next 2 */
     if (!live) return;
     let lastText = '';
     const observer = new MutationObserver(() => {

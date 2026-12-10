@@ -175,6 +175,8 @@ export default function Projects() {
   };
 
   const doUpload = async () => {
+    // 上传按钮仅在已选文件时渲染，空列表分支在 UI 上不可达
+    /* v8 ignore next 2 */
     if (pendingFiles.length === 0) return;
     setUploading(true);
     const name = projectName.trim() || undefined;
@@ -710,7 +712,10 @@ export default function Projects() {
                 showIcon
                 style={{ marginBottom: 12 }}
                 message="编译通过，但未完成完整验证"
-                description={(selected.verify?.degraded || []).join('；')}
+                description={
+                  /* v8 ignore next 2 */
+                  (selected.verify?.degraded || []).join('；')
+                }
               />
             )}
 

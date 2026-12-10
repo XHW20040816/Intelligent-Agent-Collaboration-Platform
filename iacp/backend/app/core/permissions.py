@@ -98,9 +98,21 @@ def has_permission(role: str | None, permission: str) -> bool:
 
 
 def required_permission(path: str, method: str) -> str | None:
-    """按路径与方法返回所需权限；None 表示登录即可。
+    """按路径与方法返回所需权限；None 表示登录即可。"""
+    _, permission = resolve_permission(path, method)
+    return permission
 
-    优先匹配数据库路径规则（最长前缀），未命中回退内置常量规则。
+
+def resolve_permission(path: str, method: str) -> tuple[bool, str | None]:
+    """返回 (是否显式登记, 所需权限)。
+
+    ``required_permission`` 只关心权限值，会把"登记为登录即可"和"完全没登记"
+    都表示成 None；启动自检需要区分这两者，所以单独暴露命中标志。
+
+    未登记的路由不是"必然有漏洞"：写接口通常在函数签名里用
+    ``Depends(require_admin)`` / ``Depends(require_permission(...))`` 兜底，
+    或按 owner 过滤数据。但这类兜底一旦漏写，中间件层就只剩"登录即可"，
+    所以启动时会用 ``unguarded_write_routes`` 把漏登记的写接口打成 ERROR。
     """
     # 单个智能体的修改/删除是"本人数据"操作：不在这里要求 agent:manage，
     # 否则普通用户能创建自己的私有智能体却无法编辑或删除。路由内部的
@@ -108,56 +120,122 @@ def required_permission(path: str, method: str) -> str | None:
     if method in ("PUT", "PATCH", "DELETE") and re.fullmatch(
         r"/api/v1/agents/(?!mine/?$)[^/]+/?", path
     ):
-        return None
+        return True, None
 
     from app.services.permission_registry import dynamic_required_permission
 
     hit, perm = dynamic_required_permission(path, method)
     if hit:
-        return perm
-    return _builtin_required_permission(path, method)
+        return True, perm
+    return _builtin_rule(path, method)
 
 
-def _builtin_required_permission(path: str, method: str) -> str | None:
+def _builtin_rule(path: str, method: str) -> tuple[bool, str | None]:
+    """内置常量规则：返回 (是否显式登记, 所需权限)。
+
+    读接口一律登记为"登录即可"：列表/详情都在路由内按 owner 过滤，权限
+    矩阵不参与读取判定。写接口逐个前缀登记，落不到任何分支的返回 False，
+    由启动自检负责暴露。
+    """
     if method in ("GET", "HEAD", "OPTIONS"):
         if path.startswith("/api/v1/audit-logs"):
-            return "audit:read"
+            return True, "audit:read"
         # /messages 由路由内部按 task owner 过滤：普通用户看自己的对话，
         # 管理员看全部。不再用 message:read 一刀切（此前普通用户 403、
         # 运维管理员却能翻看所有人对话）。
         if path.startswith("/api/v1/messages"):
-            return None
+            return True, None
         if path.startswith("/api/v1/users") and not path.startswith("/api/v1/users/me"):
-            return "user:manage"
-        return None
+            return True, "user:manage"
+        # 其余读接口：登录即可（路由内按 owner/ACL 过滤）
+        return True, None
 
     if path.startswith("/api/v1/auth"):
-        return None
+        return True, None
     # 审计清理是不可逆操作，必须高于读取权限；否则审计员可在发现异常后
     # 用 audit:read 把证据删掉。
     if path.rstrip("/") == "/api/v1/audit-logs/purge":
-        return "audit:purge"
+        return True, "audit:purge"
     if path.startswith("/api/v1/users/me"):
-        return None
+        return True, None
     if path.startswith("/api/v1/users"):
-        return "user:manage"
+        return True, "user:manage"
     if path.startswith("/api/v1/config"):
-        return "config:manage"
+        return True, "config:manage"
     if path.startswith("/api/v1/agents/mine"):
         # 本人智能体：路由内部按 owner_id 校验，普通用户也能增删改自己的
         # 智能体并配置各自的模型/密钥，不需要 agent:manage。
-        return None
+        return True, None
+    if path.startswith("/api/v1/agents") and "/runtime" in path:
+        # 托管进程启停/查询同样是"本人数据"操作：路由内部校验 owner_id，
+        # 与 /agents/mine 保持一致，普通用户可管理自己的托管服务。
+        return True, None
     if path.startswith("/api/v1/agents"):
-        return "agent:manage"
+        return True, "agent:manage"
     if path.startswith("/api/v1/skills"):
-        return "agent:manage"
+        return True, "agent:manage"
     if path.startswith("/api/v1/knowledge/articles"):
         # 知识条目是"本人数据"：路由内部已按 owner 过滤（越权访问返回 404），
         # 这里再要求 knowledge:manage 会让普通用户连删自己的条目都 403，
         # 与接口文档写的"仅限自己的条目"直接矛盾。
-        return None
+        return True, None
+    if path.startswith("/api/v1/knowledge/organize"):
+        # 整理只处理本人证据（knowledge_organize 内按 owner 过滤 + 提交额度）
+        return True, None
     if path.startswith("/api/v1/knowledge") and not path.startswith("/api/v1/knowledge/organize"):
-        return "knowledge:manage"
+        return True, "knowledge:manage"
     if path.startswith("/api/v1/audit-logs"):
-        return "audit:read"
-    return None
+        return True, "audit:read"
+    # 以下资源都是"本人数据"：路由内按 owner_id / 项目 ACL 校验，中间件层
+    # 只要求登录。这里显式逐个登记（而不是靠兜底 return），是为了让新增资源
+    # 必须做出选择：漏登记会被启动自检和 tests/test_permission_matrix.py 抓出来。
+    for prefix in (
+        "/api/v1/intents",
+        "/api/v1/tasks",
+        "/api/v1/executions",
+        "/api/v1/projects",
+        "/api/v1/uploads",
+        "/api/v1/llm",
+        "/api/v1/pro",
+    ):
+        if path.startswith(prefix):
+            return True, None
+    # 未登记：中间件层只剩"登录即可"，需要路由级权限依赖或 owner 校验兜底
+    return False, None
+
+
+# 写方法：漏登记规则的后果是"任意登录用户可调用"，因此单独自检
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _has_route_level_guard(route) -> bool:
+    """路由是否在函数级声明了权限依赖（require_admin / require_permission）。"""
+    stack = list(getattr(getattr(route, "dependant", None), "dependencies", None) or [])
+    while stack:
+        dependant = stack.pop()
+        if getattr(getattr(dependant, "call", None), "required_permission", None):
+            return True
+        stack.extend(getattr(dependant, "dependencies", None) or [])
+    return False
+
+
+def unguarded_write_routes(routes) -> list[str]:
+    """列出"既没命中路径规则、也没有路由级权限依赖"的写接口。
+
+    这些接口当前只要求登录，完全靠函数体内的 owner 校验。启动时打印出来，
+    CI 里由 tests/test_permission_matrix.py 断言为空，新增路由忘记登记
+    鉴权规则会在测试阶段失败，而不是上线后静默对所有登录用户开放。
+    """
+    unguarded: list[str] = []
+    for route in routes:
+        path = getattr(route, "path", "")
+        if not path.startswith("/api/"):
+            continue
+        methods = {str(m).upper() for m in (getattr(route, "methods", None) or set())}
+        for method in sorted(methods & _WRITE_METHODS):
+            if resolve_permission(path, method)[0]:
+                continue
+            if _has_route_level_guard(route):
+                continue
+            unguarded.append(f"{method} {path}")
+    return unguarded

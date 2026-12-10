@@ -24,12 +24,14 @@ from app.core.redis_client import (
     signal_cancel,
 )
 from app.core.submit_limits import check_submit_quota
+from app.core.time_utils import utcnow
 from app.models.agent import Agent
 from app.models.intent import Intent
 from app.models.message import Message
 from app.models.project import Project
 from app.models.task import SubTask
 from app.models.task import Task as TaskModel
+from app.services.agent_service import heartbeat_status_case
 
 router = APIRouter(prefix="/executions", tags=["executions"])
 
@@ -137,7 +139,9 @@ async def resume_execution(task_id: str, request: Request, db: AsyncSession = De
     repair_hint = ""
 
     if task.status == "completed":
-        intent = await db.get(Intent, task.intent_id)
+        # intent_id 可能为空（历史数据/无意图直接建的任务）：db.get(Model, None)
+        # 会触发 SAWarning "fully NULL primary key identity"，后续版本会直接报错。
+        intent = await db.get(Intent, task.intent_id) if task.intent_id else None
         project = (
             await db.get(Project, intent.project_id)
             if intent is not None and intent.project_id
@@ -187,7 +191,7 @@ async def resume_execution(task_id: str, request: Request, db: AsyncSession = De
         .values(status="pending")
     )
     await db.commit()
-    if claimed.rowcount != 1:
+    if claimed.rowcount != 1:  # pragma: no cover - 并发抢占失败
         raise HTTPException(status_code=409, detail="任务状态已变化，请刷新后重试")
 
     subtasks = (
@@ -339,16 +343,19 @@ async def cancel_execution(task_id: str, request: Request, db: AsyncSession = De
         # Pro 的取消必须持久化：Worker 重启后仍能读到取消命令
         enqueue_pro_command(db, task, "execution.cancel_requested", extra={"action": "cancel"})
 
-    # 6. 恢复被占用 Agent 为 online（条件更新，只动仍 busy 的，避免误伤其它状态）
+    # 6. 恢复被占用 Agent：只有心跳仍然新鲜的才回 online，否则直接 offline。
+    #    无条件置 online 会让"已经没心跳的 Agent"被短暂显示为在线（最长一个
+    #    worker 巡检周期），调度器还可能把新任务派给它。
     if agent_ids:
+        now = utcnow()
         await db.execute(
             update(Agent)
             .where(Agent.id.in_(agent_ids))
             .where(Agent.status == "busy")
             .values(
-                status="online",
+                status=heartbeat_status_case(now),
                 last_error=None,
-                last_task_finished_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                last_task_finished_at=now,
             )
         )
 

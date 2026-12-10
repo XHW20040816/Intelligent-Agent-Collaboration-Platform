@@ -108,6 +108,8 @@ async def ops_metrics(request: Request):
         if raw:
             text = raw.decode() if isinstance(raw, bytes) else str(raw)
             last = datetime.fromisoformat(text)
+            if last.tzinfo is not None:
+                last = last.astimezone(timezone.utc).replace(tzinfo=None)
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             neo4j_last_sync = {
                 "at": text,

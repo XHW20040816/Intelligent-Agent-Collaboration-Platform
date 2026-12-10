@@ -15,8 +15,8 @@
 from __future__ import annotations
 
 import asyncio
+import shutil
 from datetime import datetime, timezone
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -31,10 +31,6 @@ from app.models.base import Base
 from app.models.intent import Intent
 from app.models.project import Project
 from app.models.task import SubTask, Task
-
-FRONTEND_TSC = (
-    Path(__file__).resolve().parents[2] / "frontend" / "node_modules" / "typescript" / "bin" / "tsc"
-)
 
 
 def _now():
@@ -149,9 +145,14 @@ async def test_typescript_without_deps_is_degraded_not_passed(tmp_path):
 
 @pytest.mark.asyncio
 async def test_typescript_type_error_is_caught(tmp_path, monkeypatch):
-    """类型错误（少传参数/返回值不匹配）必须判失败。"""
-    if not FRONTEND_TSC.is_file():
-        pytest.skip("本机没有可用的 tsc")
+    """类型错误（少传参数/返回值不匹配）必须判失败。
+
+    用桩 tsc 而不是真实 TypeScript：真 tsc 依赖前端 node_modules，后端
+    CI 里没有，用例会被静默跳过（"类型错误能被判失败"这条回归等于没跑）。
+    桩只吐一条符合 tsc 真实格式的诊断，验证的是沙箱对诊断的解析与归因。
+    """
+    node = shutil.which("node")
+    assert node is not None, "需要 Node.js 运行桩 tsc"
 
     (tmp_path / "src").mkdir()
     (tmp_path / "node_modules").mkdir()
@@ -165,7 +166,13 @@ async def test_typescript_type_error_is_caught(tmp_path, monkeypatch):
         ' "include": ["src"]}',
         encoding="utf-8",
     )
-    monkeypatch.setattr(sandbox, "_find_tsc", lambda: ["node", str(FRONTEND_TSC)])
+    stub = tmp_path / "fake_tsc.js"
+    stub.write_text(
+        'console.log("src/bad.ts(2,3): error TS2322: Type \'number\' is not'
+        ' assignable to type \'string\'.");\nprocess.exit(2);\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sandbox, "_find_tsc", lambda: [node, str(stub)])
 
     result = await verify_project(tmp_path, language="typescript")
     assert result.ok is False

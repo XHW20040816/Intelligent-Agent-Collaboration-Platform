@@ -241,6 +241,18 @@ async def test_set_agent_state_helpers():
         assert agent.status == "online"
         assert agent.last_error is None
 
+        # 心跳已过期：说明进程掉线，不能恢复成 online
+        stale = await _make_agent(db, status="busy", heartbeat_age_seconds=600)
+        assert await agent_service.set_agent_online(db, stale.id) is True
+        await db.refresh(stale)
+        assert stale.status == "offline"
+
+        # 完全没有心跳：同样视为掉线
+        never = await _make_agent(db, status="busy", heartbeat_age_seconds=None)
+        assert await agent_service.set_agent_online(db, never.id) is True
+        await db.refresh(never)
+        assert never.status == "offline"
+
         assert await agent_service.set_agent_busy(db, "no-such-id") is False
         assert await agent_service.set_agent_online(db, "no-such-id") is False
         assert await agent_service.set_agent_error(db, "no-such-id") is False

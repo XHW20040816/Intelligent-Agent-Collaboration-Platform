@@ -19,6 +19,17 @@ from datetime import datetime, timezone
 from typing import Optional
 
 
+def utcnow() -> datetime:
+    """当前 UTC 时间，去掉 tzinfo（与库内 naive UTC 列口径一致）。
+
+    全库唯一实现：此前 audit / execution_engine / pro.* / services.* 各自
+    抄了一份 ``_utcnow_naive``，实现完全相同。写库时间一律用这里的返回值；
+    需要 sec 精度或带偏移的对外输出走 ``iso_utc``。``datetime.utcnow()``
+    在 3.12 已弃用，不要再用。
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def iso_utc(value: Optional[datetime]) -> Optional[str]:
     """把库里的 naive UTC（或任何 aware 时间）序列化为带偏移量的 ISO 8601。"""
     if value is None:

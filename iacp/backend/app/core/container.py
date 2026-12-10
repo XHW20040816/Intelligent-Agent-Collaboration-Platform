@@ -259,8 +259,11 @@ async def ensure_image(
     if dockerfile is None:
         return None, f"{language} 项目缺少依赖清单，无法构建容器镜像"
 
+    # sha1 只用作内容指纹（镜像 tag），不承担任何安全语义；显式
+    # usedforsecurity=False 让静态扫描不把它误判成"用弱哈希做安全校验"。
     tag = "iacp-sbx:" + hashlib.sha1(
-        (dockerfile + _content_fingerprint(context)).encode("utf-8")
+        (dockerfile + _content_fingerprint(context)).encode("utf-8"),
+        usedforsecurity=False,
     ).hexdigest()[:16]
 
     fail = _build_fail_cache.get(tag)
@@ -329,7 +332,8 @@ async def run_in_container(
         "--memory", f"{max(64, settings.sandbox_memory_mb)}m",
         "--cpus", str(max(0.5, settings.sandbox_docker_cpus)),
         "--pids-limit", str(max(8, settings.sandbox_max_processes)),
-        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",
+        # 这是传给 docker 的 tmpfs 挂载参数（容器内 /tmp），不是 Python 临时目录
+        "--tmpfs", "/tmp:rw,noexec,nosuid,size=64m",  # nosec B108
         "-w", "/work",
         "-e", "IACP_SANDBOX=1",
         "-e", "PYTHONUNBUFFERED=1",

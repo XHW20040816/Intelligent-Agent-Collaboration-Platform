@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import json
 import secrets
@@ -26,6 +27,7 @@ from app.schemas.agent import (
     mask_api_key,
     mask_encrypted_key,
 )
+from app.services.agent_runtime import runtime_manager, runtime_supported
 from app.services.agent_service import (
     check_heartbeat_and_update,
     refresh_all_agent_status,
@@ -267,6 +269,8 @@ def _to_response(
         "registered_at": iso_utc(agent.created_at),
         # 最后心跳属于运行期拓扑信息，非管理员不下发（Dashboard 只用 status 计数）
         "last_heartbeat": iso_utc(agent.last_heartbeat) if include_internal else None,
+        # 本人自建智能体：可托管为独立进程（全局内置智能体不受影响）
+        "managed": bool(agent.owner_id),
     }
 
 
@@ -649,6 +653,148 @@ async def agent_heartbeat(agent_id: str, request: Request, db: AsyncSession = De
     return {"status": "ok", "agent_id": agent_id}
 
 
+async def _load_agent_for_runtime(
+    agent_id: str, request: Request, db: AsyncSession
+) -> Agent:
+    """加载智能体并做归属校验；越权与不存在都返回 404。"""
+    result = await db.execute(select(Agent).where(Agent.id == agent_id))
+    agent = result.scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    _ensure_agent_access(agent, request)
+    return agent
+
+
+async def _ensure_runtime_quota(db: AsyncSession, agent: Agent) -> None:
+    """托管进程数量闸门：全局与单用户两层，超限直接 429。
+
+    不做限制时，普通用户可以把「我的智能体」无限建、无限 start；每个实例
+    都是独立的 Python + uvicorn 进程（含 sentence-transformers 之类的模型），
+    四五台就能把开发机内存吃满。
+    """
+    running = set(runtime_manager.running_ids())
+
+    global_cap = max(1, int(settings.managed_agent_max_processes))
+    if len(running) >= global_cap:
+        raise HTTPException(
+            status_code=429,
+            detail=(
+                f"托管服务已达全局上限（{global_cap} 个进程），"
+                "请先停止其它智能体再启动"
+            ),
+        )
+
+    if not agent.owner_id:
+        # 无归属的内置智能体由本地启动器拉起，不占用用户的托管名额
+        return
+
+    owned = await db.execute(select(Agent.id).where(Agent.owner_id == agent.owner_id))
+    owned_ids = {row[0] for row in owned.all()}
+    per_user_cap = max(1, int(settings.managed_agent_max_per_user))
+    if len(running & owned_ids) >= per_user_cap:
+        raise HTTPException(
+            status_code=429,
+            detail=f"你已运行 {per_user_cap} 个托管智能体，请先停止其中一个",
+        )
+
+
+@router.get("/{agent_id}/runtime")
+async def get_agent_runtime(
+    agent_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """查询本人智能体托管进程的运行状态。"""
+    agent = await _load_agent_for_runtime(agent_id, request, db)
+    supported, reason = runtime_supported()
+    if not supported:
+        return {"running": False, "supported": False, "reason": reason}
+    return {**runtime_manager.info(agent.id), "supported": True}
+
+
+@router.post("/{agent_id}/runtime/start")
+async def start_agent_runtime(
+    agent_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """用该智能体的模型配置拉起独立 Agent 进程，并记录端点供调度器派单。"""
+    agent = await _load_agent_for_runtime(agent_id, request, db)
+    supported, reason = runtime_supported()
+    if not supported:
+        raise HTTPException(status_code=409, detail=reason)
+
+    model = (agent.model or "").strip()
+    if not model:
+        raise HTTPException(
+            status_code=400, detail="启动托管服务前请先配置模型（model）"
+        )
+
+    api_key = ""
+    if agent.api_key_hash and not agent.api_key_hash.startswith("sha256:"):
+        try:
+            api_key = decrypt_api_key(agent.api_key_hash)
+        except Exception:  # noqa: BLE001 - 解密失败按未配置处理
+            api_key = ""
+    base_url = (agent.base_url or "").strip()
+    if not api_key and not base_url:
+        raise HTTPException(
+            status_code=400,
+            detail="启动托管服务前请先配置 API Key（本地模型可只填 base_url）",
+        )
+
+    # 进程上限：每个托管实例是一整套 Python + uvicorn，无上限时单个账号
+    # 连点几次就能把宿主机内存吃干净。先按全局与按用户两道闸门拦。
+    await _ensure_runtime_quota(db, agent)
+
+    plan = runtime_manager.allocate(agent.id)
+    try:
+        # Popen + 启动自检是阻塞调用，放线程池避免卡住事件循环
+        await asyncio.to_thread(
+            runtime_manager.launch,
+            agent.id,
+            plan,
+            name=agent.name,
+            agent_type=agent.type,
+            model=model,
+            api_format=agent.api_format or "openai_chat",
+            api_key=api_key,
+            base_url=base_url,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    # 运行期令牌必须落库：子进程用它打 /agents/{id}/heartbeat，而心跳鉴权
+    # 只认该 Agent 的专属令牌（见 _verify_agent_self_service）。不写库的话
+    # 心跳第一轮就是 401，子进程会在自检回调里把自己关掉——"启动成功"但
+    # 端点已是死链。
+    token_enc, _token_prefix = encrypt_api_key(plan.token)
+    agent.auth_token_enc = token_enc
+
+    # 先写入端点；进程心跳成功后会由 heartbeat 把 offline 恢复为 online。
+    # 端口冲突时 launch 内部会换端口重试，所以实际端点以 manager 为准。
+    info = runtime_manager.info(agent.id)
+    agent.endpoint = info.get("endpoint") or plan.endpoint
+    await db.commit()
+    return {"managed": True, "runtime": info}
+
+
+@router.post("/{agent_id}/runtime/stop")
+async def stop_agent_runtime(
+    agent_id: str, request: Request, db: AsyncSession = Depends(get_db)
+):
+    """停止托管进程并清空端点，避免调度器继续向已退出实例派单。"""
+    agent = await _load_agent_for_runtime(agent_id, request, db)
+    supported, reason = runtime_supported()
+    if not supported:
+        raise HTTPException(status_code=409, detail=reason)
+    # terminate/wait 最多阻塞数秒，必须离开事件循环
+    stopped = await asyncio.to_thread(runtime_manager.stop, agent.id)
+    if stopped:
+        agent.endpoint = ""
+        # 运行期令牌随进程一起作废：留在库里等于给一个不存在的进程留了钥匙
+        if agent.owner_id:
+            agent.auth_token_enc = ""
+        await db.commit()
+    return {"stopped": stopped}
+
+
 @router.post("/{agent_id}/approve")
 async def approve_agent(agent_id: str, request: Request, db: AsyncSession = Depends(get_db)):
     """管理员审批待上线的自注册 Agent（pending → online）。"""
@@ -714,6 +860,9 @@ async def delete_agent(
     await db.execute(delete(GroupMember).where(GroupMember.agent_id == agent_id))
 
     name = agent.name
+    # 删除前回收托管进程，避免留下无主的 Agent 子进程继续占端口与心跳。
+    # terminate + wait 最长阻塞数秒，必须离开事件循环（同 stop 路由）。
+    await asyncio.to_thread(runtime_manager.stop, agent_id)
     await db.delete(agent)
     await db.commit()
     schedule_discovery_index_rebuild()

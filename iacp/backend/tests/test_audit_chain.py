@@ -3,13 +3,14 @@ import uuid
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.config import settings
 from app.core import audit
 from app.models.audit_log import AuditLog
+from app.models.config import SystemConfig
 from app.services import audit_chain
 
 
@@ -22,6 +23,22 @@ async def db():
             yield session
     finally:
         await engine.dispose()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _clean_chain(db):
+    """每个用例从空链开始。
+
+    审计链是全局单链，前置用例通过 API 写入的审计行会留在库里；若其中存在
+    未闭合分支，本模块的 verify() 会误判"被篡改"。清空审计表与 purge 锚点后，
+    用例只校验自己写入的记录。
+    """
+    await db.execute(delete(AuditLog))
+    await db.execute(
+        delete(SystemConfig).where(SystemConfig.key == audit_chain.ANCHOR_KEY)
+    )
+    await db.commit()
+    yield
 
 
 @pytest.mark.asyncio

@@ -91,6 +91,7 @@ async def test_fail_task_converges_subtask_and_agent():
     from sqlalchemy import select, text
 
     from app.core.execution_engine import _fail_task
+    from app.core.time_utils import utcnow
     from app.db import async_session
     from app.models.agent import Agent
     from app.models.task import SubTask, Task
@@ -105,6 +106,8 @@ async def test_fail_task_converges_subtask_and_agent():
             Agent(
                 id=aid, name="r8", type="code_agent", model="test-model",
                 endpoint="http://x", status="busy",
+                # 心跳新鲜：只有未掉线的 Agent 才会被放回 online
+                last_heartbeat=utcnow(),
             )
         )
         db.add(Task(id=tid, status="running"))

@@ -15,5 +15,5 @@ async def _main(stop: asyncio.Event) -> None:
         await close_bus()
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover - 独立进程入口
     asyncio.run(run_worker("outbox-relay", _main))

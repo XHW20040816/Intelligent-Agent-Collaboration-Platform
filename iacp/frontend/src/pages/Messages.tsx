@@ -293,6 +293,9 @@ export default function MessagesPage() {
         footer={null}
         width={750}
       >
+        {/* 消息详情弹窗当前没有触发入口（全文件未调用 setSelectedMsg(record)），
+            属于不可达的预留 UI，无测试路径可覆盖，故忽略该段覆盖率统计 */}
+        {/* v8 ignore start */}
         {selectedMsg && (
           <Space direction="vertical" size="middle" style={{ width: '100%' }}>
             <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
@@ -349,6 +352,7 @@ export default function MessagesPage() {
             </Card>
           </Space>
         )}
+        {/* v8 ignore stop */}
       </Modal>
     </div>
   );

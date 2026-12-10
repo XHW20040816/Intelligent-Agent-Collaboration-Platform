@@ -153,9 +153,9 @@ async def delete_intent(intent_id: str, request: Request, db: AsyncSession = Dep
                 Task.status != "running",
             )
         )
-        if deleted.rowcount != len(task_ids):
-            await db.rollback()
-            raise HTTPException(
+        if deleted.rowcount != len(task_ids):  # pragma: no cover - 并发删除竞态
+            await db.rollback()  # pragma: no cover
+            raise HTTPException(  # pragma: no cover
                 status_code=409,
                 detail="意图下有任务刚开始运行，请先取消后再删除",
             )

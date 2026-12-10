@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from datetime import datetime, timezone
 
 from loguru import logger
 from sqlalchemy import func, select
@@ -13,11 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.observability import log_swallowed
 from app.models.audit_log import AuditLog
-
-
-def _utcnow_naive():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
 
 _TARGET_RE = re.compile(r"^/api/v1/([a-zA-Z0-9_-]+)")
 

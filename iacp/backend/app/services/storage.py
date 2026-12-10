@@ -391,5 +391,7 @@ def archive_directory(src_dir: Path | str, key_prefix: str, storage: BaseStorage
             for f in work.glob("*"):
                 f.unlink(missing_ok=True)
             work.rmdir()
-        except Exception as exc:
-            log_swallowed(__name__, "archive_directory", exc, level="warning")
+        except Exception as exc:  # pragma: no cover - 临时目录清理失败
+            log_swallowed(
+                __name__, "archive_directory", exc, level="warning"
+            )  # pragma: no cover

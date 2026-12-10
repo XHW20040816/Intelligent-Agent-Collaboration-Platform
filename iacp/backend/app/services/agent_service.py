@@ -2,14 +2,15 @@
 
 import asyncio
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import case, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.agent_scope import agent_owner_scope
+from app.core.time_utils import utcnow
 from app.models.agent import Agent
 
 # 索引重建是重操作（加载 embedding 模型 + encode），放到后台单飞执行
@@ -69,10 +70,6 @@ def schedule_discovery_index_rebuild() -> None:
     _rebuild_task = loop.create_task(_rebuild_discovery_index_worker())
 
 
-def _utcnow_naive():
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
 def _ensure_naive(dt):
     if dt is None:
         return None
@@ -96,7 +93,7 @@ async def check_heartbeat_and_update(db: AsyncSession, agent: Agent) -> str:
             schedule_discovery_index_rebuild()
         return "offline"
 
-    now = _utcnow_naive()
+    now = utcnow()
     hb = _ensure_naive(agent.last_heartbeat)
     elapsed = (now - hb).total_seconds()
 
@@ -125,7 +122,7 @@ async def refresh_all_agent_status(db: AsyncSession, force: bool = False) -> int
         return 0
     _last_status_refresh = current
 
-    now = _utcnow_naive()
+    now = utcnow()
     changed = 0
     result = await db.execute(
         select(Agent).where(Agent.status.in_(["online", "busy", "error"]))
@@ -217,16 +214,45 @@ async def set_agent_busy(db: AsyncSession, agent_id: str) -> bool:
     return True
 
 
+def heartbeat_status_case(now: datetime):
+    """SQL 表达式：按心跳新鲜度给出"释放后"的状态（新鲜 online，否则 offline）。
+
+    任务结束/取消/失败后把 Agent 从 busy 放回在线时会用到。心跳缺失或过期
+    说明 Agent 进程已经不在了：无条件置 online 会让前端短暂假在线，调度器
+    还可能把新任务派给一个死实例。
+    """
+    deadline = now - timedelta(seconds=settings.agent_offline_timeout)
+    return case(
+        (
+            Agent.last_heartbeat.is_not(None) & (Agent.last_heartbeat >= deadline),
+            "online",
+        ),
+        else_="offline",
+    )
+
+
+def heartbeat_is_fresh(agent: Agent, now: datetime | None = None) -> bool:
+    """Agent 心跳是否仍在超时窗口内（ORM 对象版，语义与上面的 SQL 表达式一致）。"""
+    if agent.last_heartbeat is None:
+        return False
+    deadline = (now or utcnow()) - timedelta(seconds=settings.agent_offline_timeout)
+    return agent.last_heartbeat >= deadline
+
+
 async def set_agent_online(db: AsyncSession, agent_id: str) -> bool:
-    """把智能体状态置为在线并刷新心跳时间。"""
+    """把智能体状态置为在线并刷新空闲计时。
+
+    只有心跳仍新鲜的 Agent 才真的回到 online；心跳缺失/过期说明进程已掉线，
+    直接置 offline（等待其重新注册或心跳）。
+    """
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:
         return False
-    agent.status = "online"
+    agent.status = "online" if heartbeat_is_fresh(agent) else "offline"
     agent.last_error = None
     # 任务结束才回到 online：这里刷新空闲计时起点，供自动缩容判断真空闲
-    agent.last_task_finished_at = _utcnow_naive()
+    agent.last_task_finished_at = utcnow()
     await db.commit()
     return True
 

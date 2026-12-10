@@ -72,5 +72,5 @@ async def _main(stop: asyncio.Event) -> None:
     logger.info("[Notification] 消费循环结束")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover - 独立进程入口
     asyncio.run(run_worker("notification-worker", _main))

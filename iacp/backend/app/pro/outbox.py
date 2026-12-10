@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from loguru import logger
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.time_utils import utcnow
 from app.models.pro import OutboxEvent
 from app.pro.bus import EventBusUnavailable, publish
 
@@ -21,10 +22,6 @@ TOPIC_BY_EVENT = {
     "knowledge.organize_requested": "iacp.knowledge.organize_requested",
     "ontology.changed": "iacp.ontology.changed",
 }
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def enqueue(
@@ -49,7 +46,7 @@ def enqueue(
         payload=payload,
         status="pending",
         retry_count=0,
-        available_at=_utcnow_naive(),
+        available_at=utcnow(),
     )
     db.add(row)
     return row
@@ -64,7 +61,7 @@ def _envelope(row: OutboxEvent) -> dict:
         "aggregate_type": row.aggregate_type,
         "aggregate_id": row.aggregate_id,
         "partition_key": row.partition_key,
-        "occurred_at": (row.created_at or _utcnow_naive()).isoformat(),
+        "occurred_at": (row.created_at or utcnow()).isoformat(),
         "payload": payload,
     }
     # 方案 7.3 事件信封：task_id/execution_id/runtime_profile/state_version/trace_id
@@ -85,7 +82,7 @@ async def relay_once(db: AsyncSession, limit: int | None = None) -> int:
     发布成功但回写失败时最多重复投递一次，消费端按 event_id 去重。
     """
     limit = limit or settings.outbox_relay_batch
-    now = _utcnow_naive()
+    now = utcnow()
     lease_until = now + timedelta(seconds=max(1, settings.outbox_lease_seconds))
     stmt = (
         select(OutboxEvent)

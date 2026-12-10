@@ -91,5 +91,5 @@ async def _main(stop: asyncio.Event) -> None:
         raise RuntimeError(f"订阅协程异常退出：{failures[0]!r}")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover - 独立进程入口
     asyncio.run(run_worker("neo4j-sync-worker", _main))

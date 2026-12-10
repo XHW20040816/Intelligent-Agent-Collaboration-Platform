@@ -228,6 +228,8 @@ export default function Intents() {
   };
 
   const handleCreateTask = async () => {
+    // 按钮仅在存在解析结果时渲染，且创建过程中会被禁用；此防御分支在界面交互下不可达
+    /* v8 ignore next */
     if (!currentIntent || creatingTask) return;
     setCreatingTask(true);
     setExecutionResult(null);

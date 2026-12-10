@@ -335,7 +335,7 @@ async def upload_project(
         elif files:
             uploaded_total = 0
             for f in files:
-                if not f.filename:
+                if not f.filename:  # pragma: no cover - 浏览器不会提交空文件字段
                     continue
                 _reject_if_too_large(getattr(f, "size", None))
                 # 剩余预算按已上传量扣减，保证总量不超过 MAX_UPLOAD_BYTES

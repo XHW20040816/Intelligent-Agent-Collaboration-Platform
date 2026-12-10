@@ -54,18 +54,63 @@ jobs:
         working-directory: iacp/backend
         run: |
           pip install ruff==0.8.4
-          ruff check app scripts tests
+          ruff check app scripts tests tests_ops
+      - name: 安全扫描（bandit 中高危）
+        working-directory: iacp/backend
+        # 只拦住 MEDIUM 及以上：LOW（如 subprocess 用相对路径）在本项目里是
+        # 沙箱执行的正常写法。命中即失败，基线为 0 条，避免"扫描器只报告不拦截"。
+        run: |
+          pip install bandit==1.8.6
+          bandit -r app -ll -q
       - name: 数据库迁移
         working-directory: iacp/backend
         run: python -m alembic upgrade head
       - name: 导入技能库
         working-directory: iacp/backend
         run: python scripts/seed_skills.py
+      - name: 迁移回滚往返校验
+        working-directory: iacp/backend
+        # 独立库跑 upgrade → downgrade base → upgrade：只验证"能升"的话，
+        # 一次写坏的 downgrade 要等到真的需要回滚时才会暴露。
+        env:
+          DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/iacp_migrate
+          TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/iacp_migrate
+        run: |
+          python - <<'PY'
+          import asyncio
+
+          import asyncpg
+
+
+          async def main() -> None:
+              conn = await asyncpg.connect("postgresql://postgres:postgres@localhost:5432/postgres")
+              await conn.execute("DROP DATABASE IF EXISTS iacp_migrate")
+              await conn.execute("CREATE DATABASE iacp_migrate")
+              await conn.close()
+
+
+          asyncio.run(main())
+          PY
+          python -m alembic upgrade head
+          python -m alembic downgrade base
+          python -m alembic upgrade head
       - name: 单元测试（含覆盖率门禁）
         working-directory: iacp/backend
+        # --cov-branch：只统计行覆盖时，"if 分支只走过一半"完全不可见；
+        # 门槛 98 是实测 99%（195/4940 半分支）下沿留出的余量，只升不降。
         run: >-
-          python -m pytest tests --cov=app --cov-report=term
-          --cov-report=xml:coverage.xml --cov-fail-under=${{ vars.COV_FAIL_UNDER || 60 }}
+          python -m pytest tests --cov=app --cov-branch --cov-report=term
+          --cov-report=xml:coverage.xml --cov-fail-under=${{ vars.COV_FAIL_UNDER || 98 }}
+      - name: 独立包单元测试（agents / scripts，含覆盖率门禁）
+        working-directory: iacp/backend
+        # iacp/agents 是独立镜像（iacp-agents）部署的智能体进程，scripts 是运维/CI 入口，
+        # 两者都不是后端业务代码，因此不并入 --cov=app：混在一起统计会让 100% 的 app
+        # 被未覆盖的运维代码稀释成 90% 上下，两套代码该覆盖到什么程度本就不同。
+        # 独立口径实测 97%（行 98.6%），门槛 95 留 2 个点余量，只升不降。
+        # 这套用例不连 DB/Redis/外部服务，因此不需要额外的 service 容器。
+        run: >-
+          python -m pytest tests_ops --cov=../agents --cov=scripts --cov-branch
+          --cov-report=term --cov-fail-under=${{ vars.COV_OPS_FAIL_UNDER || 95 }}
 
   frontend:
     name: 前端 lint / 组件测试 / 构建

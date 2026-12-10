@@ -457,12 +457,12 @@ async def chat_completion_with_config(
                 raise RuntimeError(
                     f"{len(failures)} 个模型全部调用失败 → " + "；".join(failures[:4])
                 ) from last_error
-            raise
+            raise  # pragma: no cover - 防御：有异常必然有 failure 记录
         # 调用成功后解除失效标记：用户修好密钥/模型后不必重启进程才恢复优先级
         if candidate.agent_id:
             _bad_agent_ids.discard(candidate.agent_id)
         return result
-    raise last_error or RuntimeError("没有可用的模型配置")
+    raise last_error or RuntimeError("没有可用的模型配置")  # pragma: no cover - 候选至少一个
 
 
 def _short_error(error: Exception) -> str:

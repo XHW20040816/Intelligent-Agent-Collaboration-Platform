@@ -25,8 +25,12 @@ async def _clean_circuit_state():
     try:
         r = await sh.get_circuit_breaker()._get_redis()
         await r.ping()
-    except Exception:
-        pytest.skip("Redis 不可用，断路器状态机测试依赖 Redis")
+    except Exception as exc:
+        pytest.fail(
+            f"需要 Redis：断路器状态只存在于 Redis，静默跳过等于状态机从未被验证（{exc}）；"
+            "请启动 Redis 或设置 TEST_REDIS_URL",
+            pytrace=False,
+        )
 
     keys = await r.keys("cb:*")
     if keys:

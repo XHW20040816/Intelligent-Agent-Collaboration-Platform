@@ -161,17 +161,23 @@ async def test_no_action_in_steady_state(db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_queue_depth_counts_pending(db):
-    from sqlalchemy import select
+    """队列深度把 pending 子任务算进去。
 
+    以前这条用例复用"库里已有的最新任务"，空库时静默跳过、非空时又会
+    受别的用例数据影响。这里自己造一条任务与子任务，跑完删除。
+    """
     from app.models.task import Task
 
-    existing = (
-        await db.execute(select(Task).order_by(Task.created_at.desc()).limit(1))
-    ).scalars().first()
-    if existing is None:
-        pytest.skip("无既有任务可复用")
+    task = Task(
+        id=f"t-{uuid.uuid4().hex[:8]}",
+        intent_id=None,
+        status="running",
+        dag_definition={"nodes": [], "edges": []},
+    )
+    db.add(task)
+    await db.commit()
     subtask = SubTask(
-        task_id=existing.id,
+        task_id=task.id,
         node_id=f"depth-{uuid.uuid4().hex[:6]}",
         description="autoscaler depth probe",
         status="pending",
@@ -181,8 +187,11 @@ async def test_queue_depth_counts_pending(db):
     db.add(subtask)
     await db.commit()
     subs_id = subtask.id
-    depth = await autoscaler.queue_depth(db)
-    assert depth >= 1
-    # 探针子任务必须清理，否则会永久抬高后续用例的 queue_depth（进而误触缩容分支）
-    await db.execute(delete(SubTask).where(SubTask.id == subs_id))
-    await db.commit()
+    try:
+        depth = await autoscaler.queue_depth(db)
+        assert depth >= 1
+    finally:
+        # 探针子任务必须清理，否则会永久抬高后续用例的 queue_depth（进而误触缩容分支）
+        await db.execute(delete(SubTask).where(SubTask.id == subs_id))
+        await db.execute(delete(Task).where(Task.id == task.id))
+        await db.commit()

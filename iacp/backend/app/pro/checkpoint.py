@@ -1,16 +1,11 @@
 """Pro Checkpoint：每个 execution_id 的最新有效图状态。"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time_utils import utcnow
 from app.models.pro import ProCheckpoint
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 async def load(db: AsyncSession, execution_id: str) -> dict | None:
@@ -53,6 +48,6 @@ async def save(
         row.state_version = state_version
         row.graph_state = state
         row.engine_version = engine_version
-        row.updated_at = _utcnow_naive()
+        row.updated_at = utcnow()
     await db.commit()
     return row

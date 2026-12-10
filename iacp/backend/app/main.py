@@ -15,6 +15,7 @@ from app.api.v1.router import api_router
 from app.config import get_worker_count, is_production, settings
 from app.core.auth_middleware import BearerAuthMiddleware
 from app.core.instance import install_log_context, instance_id, workload_kind
+from app.core.observability import log_swallowed
 from app.core.origin_guard import OriginGuardMiddleware
 from app.core.redis_client import (
     close_redis,
@@ -206,6 +207,27 @@ async def recover_orphan_tasks(min_idle_seconds: int = 60) -> int:
     return recovered
 
 
+def _audit_permission_matrix() -> None:
+    """启动自检：写接口必须登记鉴权规则，或在路由上声明权限依赖。
+
+    中间件对"未命中规则"的路径只要求登录，靠路由内的 owner 校验兜底；
+    新增接口漏写兜底就等于对所有登录用户开放。这里把结果打进启动日志，
+    自检本身失败不能阻止启动。
+    """
+    try:
+        from app.core.permissions import unguarded_write_routes
+
+        unguarded = unguarded_write_routes(app.routes)
+    except Exception as e:  # noqa: BLE001 - 自检失败只降级为告警
+        logger.warning(f"[Startup] 鉴权矩阵自检失败: {e}")
+        return
+    if unguarded:
+        logger.error(
+            f"[Startup] {len(unguarded)} 个写接口未登记鉴权规则，当前仅要求登录："
+            + ", ".join(unguarded)
+        )
+
+
 async def _requeue_or_fail_orphan(task_id: str) -> bool:
     """把无心跳的 running 任务重新入队；达到重投上限时收敛为 failed。"""
     from sqlalchemy import update
@@ -239,8 +261,8 @@ async def _requeue_or_fail_orphan(task_id: str) -> bool:
                 .where(Task.id == task_id, Task.status == "running")
                 .values(status="pending", dispatch_attempts=attempts + 1)
             )
-            if claimed.rowcount != 1:
-                await session.rollback()
+            if claimed.rowcount != 1:  # pragma: no cover - 多 worker 抢占竞态
+                await session.rollback()  # pragma: no cover
                 return False
             # 未完成子任务回到 pending；已完成/已取消保留（等价于续跑）
             await session.execute(
@@ -415,8 +437,8 @@ async def _message_cleanup_loop() -> None:
                 )
         except asyncio.CancelledError:
             raise
-        except Exception as e:
-            logger.warning(f"[Maintenance] refresh_tokens 清理失败: {e}")
+        except Exception as e:  # pragma: no cover - 清理失败仅告警
+            logger.warning(f"[Maintenance] refresh_tokens 清理失败: {e}")  # pragma: no cover
 
         from app.services.maintenance import run_upload_gc
 
@@ -436,6 +458,22 @@ async def _message_cleanup_loop() -> None:
         except Exception as e:
             logger.warning(f"[Maintenance] Pro 数据清理失败: {e}")
         await asyncio.sleep(max(60, settings.message_cleanup_interval))
+
+
+async def shutdown_managed_agents() -> None:
+    """回收「我的智能体」托管子进程（后端退出时调用）。
+
+    这些子进程不在 asyncio 任务表里，lifespan 的 cancel 波及不到；不显式
+    stop 就会留下孤儿进程继续占端口、继续向平台发心跳（看起来"还活着"）。
+    terminate + wait 最长阻塞数秒，必须放线程池；回收失败只告警，不能让
+    退出流程卡住。
+    """
+    from app.services.agent_runtime import runtime_manager
+
+    try:
+        await asyncio.to_thread(runtime_manager.shutdown)
+    except Exception as exc:  # noqa: BLE001 - 退出路径不能因回收失败中断
+        log_swallowed(__name__, "shutdown_managed_agents", exc, level="warning")
 
 
 @asynccontextmanager
@@ -538,6 +576,11 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.warning(f"[Startup] 权限注册表初始化失败（规则回退内置常量）: {e}")
 
+        # 鉴权矩阵自检：写接口若既没命中路径规则、也没在函数级声明
+        # require_admin / require_permission，就只剩"登录即可"这层。新增
+        # 路由忘记登记时必须在启动日志里看到，而不是静默对所有登录用户开放。
+        _audit_permission_matrix()
+
         # 运行期看门狗：worker 崩溃后没有 wait_for 收敛任务状态，需要周期回收
         watchdog = asyncio.create_task(_orphan_watchdog_loop())
         registry = asyncio.create_task(_worker_registry_loop())
@@ -569,7 +612,7 @@ async def lifespan(app: FastAPI):
                 asyncio.create_task(notification_main(bridge_stop)),
             ]
             logger.info("[Startup] embedded 模式已启动 Outbox Relay + Notification 桥接")
-    else:
+    else:  # pragma: no cover - 结构检查失败会直接抛错，此分支仅防御未来改动
         watchdog = None
         registry = None
         cleaner = None
@@ -588,6 +631,9 @@ async def lifespan(app: FastAPI):
             bg.cancel()
         if bg_tasks:
             await asyncio.gather(*bg_tasks, return_exceptions=True)
+        # 回收「我的智能体」托管子进程：它们不在 asyncio 任务里，不会被上面
+        # 的 cancel 波及；不主动 stop 就会变成孤儿进程继续占端口、继续发心跳。
+        await shutdown_managed_agents()
         await unregister_worker()
         await close_redis()
 

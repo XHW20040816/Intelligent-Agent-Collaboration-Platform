@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import permissions
 from app.core.observability import log_swallowed
-from app.core.redis_client import get_pubsub_redis, get_redis
+from app.core.redis_client import _close_quietly, get_pubsub_redis, get_redis
 from app.db import async_session
 
 CHANNEL = "iacp:roles:changed"
@@ -60,6 +60,7 @@ async def role_sync_loop() -> None:
         finally:
             if pubsub is not None:
                 try:
-                    await pubsub.close()
+                    # 统一走 redis_client 的清理函数：优先 aclose()（redis-py 5 已弃用 close）
+                    await _close_quietly(pubsub)
                 except Exception as exc:
                     log_swallowed(__name__, "role_sync_loop", exc, level="warning")

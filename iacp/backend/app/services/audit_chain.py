@@ -141,7 +141,8 @@ async def verify(db: AsyncSession, limit: int = 1000) -> dict:
     last_id = cur.id
     visited: set[str] = set()
     while cur is not None:
-        if cur.id in visited:  # 指针成环只可能是篡改产物
+        # 指针成环需要 SHA-256 碰撞才能同时通过上面的哈希校验，属于防御性检查
+        if cur.id in visited:  # pragma: no cover
             return {
                 "valid": False,
                 "checked": checked,

@@ -11,26 +11,23 @@ Outbox、幂等记录与 Checkpoint 都是"执行过程数据"：没有保留策
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from loguru import logger
 from sqlalchemy import delete, func, select
 
 from app.config import settings
+from app.core.time_utils import utcnow
 from app.models.pro import IdempotencyRecord, OutboxEvent, ProCheckpoint
 
 PRO_RETENTION_LOCK = "maintenance:pro_retention"
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 async def purge_pro_data(*, session_factory=None, dry_run: bool = False) -> dict:
     if session_factory is None:
         from app.db import async_session as session_factory
 
-    now = _utcnow_naive()
+    now = utcnow()
     stats = {
         "idempotency_deleted": 0,
         "outbox_deleted": 0,

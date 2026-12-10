@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time_utils import utcnow
 from app.models.pro import IdempotencyRecord
 
 
@@ -20,10 +21,6 @@ def build_key(execution_id: str, node_id: str, invocation_seq: int = 0) -> str:
 def request_hash(payload) -> str:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def _utcnow_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 async def get_record(db: AsyncSession, key: str) -> IdempotencyRecord | None:
@@ -56,7 +53,7 @@ async def begin(
         request_hash=req_hash,
         status="processing",
         owner_id=owner_id,
-        expires_at=_utcnow_naive() + timedelta(days=ttl_days),
+        expires_at=utcnow() + timedelta(days=ttl_days),
     )
     db.add(row)
     try:

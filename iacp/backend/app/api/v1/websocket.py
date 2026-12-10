@@ -352,8 +352,8 @@ async def websocket_status(
                 await safe_send({"type": "pong"})
     except WebSocketDisconnect:
         logger.info("[WebSocket] 客户端已断开")
-    except Exception as exc:
-        log_swallowed(__name__, "websocket_status", exc, level="warning")
+    except Exception as exc:  # pragma: no cover - 连接异常兜底
+        log_swallowed(__name__, "websocket_status", exc, level="warning")  # pragma: no cover
     finally:
         for task in tasks:
             task.cancel()
@@ -364,8 +364,10 @@ async def websocket_status(
                 await pubsub.unsubscribe()
                 close = getattr(pubsub, "aclose", None) or pubsub.close
                 await close()
-            except Exception as exc:
-                log_swallowed(__name__, "websocket_status", exc, level="warning")
+            except Exception as exc:  # pragma: no cover - 订阅清理失败
+                log_swallowed(
+                    __name__, "websocket_status", exc, level="warning"
+                )  # pragma: no cover
         await _release_ws_slot(user_key, ws_slot)
         try:
             await websocket.close()

@@ -11,7 +11,7 @@ sys.path.insert(0, ".")
 
 
 def test_cancel_endpoint_restores_agent_status():
-    """cancel_execution 包含 Agent busy→online 的条件恢复。"""
+    """cancel_execution 按心跳新鲜度恢复 Agent：新鲜回 online，过期置 offline。"""
     import inspect
 
     from app.api.v1 import executions
@@ -20,7 +20,9 @@ def test_cancel_endpoint_restores_agent_status():
     assert "agent_ids" in src, "未收集被取消子任务占用的 Agent"
     assert "Agent.status == \"busy\"" in src or "Agent.status=='busy'" in src, \
         "未做条件更新（应只恢复 busy 的 Agent）"
-    assert 'status="online"' in src, "未将 Agent 恢复为 online"
+    # 无条件置 online 会让"已无心跳"的 Agent 短暂显示在线；现在统一走
+    # heartbeat_status_case（心跳新鲜才 online，否则 offline）。
+    assert "heartbeat_status_case" in src, "未按心跳新鲜度判定在线状态"
 
 
 def test_cancel_endpoint_imports_update_and_agent():

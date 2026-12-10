@@ -203,7 +203,10 @@ def evidence_doc_id(task_id: str, description: str, node_id: str = "") -> str:
     key = "\x00".join(
         [task_id, (node_id or "").strip(), (description or "").strip()]
     )
-    return EVIDENCE_ID_PREFIX + hashlib.sha1(key.encode("utf-8")).hexdigest()
+    # sha1 只用于生成稳定的证据 ID（幂等去重键），不承担安全语义
+    return EVIDENCE_ID_PREFIX + hashlib.sha1(
+        key.encode("utf-8"), usedforsecurity=False
+    ).hexdigest()
 
 
 async def index_execution_result(

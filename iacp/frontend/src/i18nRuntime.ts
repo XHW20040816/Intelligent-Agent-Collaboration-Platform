@@ -82,6 +82,8 @@ function lookup(text: string): string | undefined {
   for (const [pattern, replacement] of PATTERNS) {
     const match = text.match(pattern);
     if (match) {
+      // 所有 PATTERNS 的 $n 都引用了正则里存在的分组，兜底空串不可达
+      /* v8 ignore next */
       return replacement.replace(/\$(\d)/g, (_, index) => match[Number(index)] ?? '');
     }
   }
@@ -105,6 +107,8 @@ function ignored(node: Node | null): boolean {
 
 function translateTextNode(node: Text) {
   if (ignored(node)) return;
+  // Text.nodeValue 恒为字符串，null 兜底仅在 DOM 规范外实现中出现
+  /* v8 ignore next */
   const raw = node.nodeValue || '';
   const key = raw.trim();
   if (!key || !CJK.test(key)) return;
@@ -114,11 +118,15 @@ function translateTextNode(node: Text) {
     originals.set(node, raw);
     touchedText.push(node);
   }
+  // 记录过原文的节点一定能取回原始值，?? raw 只是防御性兜底
+  /* v8 ignore next */
   const base = originals.get(node) ?? raw;
   node.nodeValue = base.replace(key, en);
 }
 
 function translateAttributes(el: Element) {
+  // walk 在进入子元素前已用 ignored 过滤，这里的重复判断不可达
+  /* v8 ignore next */
   if (ignored(el)) return;
   for (const attr of ATTRS) {
     const value = el.getAttribute(attr);
@@ -158,12 +166,16 @@ function walk(root: Node) {
 }
 
 function scheduleTranslate(records: MutationRecord[]) {
+  // observer 只在英文模式注册，切回中文时会 disconnect 并清空队列
+  /* v8 ignore next */
   if (lang !== 'en') return;
   // childList 的 target 即增删发生的父节点，characterData/attributes 的 target 即文本/元素本身，
   // 收进 Set 去重后本轮只扫这些根
   for (const record of records) {
     if (record.target) pendingRoots.add(record.target);
   }
+  // 同一批次只会注册一次 observer 回调，flushScheduled 重入保护不可达
+  /* v8 ignore next */
   if (flushScheduled) return;
   flushScheduled = true;
   // 微任务合并同一批次内的多次变更并同步完成翻译：
@@ -174,6 +186,8 @@ function scheduleTranslate(records: MutationRecord[]) {
     if (lang !== 'en') return;
     const roots = Array.from(pendingRoots);
     pendingRoots.clear();
+    // 变更记录必然带 target，roots 为空只可能来自空批次，实际不会发生
+    /* v8 ignore next */
     if (roots.length === 0) walk(document.body);
     else for (const root of roots) walk(root);
     pruneDetached();

@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from loguru import logger
 from sqlalchemy import select
@@ -107,7 +107,11 @@ async def fail_stale_parsing_intents(max_age_minutes: int = 10) -> int:
         return 0
 
     try:
-        cutoff = datetime.utcnow() - timedelta(minutes=max_age_minutes)
+        # 列存的是 naive UTC（见 models/base.py）；datetime.utcnow() 在 3.12 已弃用，
+        # 用同样语义的写法替换，避免 aware/naive 混用导致 asyncpg 比较报错。
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+            minutes=max_age_minutes
+        )
         fixed = 0
         async with async_session() as session:
             result = await session.execute(

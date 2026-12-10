@@ -15,6 +15,10 @@ from urllib.parse import urlparse
 
 import pytest
 import pytest_asyncio
+import redis.asyncio as aioredis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 # 测试库隔离：显式提供 TEST_DATABASE_URL / TEST_REDIS_URL 时优先使用，
 # 避免测试直接读写开发/生产库。未提供时保持原有行为，避免破坏本地流程。
@@ -95,6 +99,90 @@ def _ensure_test_schema(_require_isolated_test_env):
         )
 
 
+async def _truncate_test_tables(db_url: str) -> None:
+    engine = create_async_engine(db_url, poolclass=NullPool)
+    try:
+        async with engine.begin() as conn:
+            names = [
+                row[0]
+                for row in (
+                    await conn.execute(
+                        text(
+                            "select tablename from pg_tables "
+                            "where schemaname='public' and tablename <> 'alembic_version'"
+                        )
+                    )
+                ).all()
+            ]
+            if names:
+                joined = ", ".join(f'"{n}"' for n in names)
+                await conn.execute(text(f"TRUNCATE {joined} RESTART IDENTITY CASCADE"))
+    finally:
+        await engine.dispose()
+
+
+async def _flush_test_redis(redis_url: str) -> None:
+    client = aioredis.from_url(redis_url, protocol=2)
+    try:
+        await client.flushdb()
+    finally:
+        await client.aclose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _reset_volatile_state(_ensure_test_schema):
+    """会话开始清空业务表与测试 Redis，消除"上一次运行"的残留。
+
+    实测踩过：上一次运行遗留的禁用 admin、历史 agent 行、旧 upload 记录，
+    会让下一次全量成片报 401 / 计数不一致，而清库后只剩真实的那 1 个偶发
+    失败。测试数据只应由当前会话创建。
+
+    只在确认是测试库时执行；Redis 仅在显式提供 TEST_REDIS_URL 时清空，
+    避免误伤开发库/开发 Redis。
+    """
+    db_url = os.environ.get("TEST_DATABASE_URL") or settings.database_url
+    if "test" not in urlparse(db_url).path.lstrip("/").lower():
+        return
+    asyncio.run(_truncate_test_tables(db_url))
+    redis_url = os.environ.get("TEST_REDIS_URL")
+    if redis_url:
+        asyncio.run(_flush_test_redis(redis_url))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _ensure_seed_skills(_reset_volatile_state):
+    """空库也能跑"读真库技能"的用例：缺数据时导入仓库内技能。
+
+    有 7 个用例断言 ``load_enabled_skills`` 读出来的技能库非空（触发词注入、
+    提示词体积回归等）。CI 里先跑 ``python scripts/seed_skills.py`` 再 pytest
+    所以能过；换台机器直接 ``pytest`` 就会因"技能库为空"成片失败，答辩现场
+    最容易误判成代码坏了。
+
+    这里在会话开始时跑一次同样的导入脚本（按名称幂等 upsert，不会覆盖已有
+    配置），让测试自包含；不复制脚本里的解析逻辑，避免两处口径漂移。
+    """
+    backend_dir = Path(__file__).resolve().parents[1]
+    script = backend_dir / "scripts" / "seed_skills.py"
+    if not script.exists():  # pragma: no cover - 仓库结构异常
+        return
+    env = os.environ.copy()
+    env["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or settings.database_url
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=backend_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        pytest.fail(
+            "技能库导入失败，依赖真实技能库的用例无法成立。\n"
+            f"命令：cd {backend_dir} && python scripts/seed_skills.py\n{detail}",
+            pytrace=False,
+        )
+
+
 @pytest.fixture(autouse=True)
 def _fresh_source_cache():
     """避免 linecache 缓存的上一个版本源码让 inspect.getsource 串行号。
@@ -168,16 +256,31 @@ async def _ensure_seed_users() -> tuple[object, object]:
     from app.models.user import User
     from app.services.auth_service import _hash_password
     async with async_session() as db:
+        # 优先按用户名定位演示账号：数据库中若存在其它测试创建的用户，
+        # "任意非管理员" 可能不是 demo_user，导致以 demo_user 登录的用例
+        # 与夹具返回的 normal 不一致。
         admin = (
-            await db.execute(select(User).where(User.role == "admin").limit(1))
+            await db.execute(select(User).where(User.username == "admin").limit(1))
         ).scalars().first()
+        if admin is None:
+            admin = (
+                await db.execute(select(User).where(User.role == "admin").limit(1))
+            ).scalars().first()
         normal = (
             await db.execute(
                 select(User)
-                .where(User.role != "admin", User.status == "active")
+                .where(User.username == "demo_user", User.status == "active")
                 .limit(1)
             )
         ).scalars().first()
+        if normal is None:
+            normal = (
+                await db.execute(
+                    select(User)
+                    .where(User.role != "admin", User.status == "active")
+                    .limit(1)
+                )
+            ).scalars().first()
         if admin is None:
             admin = User(
                 username="admin",

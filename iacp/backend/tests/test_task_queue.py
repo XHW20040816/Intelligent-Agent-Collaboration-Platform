@@ -72,6 +72,14 @@ async def test_task_and_subtasks_are_created_atomically(db, monkeypatch):
 
 
 async def _redis_ready() -> bool:
+    """探测 Redis 是否可用。
+
+    先重建连接池：上一条用例结束时其事件循环已关闭，池里的连接绑在旧循环上，
+    直接探测会抛异常并被误判成"Redis 不可用"（串行跑第一条过、第二条挂）。
+    """
+    from app.core.redis_client import close_redis
+
+    await close_redis()
     return await task_heartbeat_alive(f"probe-{uuid.uuid4().hex}") is not None
 
 
@@ -97,7 +105,11 @@ async def _mk_running_task(db, attempts: int = 0) -> tuple[Task, list[SubTask]]:
 async def test_orphan_task_is_requeued_not_failed(db, monkeypatch):
     """执行进程消失：任务应被重新投递（running→pending），而不是直接判失败。"""
     if not await _redis_ready():
-        pytest.skip("需要 Redis")
+        pytest.fail(
+            "需要 Redis：孤儿任务重投依赖真实 KV 状态，静默跳过等于这条回归从未跑过；"
+            "请启动 Redis 或设置 TEST_REDIS_URL",
+            pytrace=False,
+        )
     task, (done, todo) = await _mk_running_task(db)
 
     dispatched: list[str] = []
@@ -148,7 +160,11 @@ async def test_orphan_task_is_requeued_not_failed(db, monkeypatch):
 async def test_orphan_task_fails_after_attempt_cap(db, monkeypatch):
     """重投次数达到上限：收敛为 failed，避免必崩任务无限重投。"""
     if not await _redis_ready():
-        pytest.skip("需要 Redis")
+        pytest.fail(
+            "需要 Redis：孤儿任务重投依赖真实 KV 状态，静默跳过等于这条回归从未跑过；"
+            "请启动 Redis 或设置 TEST_REDIS_URL",
+            pytrace=False,
+        )
     task, subs = await _mk_running_task(db, attempts=settings.orphan_requeue_max_attempts)
 
     dispatched: list[str] = []

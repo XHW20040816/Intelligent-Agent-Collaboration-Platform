@@ -65,5 +65,5 @@ async def _main(stop: asyncio.Event) -> None:
             logger.error(f"[FlashWorker] 任务 {task_id[:8]} 执行异常: {exc}")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__":  # pragma: no cover - 独立进程入口
     asyncio.run(run_worker("flash-worker", _main))

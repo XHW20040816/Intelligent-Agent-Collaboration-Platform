@@ -20,24 +20,19 @@ messages 是 IoA 协议审计日志：每个 REQUEST / INFORM / LLM 调用都会
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from typing import Optional
 
 from loguru import logger
 from sqlalchemy import delete, func, select
 
 from app.config import settings
-from app.core.time_utils import iso_utc
+from app.core.time_utils import iso_utc, utcnow
 from app.models.message import Message
 from app.models.task import Task
 
 CLEANUP_LOCK = "maintenance:messages"
 UPLOAD_GC_LOCK = "maintenance:uploads"
-
-
-def _utcnow_naive() -> datetime:
-    """与 Message.timestamp 一致：naive UTC（asyncpg 不接受 aware 绑定）。"""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 async def message_stats(
@@ -63,7 +58,7 @@ async def message_stats(
             await db.execute(select(func.min(Message.timestamp), func.max(Message.timestamp)))
         ).one()
 
-        cutoff = _utcnow_naive() - timedelta(days=days) if days and days > 0 else None
+        cutoff = utcnow() - timedelta(days=days) if days and days > 0 else None
         expired = 0
         if cutoff is not None:
             expired = (
@@ -136,7 +131,7 @@ async def purge_messages(
     async with session_factory() as db:
         # ── 1. 按时间清理 ──
         if days and days > 0:
-            cutoff = _utcnow_naive() - timedelta(days=days)
+            cutoff = utcnow() - timedelta(days=days)
             stats["cutoff"] = iso_utc(cutoff)
             stats["scanned"] = (
                 await db.execute(select(func.count()).select_from(Message))
@@ -164,7 +159,7 @@ async def purge_messages(
                     await db.commit()
                     deleted = result.rowcount or 0
                     stats["deleted_by_age"] += deleted
-                    if deleted == 0:
+                    if deleted == 0:  # pragma: no cover - 并发删除导致的空批
                         # 并发删除导致这一批已被清掉，避免死循环
                         break
 
@@ -230,7 +225,7 @@ async def purge_refresh_tokens(
         if retention_days is None
         else retention_days
     )
-    now = _utcnow_naive()
+    now = utcnow()
     stats = {"expired": 0, "stale_revoked": 0, "dry_run": dry_run}
 
     async with session_factory() as db:
@@ -330,7 +325,7 @@ async def purge_stale_upload_sessions(
     if hours is None or hours <= 0:
         return stats
 
-    cutoff = _utcnow_naive() - timedelta(hours=max(1, int(hours)))
+    cutoff = utcnow() - timedelta(hours=max(1, int(hours)))
     stats["cutoff"] = iso_utc(cutoff)
 
     async with session_factory() as db:

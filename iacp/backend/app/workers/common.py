@@ -17,7 +17,8 @@ from app.core.observability import log_swallowed
 
 # 心跳间隔与探针过期阈值（scripts/worker_healthcheck.py 读取同一组环境变量）
 HEARTBEAT_INTERVAL_SECONDS = 5.0
-DEFAULT_HEALTH_FILE = "/tmp/iacp-worker.health"
+# 容器内约定路径，由 WORKER_HEALTH_FILE 覆盖；不是宿主机临时文件
+DEFAULT_HEALTH_FILE = "/tmp/iacp-worker.health"  # nosec B108
 
 
 def heartbeat_path() -> Path:

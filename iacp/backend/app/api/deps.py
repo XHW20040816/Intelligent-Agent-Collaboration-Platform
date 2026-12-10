@@ -117,4 +117,11 @@ def require_permission(permission: str):
             raise HTTPException(status_code=403, detail=f"缺少权限: {permission}")
         return user
 
+    # 标记：启动自检（permissions.unguarded_write_routes）据此识别"这条路由
+    # 已在函数级声明了权限要求"，从而不把它算成未登记的默认放行接口。
+    _dep.required_permission = permission  # type: ignore[attr-defined]
     return _dep
+
+
+# require_admin 等价于"路由级要求管理员"，同样打标记供自检识别
+require_admin.required_permission = "admin"  # type: ignore[attr-defined]

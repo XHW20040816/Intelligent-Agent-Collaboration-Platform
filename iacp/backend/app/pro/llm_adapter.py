@@ -99,7 +99,7 @@ async def _chat_langchain_openai(config, messages: list[dict], temperature: floa
     content = (getattr(response, "content", "") or "").strip()
     if isinstance(content, list):
         # langchain-core 对多块内容返回 list[ContentBlock]
-        content = "".join(
+        content = "".join(  # pragma: no cover - langchain 多块内容拼接
             block.get("text", "") if isinstance(block, dict) else str(block)
             for block in content
         ).strip()

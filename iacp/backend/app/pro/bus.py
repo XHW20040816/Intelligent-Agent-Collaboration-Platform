@@ -247,6 +247,31 @@ async def _process_stream_message(r, stream: str, group: str, msg_id, fields, ha
             log_swallowed(__name__, "_process_stream_message", exc, level="warning")
 
 
+async def _claim_pending_legacy(
+    r, stream: str, group: str, consumer: str, min_idle_ms: int, count: int = 10
+) -> list[tuple[str, dict]]:
+    """Redis < 6.2 的等价接管：XPENDING 列未确认消息，XCLAIM 转移超时的。
+
+    ``XAUTOCLAIM`` 与 ``XPENDING ... IDLE`` 都是 6.2 才有的命令；Windows 演示包
+    自带的是 5.0，直接调用只会得到 ``unknown command``。这里用 5.0 就有的
+    ``XPENDING``（不带 IDLE 过滤，取回全部未确认项后在本地按空闲时长筛）+
+    ``XCLAIM MIN-IDLE-TIME``（5.0 起支持）实现同样语义：只接管崩溃消费者
+    遗留、且空闲超过阈值的消息。
+    """
+    pending = await r.xpending_range(stream, group, min="-", max="+", count=count * 5)
+    idle_ids = [
+        item["message_id"]
+        for item in pending or []
+        if int(item.get("time_since_delivered") or 0) >= min_idle_ms
+    ][:count]
+    if not idle_ids:
+        return []
+    claimed = await r.xclaim(
+        stream, group, consumer, min_idle_time=min_idle_ms, message_ids=idle_ids
+    )
+    return [(msg_id, fields) for msg_id, fields in claimed or [] if fields is not None]
+
+
 async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: asyncio.Event):
     r = await get_redis()
     stream = f"iacp:bus:{topic}"
@@ -258,17 +283,35 @@ async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: a
 
     claim_cursor = "0-0"
     claim_failures = 0
+    legacy_claim = False
+    legacy_warned = False
     consumer_health.mark(topic, True)
     logger.info(f"[Bus] Redis Stream 已订阅（stream={stream}，group={group}，consumer={consumer}）")
     while not stop.is_set():
+        min_idle = settings.pro_stream_claim_idle_ms
         # 先接管崩溃消费者遗留的 pending 消息（空闲超过阈值才接管）
-        if claim_failures < 3:
+        if legacy_claim:
+            try:
+                for msg_id, fields in await _claim_pending_legacy(
+                    r, stream, group, consumer, min_idle
+                ):
+                    await _process_stream_message(
+                        r, stream, group, msg_id, fields, handler, topic
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                # 每条轮询都可能失败，只报一次，避免刷屏掩盖真正的故障
+                if not legacy_warned:
+                    legacy_warned = True
+                    logger.warning(f"[Bus] Redis Stream 接管失败（{topic}）: {exc}")
+        elif claim_failures < 3:
             try:
                 claimed = await r.xautoclaim(
                     stream,
                     group,
                     consumer,
-                    min_idle_time=settings.pro_stream_claim_idle_ms,
+                    min_idle_time=min_idle,
                     start_id=claim_cursor,
                     count=10,
                 )
@@ -285,6 +328,15 @@ async def _redis_consume(topic: str, group: str, consumer: str, handler, stop: a
                 claim_failures += 1
                 if claim_failures == 1:
                     logger.warning(f"[Bus] Redis Stream 接管失败（{topic}）: {exc}")
+                if claim_failures >= 3:
+                    # 连续失败基本可判定是命令不支持：切到 5.0 兼容路径。
+                    # 不切换的话，崩溃消费者遗留的消息永远不会被接管，
+                    # 只能等人工处理，等于丢消息。
+                    legacy_claim = True
+                    logger.warning(
+                        f"[Bus] XAUTOCLAIM 不可用（需要 Redis ≥ 6.2），"
+                        f"改用 XPENDING+XCLAIM 接管（{topic}）"
+                    )
 
         try:
             entries = await r.xreadgroup(

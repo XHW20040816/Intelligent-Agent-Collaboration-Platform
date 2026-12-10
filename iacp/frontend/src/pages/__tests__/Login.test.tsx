@@ -1,10 +1,24 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App as AntApp } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 import Login from '../Login';
 import { I18nProvider } from '../../i18n';
+
+const mocks = vi.hoisted(() => ({
+  login: vi.fn(),
+  register: vi.fn(),
+  captcha: vi.fn(),
+}));
+
+vi.mock('../../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api')>();
+  return {
+    ...actual,
+    authApi: { login: mocks.login, register: mocks.register, captcha: mocks.captcha },
+  };
+});
 
 function renderLogin() {
   return render(
@@ -18,7 +32,20 @@ function renderLogin() {
   );
 }
 
+async function fillLogin(username = 'admin', password = 'secret123') {
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText('用户名'), username);
+  await user.type(screen.getByLabelText('密码'), password);
+  return user;
+}
+
 describe('登录/注册页', () => {
+  beforeEach(() => {
+    mocks.login.mockReset();
+    mocks.register.mockReset();
+    mocks.captcha.mockReset();
+  });
+
   it('默认进入登录模式，展示用户名、密码与登录按钮', () => {
     renderLogin();
     expect(screen.getByText('欢迎归来')).toBeInTheDocument();
@@ -77,5 +104,143 @@ describe('登录/注册页', () => {
     expect(screen.getByText('Welcome back')).toBeInTheDocument();
     expect(screen.getByLabelText('Username')).toBeInTheDocument();
     expect(localStorage.getItem('iacp_lang')).toBe('en');
+  });
+
+  it('登录成功后提示并跳转', async () => {
+    mocks.login.mockResolvedValue({ access_token: 't' });
+    renderLogin();
+    const user = await fillLogin();
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(await screen.findByText('登录成功')).toBeInTheDocument();
+    expect(mocks.login).toHaveBeenCalledWith('admin', 'secret123', undefined, undefined);
+  });
+
+  it('登录失败时展示后端返回的字符串错误', async () => {
+    mocks.login.mockRejectedValue({ response: { data: { detail: '用户名或密码错误' } } });
+    renderLogin();
+    const user = await fillLogin();
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(await screen.findByText('用户名或密码错误')).toBeInTheDocument();
+  });
+
+  it('后端错误码缺少说明时退回默认文案', async () => {
+    mocks.login.mockRejectedValue({});
+    renderLogin();
+    const user = await fillLogin();
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(await screen.findByText('操作失败，请稍后重试')).toBeInTheDocument();
+  });
+
+  it('要求验证码时加载题目，未填写答案则拦截提交', async () => {
+    mocks.login.mockRejectedValueOnce({
+      response: { data: { detail: { code: 'captcha_required' } } },
+    });
+    mocks.captcha.mockResolvedValue({
+      captcha_id: 'c-1',
+      image: 'data:image/png;base64,AAAA',
+    });
+    renderLogin();
+    const user = await fillLogin();
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(await screen.findByText('连续登录失败，请输入验证码后重试')).toBeInTheDocument();
+    expect(screen.getByAltText('图形验证码')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+    expect(await screen.findByText('请先填写验证码')).toBeInTheDocument();
+    expect(mocks.login).toHaveBeenCalledTimes(1);
+
+    // 换一题会重新拉取验证码
+    await user.click(screen.getByRole('button', { name: '换一题' }));
+    await waitFor(() => expect(mocks.captcha).toHaveBeenCalledTimes(2));
+
+    mocks.login.mockResolvedValueOnce({});
+    await user.type(screen.getByLabelText('验证码答案'), '1234');
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+    expect(await screen.findByText('登录成功')).toBeInTheDocument();
+    expect(mocks.login).toHaveBeenLastCalledWith(
+      'admin',
+      'secret123',
+      { captcha_id: 'c-1', captcha_answer: '1234' },
+      undefined,
+    );
+  });
+
+  it('验证码接口失败时隐藏验证码区块', async () => {
+    mocks.login.mockRejectedValueOnce({
+      response: { data: { detail: { code: 'captcha_required' } } },
+    });
+    mocks.captcha.mockRejectedValue(new Error('captcha down'));
+    renderLogin();
+    const user = await fillLogin();
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(await screen.findByText('连续登录失败，请输入验证码后重试')).toBeInTheDocument();
+    expect(screen.queryByAltText('图形验证码')).not.toBeInTheDocument();
+  });
+
+  it('要求多因子时切换到动态码输入，未填写则拦截', async () => {
+    mocks.login.mockRejectedValueOnce({
+      response: { data: { detail: { code: 'mfa_required' } } },
+    });
+    renderLogin();
+    const user = await fillLogin();
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(
+      await screen.findByText('该账号已启用多因子认证，请输入验证器动态码'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+    expect(await screen.findByText('请输入动态验证码')).toBeInTheDocument();
+    expect(mocks.login).toHaveBeenCalledTimes(1);
+
+    // 非数字被过滤，最多保留 6 位
+    await user.type(screen.getByLabelText('动态验证码'), '12ab3456789');
+    expect(screen.getByLabelText('动态验证码')).toHaveValue('123456');
+
+    mocks.login.mockResolvedValueOnce({});
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+    expect(await screen.findByText('登录成功')).toBeInTheDocument();
+    expect(mocks.login).toHaveBeenLastCalledWith('admin', 'secret123', undefined, '123456');
+  });
+
+  it('注册模式提交昵称、邮箱与引导令牌', async () => {
+    mocks.register.mockResolvedValue({});
+    renderLogin();
+    const user = userEvent.setup();
+    await user.click(screen.getByText('注册'));
+    await user.type(screen.getByLabelText('用户名'), 'newbie');
+    await user.type(screen.getByLabelText('昵称'), '新人');
+    await user.type(screen.getByLabelText('通知邮箱'), 'newbie@example.com');
+    await user.type(screen.getByLabelText('管理员引导令牌'), 'boot-token');
+    await user.type(screen.getByLabelText('密码'), 'Abcd1234');
+    await user.click(screen.getByRole('button', { name: '创建并登录' }));
+
+    expect(await screen.findByText('注册成功')).toBeInTheDocument();
+    expect(mocks.register).toHaveBeenCalledWith(
+      'newbie',
+      'Abcd1234',
+      '新人',
+      'boot-token',
+      'newbie@example.com',
+    );
+  });
+
+  it('注册模式拒绝弱密码与非法邮箱', async () => {
+    const user = userEvent.setup();
+    renderLogin();
+    await user.click(screen.getByText('注册'));
+    await user.type(screen.getByLabelText('用户名'), 'newbie');
+    await user.type(screen.getByLabelText('通知邮箱'), 'not-an-email');
+    await user.type(screen.getByLabelText('密码'), 'abcdefgh');
+    await user.click(screen.getByRole('button', { name: '创建并登录' }));
+
+    expect(await screen.findByText('邮箱格式不正确')).toBeInTheDocument();
+    expect(await screen.findByText('至少 8 位，且同时包含字母和数字')).toBeInTheDocument();
+    expect(mocks.register).not.toHaveBeenCalled();
   });
 });

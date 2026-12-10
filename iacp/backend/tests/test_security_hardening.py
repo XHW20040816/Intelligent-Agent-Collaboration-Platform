@@ -152,7 +152,7 @@ def test_messages_filtered_by_owner():
     assert "Task.owner_id == user.get" in src
     # 中间件不再用 message:read 一刀切拦普通用户
     perms = _src("core/permissions.py")
-    assert 'path.startswith("/api/v1/messages"):\n            return None' in perms
+    assert 'path.startswith("/api/v1/messages"):\n            return True, None' in perms
 
 
 # ── P2-10 / P3：部署与工程缺陷 ─────────────────────────────────────

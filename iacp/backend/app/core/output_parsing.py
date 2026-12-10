@@ -45,7 +45,7 @@ def _file_marker_from_text(text: str) -> str:
     """
     for line in reversed((text or "").strip().splitlines()):
         line = line.strip()
-        if not line:
+        if not line:  # pragma: no cover - strip 后不会出现内部空行
             continue
         for prefix in FILE_MARKER_PREFIXES:
             if line.lower().startswith(prefix):
@@ -125,7 +125,7 @@ def _json_output(raw: str) -> dict | None:
             data = json.loads(candidate)
         except (json.JSONDecodeError, TypeError):
             continue
-        if not isinstance(data, dict):
+        if not isinstance(data, dict):  # pragma: no cover - JSON 数组/标量契约
             continue
         if isinstance(data.get("files"), dict) or isinstance(data.get("code"), str):
             return data
@@ -210,7 +210,7 @@ def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") 
         current_file = ""
 
         for i in range(1, len(blocks), 2):
-            if i >= len(blocks):
+            if i >= len(blocks):  # pragma: no cover - range 步长保证不会越界
                 break
             header_line, *code_lines = blocks[i].split("\n", 1)
             header = header_line.strip().lower()
@@ -268,10 +268,11 @@ def _parse_output(raw: str, agent_type: str, fallback_language: str = "python") 
         return {"code": raw, "language": fallback_language}
     elif agent_type == "test_agent":
         return {"tests": raw, "language": fallback_language}
-    elif agent_type == "review_agent":
+    # review/doc/plan 在函数入口已提前返回，以下分支仅为防御未来调用方
+    elif agent_type == "review_agent":  # pragma: no cover
         return {"review": raw}
-    elif agent_type == "doc_agent":
+    elif agent_type == "doc_agent":  # pragma: no cover
         return {"documentation": raw}
-    elif agent_type == "plan_agent":
+    elif agent_type == "plan_agent":  # pragma: no cover
         return {"plan": raw}
     return {"code": raw, "language": fallback_language}

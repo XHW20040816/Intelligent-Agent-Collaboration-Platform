@@ -172,7 +172,10 @@ async def _resolve_or_create_project(
     # 项目 ID 由意图 ID 派生：多 worker 同时首次落盘时，两边会算出同一个 ID，
     # 后插入的那个撞主键而不是各自建一个项目（否则用户会看到两个同名项目，
     # 其中一个只有一半文件）。
-    project_id = "proj_" + hashlib.sha1(intent.id.encode("utf-8")).hexdigest()[:16]
+    # sha1 只用来从意图 ID 派生稳定主键（指纹用途，不是安全校验）
+    project_id = "proj_" + hashlib.sha1(
+        intent.id.encode("utf-8"), usedforsecurity=False
+    ).hexdigest()[:16]
     existing = (
         await db.execute(select(Project).where(Project.id == project_id))
     ).scalar_one_or_none()

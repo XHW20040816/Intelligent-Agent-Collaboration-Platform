@@ -330,7 +330,7 @@ async def _run_cmd(
                 return 126, "", limit_failed_marker(limit_failure + "，已拒绝执行")
             limiter.close()
             limiter = None
-        elif sys.platform != "win32":
+        elif sys.platform != "win32":  # pragma: no cover - 仅 Linux/macOS 分支
             kwargs["preexec_fn"] = limiter.preexec_fn()
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -656,7 +656,7 @@ def _static_import_check(root: Path) -> tuple[StageResult, list[str]]:
                             "." * node.level + (node.module or ""),
                         )
                     continue
-                if not node.module:
+                if not node.module:  # pragma: no cover - 相对导入已在上方分支返回
                     continue
                 parts = node.module.split(".")
                 if parts[0] not in internal:

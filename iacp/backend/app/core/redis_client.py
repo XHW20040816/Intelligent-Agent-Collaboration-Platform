@@ -114,10 +114,13 @@ async def _close_quietly(obj) -> None:
     if obj is None:
         return
     try:
-        if hasattr(obj, "disconnect"):
-            await obj.disconnect()
-        else:
-            await obj.close()
+        # redis-py 5 起 close() 已弃用，统一走 aclose()；连接对象另有 disconnect()，
+        # 按能力顺序择一，既兼容老版本也覆盖只有 close() 的 PubSub。
+        for method_name in ("aclose", "disconnect", "close"):
+            method = getattr(obj, method_name, None)
+            if method is not None:
+                await method()
+                break
     except RuntimeError as exc:
         if "Event loop is closed" not in str(exc):
             raise
@@ -497,7 +500,8 @@ async def signal_cancel(task_id: str, ttl_seconds: int = 3600) -> bool:
     try:
         r = await get_redis()
         key = f"{CANCEL_NAMESPACE}:{task_id}"
-        await r.setex(key, ttl_seconds, "1")
+        # setex 在 redis-py 5 已弃用，等价写法是带 ex 的 set
+        await r.set(key, "1", ex=ttl_seconds)
         _local_cancellations[task_id] = time.time() + ttl_seconds
         return True
     except Exception:
