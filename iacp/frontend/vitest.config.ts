@@ -16,13 +16,13 @@ export default defineConfig({
       include: ['src/**/*.{ts,tsx}'],
       exclude: ['src/**/*.test.{ts,tsx}', 'src/test/**', 'src/vite-env.d.ts'],
       // 覆盖率门禁：低于阈值时 npm run test:coverage 失败。
-      // 2026-12 实测基线：stmts/lines 27.92%、branches 66.9%、functions 30.12%；
-      // 阈值贴着实测下沿设置，且只升不降，避免门禁形同虚设。
+      // 2026-12 实测基线：stmts/lines 99.62%、branches 96.94%、functions 98.98%；
+      // 阈值贴着实测下沿留 2 个点余量，且只升不降，避免门禁形同虚设。
       thresholds: {
-        statements: 27,
-        branches: 65,
-        functions: 29,
-        lines: 27,
+        statements: 97,
+        branches: 95,
+        functions: 97,
+        lines: 97,
       },
     },
   },

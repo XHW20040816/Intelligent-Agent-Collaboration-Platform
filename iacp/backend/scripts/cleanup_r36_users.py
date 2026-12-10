@@ -1,4 +1,8 @@
-"""一次性清理 r36-* 测试残留用户（用户管理页分页验证用）。"""
+"""一次性清理 r36-* 测试残留用户（用户管理页分页验证用）。
+
+只在 ``__main__`` 下执行：这个脚本做的是真实删除，被测试或其它脚本
+``import`` 时不能顺手清库。
+"""
 import asyncio
 import sys
 from pathlib import Path
@@ -21,4 +25,5 @@ async def main() -> None:
     await engine.dispose()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

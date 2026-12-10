@@ -6,6 +6,9 @@ backend/venv/
 *.pyc
 frontend/node_modules/
 frontend/dist/
+# vitest 覆盖率产物（npm run test:coverage 生成）
+frontend/coverage/
+frontend/coverage-*/
 
 # 环境与凭据
 .env
@@ -48,3 +51,7 @@ deploy/cpolar/public_urls.json
 deploy/cpolar/verify_result.json
 redis/*.log
 redis/dump.rdb
+# Windows 版 Redis 二进制由本地安装/解压生成，不入库（用 docker-compose 或自备）
+redis/*.exe
+redis/*.dll
+redis/*.pdb

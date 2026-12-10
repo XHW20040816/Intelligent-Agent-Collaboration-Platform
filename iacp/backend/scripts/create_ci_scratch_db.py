@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""创建 iacp_ci 空库（CI 复现用）。"""
+"""创建 iacp_ci 空库（CI 复现用）。
+
+只在 ``__main__`` 下执行，``import`` 时不产生任何副作用。
+"""
 import asyncio
 
 import asyncpg
@@ -18,4 +21,5 @@ async def main() -> None:
     await conn.close()
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

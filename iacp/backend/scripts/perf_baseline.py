@@ -112,17 +112,19 @@ def summarize_rows(results: list[dict]) -> tuple[list[str], list[str]]:
                 "|---|---|---|---|---|---|"]
     for r in results:
         lat = r["latencies"]
+        # 失败数 = 网络异常 + 非 200 状态码；两种分支都要用同一口径，
+        # 否则"没有成功样本"的行会在 markdown 里少报失败数。
+        failed = r["errors"] + sum(v for k, v in r["status"].items() if k != 200)
         if lat:
             p50 = percentile(lat, 50)
             p95 = percentile(lat, 95)
             mx = lat[-1]
             nums = f"{p50:>10.1f} {p95:>10.1f} {mx:>10.1f}"
-            md_row = (f"| {r['label']} | {len(lat)} | {r['errors'] + sum(v for k, v in r['status'].items() if k != 200)} "
+            md_row = (f"| {r['label']} | {len(lat)} | {failed} "
                       f"| {p50:.1f} | {p95:.1f} | {mx:.1f} |")
         else:
             nums = f"{'-':>10} {'-':>10} {'-':>10}"
-            md_row = f"| {r['label']} | 0 | {r['errors']} | - | - | - |"
-        failed = r["errors"] + sum(v for k, v in r["status"].items() if k != 200)
+            md_row = f"| {r['label']} | 0 | {failed} | - | - | - |"
         stdout_lines.append(f"{r['label']:<40} {len(lat):>4} {failed:>4} {nums}")
         status_detail = " ".join(f"{k}x{v}" for k, v in sorted(r["status"].items())) or "-"
         stdout_lines.append(f"{'  状态码':<42} {status_detail}")

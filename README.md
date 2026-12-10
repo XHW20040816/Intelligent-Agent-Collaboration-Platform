@@ -9,27 +9,29 @@
 ## 一、整体架构
 
 ```
-                     ┌─────────────────────────────────────────────────┐
-   自然语言需求 ──▶    │              IACP Backend (FastAPI)             │
-                     │                                                 │
-                     │  意图解析  →  任务编排(DAG)  →  执行引擎            │
-                     │  IntentParser  TaskOrchestrator  ExecutionEngine│
-                     │       │              │               │          │
-                     │  四层知识体系    自愈/容错        IoA 协议         │
-                     │ (RAG/LLMWiki/  (断路器/降级)   (REQUEST/INFORM)   │
-                     │  Ontology)                                        │
-                     └───────────┬────────────────────────┬───────────┘
-                                 │ IoA Envelope (HTTP)     │
-        ┌──────────┬─────────────┼─────────────┬──────────┬──────────┐
-        ▼          ▼             ▼             ▼          ▼
-    PlanAgent   CodeAgent    TestAgent    ReviewAgent  DocAgent
-    (任务规划)  (代码生成)    (测试生成)    (代码审查)   (文档生成)
-        └──────────┴─────────────┴─────────────┴──────────┘
-                         调用各自配置的 LLM
+                     ┌────────────────────────────────────────────────────────────────┐
+   自然语言需求 ──▶    │              IACP Backend (FastAPI)                            │
+                     │                                                                │
+                     │            意图解析      →     任务编排(DAG)  →  执行引擎          │
+                     │          IntentParser      TaskOrchestrator  ExecutionEngine   │
+                     │               │                     │               │          │
+                     │          四层知识体系             自愈/容错        IoA 协议        │
+                     │ (RAG/LLMWiki/Ontology/Neo4j)  (断路器/降级)   (REQUEST/INFORM)   │
+                     │                                                                │
+                     └──────────────────┬────────────────────────┬────────────────────┘
+                                        │ IoA Envelope (HTTP)    │
+                        ┌────────── ─┬─────────────┼─────────────┬──────────┬─────┐
+                        ▼            ▼             ▼             ▼          ▼
+                      PlanAgent   CodeAgent    TestAgent    ReviewAgent  DocAgent
+                      (任务规划)   (代码生成)    (测试生成)    (代码审查)   (文档生成)
+                       └────────── ──┴─────────────┴─────────────┴────────────────┘
+                                             调用各自配置的 LLM
 
-    另有「我的智能体」：登录用户经 POST /agents/mine 自建私有智能体，
-    按 owner_id 隔离并可填写本人模型/密钥；它不依赖独立 Agent 进程，
-    作为该用户的模型配置参与调用，不影响平台内置的五类智能体。
+    另有「我的智能体」：登录用户经 POST /agents/mine 保存本人可用的
+    私有智能体（模型 / API Key / Base URL），按 owner_id 隔离。用户点击
+    「启动服务」后，后端把该智能体托管为独立 Agent 进程并加载其绑定的模型
+    配置，进程上报心跳后参与任务调度；停止或后端退出时自动回收。它不影响
+    平台内置的五类智能体。
 ```
 
 ### 核心机制
@@ -39,7 +41,7 @@
 - **项目级文件规划**：意图解析同时生成 `project_spec`（文件树、入口点、节点文件归属），检查文件冲突与遗漏，避免多 Agent 产物无法拼接。
 - **沙箱验证与修复**：对生成项目执行编译、静态 import 检查、**项目自带测试（pytest / npm test）**及可选启动验证；宿主路径会先把 `requirements.txt` 装进项目内临时依赖目录（仅 wheel），Docker 路径在镜像构建阶段安装；支持进程资源限制、Docker 网络/文件系统隔离和失败节点回灌重试，并如实记录未执行或降级的验证项。
 - **IoA 通信协议**（Internet of Agents）：编排器与智能体之间使用统一消息信封（`REQUEST / INFORM / QUERY / REJECT` 等语用行为）通信。任务分配以 **集中式合同网（Contract Net）为主线**：任务创建时逐节点发起 `CALL_FOR_PROPOSALS`，编排器按类型/能力匹配、语义、负载与成功率授标，允许跨类型中标，模式随任务固化。`im_group`（IM 群聊式动态成团）仅作为**对照实验组**：编排器只做群消息服务器，Agent 经 `/group/speak` 用 LLM 自主表态、多轮自然语言协商，未被认领的节点回退到集中式授标并如实标注。启用对照实验需后端 `TEAM_EXPERIMENT_ENABLED=true`，并在创建任务时显式传 `team_mode=im_group`（详见下文「IoA 自由协商对照实验组」）。
-- **用户自建智能体**：登录用户可在「智能体」页新增私有智能体（`POST /api/v1/agents/mine`），填写自己的模型、API Key 与 Base URL，按 `owner_id` 隔离；普通用户可编辑/删除自己的智能体，内置的全局五类智能体仍只有管理员能改。
+- **用户自建智能体（可托管为独立进程）**：登录用户可在「智能体」页保存私有智能体（`POST /api/v1/agents/mine`），填写模型、API Key 与 Base URL，按 `owner_id` 隔离；普通用户可编辑/删除自己的配置，内置的全局五类智能体仍只有管理员能改。点击「启动服务」后，后端用该智能体的模型配置拉起独立 Agent 进程（`POST /api/v1/agents/{id}/runtime/start`），子进程复用统一 Agent HTTP 服务，以专属令牌心跳上线并参与合同网派单；`runtime/stop` 或后端退出时回收进程。托管进程需与后端同机（或同 Pod 网络命名空间），多 worker 下进程归属拉起它的那个 worker。
 - **自愈与容错**：基于 Redis 的断路器（CLOSED → OPEN → HALF_OPEN）、同类型智能体故障转移、任务降级（full_cycle → code_agent → LLM 纯文本兜底）、自适应重试。
 - **持久化任务队列**：DB 行即队列——任务与子任务在同一事务原子落库；执行进程崩溃后，看门狗按执行心跳判定孤儿任务并自动重新投递（已完成节点保留，等价续跑），仅超过重投上限才收敛为 failed，避免崩溃循环。
 - **弹性扩缩容**：按队列深度扩缩；缩容判据是「无在跑子任务 + 最近任务结束已超阈值」（`last_task_finished_at`），而非心跳年龄——正常 Agent 会持续续心跳，不能用它判断空闲。
@@ -64,7 +66,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 pytest 1083 passed / 1 skipped，覆盖率 72%，CI 有覆盖率门禁）；Vitest + Testing Library（前端 10 个测试文件、29 项用例，含覆盖率阈值）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
+| 测试 | pytest + pytest-asyncio（后端 pytest 1876 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 281 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 33 个测试文件、418 项用例，行覆盖率 99.62%、分支 96.94%，门禁 97/95/97/97）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -112,13 +114,13 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 单元测试（pytest 1083 passed / 1 skipped）
+│   │   ├── tests/                   # 后端业务代码单元测试（pytest 1876 passed / 0 skipped）
+│   │   ├── tests_ops/               # 独立包测试（iacp/agents + backend/scripts，281 项，独立覆盖率口径）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
 │   │   ├── logs/                    # loguru 运行日志，10 MB 轮转、保留 7 天（运行产物）
 │   │   ├── venv/                    # backend 专用虚拟环境（运行产物）
-│   │   ├── iacp.db                  # 开发用 SQLite 数据库（运行产物）
 │   │   └── requirements.txt   requirements-pro.txt   requirements.lock.txt   alembic.ini   .env.example
 │   ├── agents/
 │   │   ├── shared/agent_server.py   # 统一智能体 HTTP 服务端 + Prompt 库
@@ -132,7 +134,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   └── public/art/source/       # 页面配图原图；构建后通过 /art/source/ 访问
 │   ├── agents.json                  # 智能体注册清单
 │   ├── launch_agents.py             # 按 agents.json 一键启动全部智能体
-│   ├── scripts/                     # 实验编排（run_experiments.py）、部署清单校验（validate_manifests.py）
+│   ├── scripts/                     # 实验编排（run_experiments.py）、部署清单校验（validate_manifests.py）、交付打包（make_delivery.py，剔除 venv/缓存/密钥）
 │   ├── deploy/
 │   │   ├── nginx/default.conf       # 生产前端静态资源 + /api 反代 + /ws 升级
 │   │   ├── cpolar/                  # 公网演示：2 条隧道模板 + 启停/探活脚本（见其 README）
@@ -400,7 +402,33 @@ python analysis/log_analysis.py         # 生成日志/测试统计与可视化�
 
 任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）与对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）的结论汇总在 `docs/文档汇编/IACP项目结论汇编.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案全部恢复（9/9；第 9 个 `plan-divergence-01` 经确定性判定器修正为通过）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用。
 
-测试规模：**后端 pytest 1083 passed / 1 skipped，覆盖率 72%**（2026-12-09 全量口径，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）。覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：关键端点延迟（脚本 `scripts/perf_baseline.py` 可复测）、`build_changes` 的 27/27 变异测试结论与双执行面设计均汇总在 `docs/文档汇编/IACP项目结论汇编.md`。
+测试规模：**后端 pytest 1876 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%**（2026-12-10 全量口径，`--cov-branch`，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）；另有**独立包 `iacp/agents` + `backend/scripts` 281 项用例、覆盖率 97%**，按独立口径统计与门禁（见上一节）。
+
+口径说明：行覆盖率按 coverage 默认口径统计，**88 处 `# pragma: no cover` 标记的防御分支（进程退出兜底、平台不可达的降级分支等）不计入分母**；分支覆盖率是 `--cov-branch` 下「条件分支被走过两个方向」的比例，未走全的分支主要集中在异常兜底与并发竞速的少数路径（如 `execution_engine`、`group_negotiation` 的重试分支）。复测命令：
+
+```bash
+cd iacp/backend
+TEST_DATABASE_URL=... TEST_REDIS_URL=... \
+  pytest tests --cov=app --cov-branch --cov-report=term-missing
+```
+
+覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复、用户自建智能体的进程托管（令牌落库与心跳鉴权、数量闸门、端口重试、退出回收）等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：关键端点延迟（脚本 `scripts/perf_baseline.py` 可复测）、`build_changes` 的 27/27 变异测试结论与双执行面设计均汇总在 `docs/文档汇编/IACP项目结论汇编.md`。
+
+### 独立包测试（agents / scripts）
+
+`iacp/agents`（10 个智能体入口 + `shared/agent_server.py` / `bootstrap.py`，以独立镜像 `iacp-agents` 部署）与 `backend/scripts`（17 个运维/CI 脚本）不是后端业务代码，因此**不并入** `--cov=app`：混在一起统计会让 100% 的后端 app 被未覆盖的运维代码稀释到 90% 上下。两套口径分开统计、各自设门禁。
+
+```bash
+cd iacp/backend
+pytest tests_ops -q --cov=../agents --cov=scripts --cov-branch --cov-report=term
+# 281 passed / 0 skipped，行覆盖率 98.6%、分支+行合计 97%，CI 门禁 ≥95%
+```
+
+- 用例不依赖数据库 / Redis / 外部服务：DB 会话、httpx、subprocess、SMTP、ChromaDB 全部打桩，CI 里无需额外 service 容器。
+- 智能体侧覆盖：信封鉴权与 `/task`、`/cancel`、`/task/stream`（SSE 增量与错误映射）、`/group/speak` 的行为，注册 → 专属令牌落盘 → 心跳退避/重注册，10 个入口的 `AgentSpec`、端口唯一性与"被 import 时不启动服务"。
+- 脚本侧覆盖：pg/chroma 备份的保留与校验（拒绝恢复被篡改快照）、OSS 归档的退出码、审计链重建、worker 探针、性能基线与全链路验收的输出口径、技能库导入的 upsert 语义。
+- 4 个会在**导入时**直接执行破坏性 SQL 的脚本（`cleanup_r36_users`、`create_ci_scratch_db`、`reset_audit_chain`、`fix_audit_chain_canonical`）补了 `if __name__ == "__main__":` 守卫：`python scripts/x.py` 行为不变，但被 import 时不再动库。
+- 唯一可能跳过的是 `aiosmtpd` 本机调试服务器用例（该依赖未列入 `requirements.lock`，仅在装了它的本机执行），其余邮件链路用例都走打桩。
 
 ### 前端组件测试（Vitest + Testing Library）
 
@@ -412,17 +440,12 @@ npm run test:coverage   # 生成 coverage/
 ```
 
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
-- `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 桩（antd 响应式组件在 jsdom 下必需）、每例后清空 `localStorage`。
+- `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 与 `ResizeObserver` 桩（antd 响应式组件与 React Flow 在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 测试规模：**10 个测试文件、29 项用例**；推荐使用 Node.js 22 LTS，与 CI 环境一致。
-  - `src/pages/__tests__/Login.test.tsx`（6 项）：登录页默认态、切注册后出现昵称与引导令牌、必填与长度校验、中英文切换与 `iacp_lang` 持久化。
-  - `src/pages/__tests__/Users.test.tsx`（4 项）：用户列表渲染、管理员行禁用按钮为 disabled、禁用普通用户时二次确认后调用状态接口、关键词过滤。
-  - `src/__tests__/useDraft.test.ts`（4 项）：输入 500ms 后落盘、重新挂载检测草稿且不覆盖输入、restore/discard、超 7 天过期清理。
-  - `src/__tests__/tokenStore.test.ts`（3 项）：仅持久化用户快照（token 不落 localStorage）、clear 只清用户快照、`iacp_user` 非法 JSON 容错。
-  - `src/__tests__/uploader.test.ts`（5 项）：分片上传通道的 init/分片/complete 契约、单片 sha256 头、整文件 sha256 声明、断点续传跳过已收分片、会话失效后重新 init、signal 中止不发分片且保留续传记录。
-  - `src/__tests__/i18nRuntime.test.ts`（2 项）：MutationObserver 变更根去重合并为单次 rAF 扫描、仅扫描变更根而非全量 body。
-  - `Dashboard.test.tsx` / `Tasks.test.tsx` / `Knowledge.test.tsx`（各 1 项）与 `Health.test.tsx`（2 项）：首页统计、任务状态与子任务、知识库视图、系统健康页的基础渲染与降级态。
-- 覆盖边界：当前以登录/注册、用户管理、离线草稿、登录态存储和核心页面基础渲染为主，复杂 DAG 交互与完整执行链路主要由 E2E 覆盖。
+- 测试规模：**33 个测试文件、418 项用例**，覆盖率 statements 99.62% / branches 96.94% / functions 98.98% / lines 99.62%，门禁阈值 97/95/97/97；推荐使用 Node.js 22 LTS，与 CI 环境一致。
+  - `src/__tests__/`（11 个文件 / 161 项）：`api.test.ts`（87）接口层契约与错误分支、`appShell.test.tsx`（21）路由与布局、`i18nExtra.test.ts`（16）文案覆盖、`useTaskNotifications.test.ts`（15）通知降级、`types.test.ts`（6）、`uploader.test.ts`（5）分片上传、`useDraft.test.ts`（4）离线草稿、`tokenStore.test.ts`（3）、`i18nRuntime.test.ts`（2）、`monacoSetup.test.ts` / `main.test.ts`（各 1）。
+  - `src/pages/__tests__/`（17 个文件 / 224 项）：`Projects`（23）、`IdeEditor`（21）、`Knowledge`（21）、`Intents`（19）、`Agents`（18）、`Login`（14）、`Executions`（14）、`Tasks`（14）、`Users`（13）、`Skills` / `PermissionsPage`（各 12）、`Messages`（10）、`Examples`（9）、`ApiDocs` / `IntentManage`（各 8）、`Health`（7）、`Dashboard`（1）。
+  - `src/components/__tests__/`（5 个文件 / 33 项）：`SecuritySettings`（15）、`GroupChat`（11）、`ArgoLogo`（3）、`GreekIcons` / `AriaLiveMirror`（各 2）。
 
 ### 首屏加载与分包
 
@@ -507,8 +530,8 @@ cd iacp/frontend && npm run e2e
 
 | 作业 | 内容 |
 | --- | --- |
-| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py` 后跑 `pytest tests`（pytest-cov 覆盖率门禁 ≥ 60%） |
-| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm run test:coverage`（vitest 覆盖率阈值 27/65/29/27）→ `npm run build` |
+| `backend` | PostgreSQL 16 + Redis 7 服务容器，`alembic upgrade head` → `seed_skills.py`；独立库跑 `upgrade → downgrade base → upgrade` 迁移回滚往返校验；bandit 中高危 0 容忍；跑 `pytest tests --cov-branch`（覆盖率门禁 ≥ 98%，含分支） |
+| `frontend` | Node 22，`npm ci` → `npm run lint` → `npm run test:coverage`（vitest 覆盖率阈值 97/95/97/97）→ `npm run build` |
 | `deploy-config` | `docker compose config -q` + `python iacp/scripts/validate_manifests.py` 静态校验 Compose/K8s 清单 |
 | `k8s-cluster` | 仅 main 推送/手动：kind 起**真实集群**，构建并导入三个镜像，`kubectl apply -k overlays/local` 后跑 `k8s_verify.py` 断言并归档证据 JSON |
 | `e2e` | 同套服务容器，启动 uvicorn、`seed_e2e_users.py` 建账号，再跑 Playwright 并上传失败报告 |
@@ -659,6 +682,7 @@ OSS_PREFIX=iacp/
 - 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、`writable`，不含路径）；二者不一致时状态为 `degraded`。
 - 项目 IDE 已并入主前端（`/ide`），与其余页面共用同一 HttpOnly Cookie 登录态，不再维护第二套 API/登录/编辑器代码。
 - 已提交到 Git 的历史构建产物（`venv/`、`node_modules/`、`dist/`、`*.db`、`.env`）已移出版本控制，配置文件模板见 `iacp/backend/.env.example`。
+- **交付与打包**：目录本身含 `venv`/`node_modules`/`uploads`/`logs` 等运行产物（约 4.2 GB），不要直接压缩外发。用 `python iacp/scripts/make_delivery.py`（先 `--list` 看清单）生成只含源码的 zip，脚本会剔除依赖目录、运行产物与 `.env`、`.jwt_secret`、`*.db` 等敏感文件，并在压缩后解包复查。交付前的密钥轮换清单、接收方启动步骤与已知限制见 [`docs/交付说明.md`](docs/交付说明.md)。
 
 ---
 

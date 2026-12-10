@@ -259,6 +259,9 @@ services:
       BOOTSTRAP_ADMIN_TOKEN: ${BOOTSTRAP_ADMIN_TOKEN:-}
       AGENT_TOKEN: ${AGENT_TOKEN:-}
       AGENT_TASK_TOKEN: ${AGENT_TASK_TOKEN:-}
+      # 托管子进程在容器内同样以 127.0.0.1:8000 回连 API；容器内 worker
+      # 数 >1 时启停接口会明确返回 409（进程只属于拉起它的 worker）。
+      MANAGED_AGENT_PLATFORM_URL: ${MANAGED_AGENT_PLATFORM_URL:-http://127.0.0.1:8000/api/v1}
       # 沙箱容器隔离（auto/on 时生效）。需要宿主 Docker daemon：
       # 取消下面两行注释，并确保 SANDBOX_DOCKER_* 变量按需透传
       # SANDBOX_DOCKER_ISOLATION: ${SANDBOX_DOCKER_ISOLATION:-on}

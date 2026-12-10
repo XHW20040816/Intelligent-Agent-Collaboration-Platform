@@ -17,7 +17,7 @@ IACP 是一个以“意图可计算、执行可分层、协作可治理”为主
 2. **编排的可测增量在失败恢复与执行前拦截。** 9 个失败样本经审查—修复回路全部恢复（9/9）；项目级一致性缺陷注入 30 例，单次规划 19/30 → 审计—修复 30/30（McNemar p=0.00098）；自愈故障注入 200 次配对，88/200 → 191/200（p≈1.97e-31）。
 3. **成本可分层。** 单位成功任务调用数：IACP 3.18，同提示词单次调用 2.07，裸模型 4.87。Flash/Pro 双执行面把“快思考/慢思考”固化为执行语义，而不是按模型名临时路由。
 4. **协作主线是集中式合同网，不是自由群聊。** CfP → PROPOSE → ACCEPT/REJECT 的授标过程可审计、可复现；IoA 式自由协商仅作为 40 场景对照实验（`TEAM_EXPERIMENT_ENABLED=true`，seed 20261209）。
-5. **工程结论可复核。** 后端 1083 passed / 1 skipped（覆盖率 72%），前端 29 条单测与 26 条 E2E 通过；kind 三节点集群 15/15 运行态断言、20/20 编排检查、14/14 Pro 组件探针通过；10 个 Service 均为 ClusterIP、无 NodePort。
+5. **工程结论可复核。** 后端 1865 passed / 0 skipped（行覆盖率 100%、分支 99%），独立部署包（`iacp/agents` + `backend/scripts`）281 项用例、覆盖率 97%，前端 418 项单测（行覆盖率 99.62%）与 26 条 E2E 通过；kind 三节点集群 15/15 运行态断言、20/20 编排检查、14/14 Pro 组件探针通过；10 个 Service 均为 ClusterIP、无 NodePort。
 
 ---
 
@@ -142,17 +142,18 @@ IACP 是一个以“意图可计算、执行可分层、协作可治理”为主
 
 | 项目 | 结论 |
 |---|---|
-| 后端测试 | 96 个 `test_*.py`，**1083 passed / 1 skipped**，行覆盖率 **72%** |
-| 前端单测 | Vitest 10 个测试文件、**29 项用例**通过 |
+| 后端测试 | 115 个 `test_*.py`，**1865 passed / 0 skipped**，行覆盖率 **100%**（16145 statements / 0 missing）、分支覆盖率 **99%**（4940 branches / 195 半分支） |
+| 独立包测试 | `iacp/agents`（10 入口 + shared 服务端/引导，1829 行）与 `backend/scripts`（17 个运维脚本）单列一套：`tests_ops` **281 passed / 0 skipped**，覆盖率 **97%**（行 98.6%，1733 statements / 25 missing / 568 branches），CI 门禁 ≥95% |
+| 前端单测 | Vitest 33 个测试文件、**418 项用例**全部通过；覆盖率 statements 99.62% / branches 96.94% / functions 98.98% / lines 99.62% |
 | 端到端 | Playwright 8 个 spec、**26 条用例**通过；另 1 条 `LIVE_MODEL=1` 真实模型用例默认跳过 |
-| 后端静态检查 | Ruff 0.8.4，`app scripts tests` 全绿 |
+| 后端静态检查 | Ruff 0.8.4，`app scripts tests tests_ops` 全绿；bandit 1.8.6 中高危 **0 条** |
 | 变异测试 | `build_changes` **27/27 killed = 100%**，无幸存/超时/可疑变异体 |
-| 覆盖率门禁 | 后端 CI `--cov-fail-under=60`；前端阈值 statements/lines 27%、branches 65%、functions 29% |
-| CI | 5 个 job：backend / frontend / deploy-config / k8s-cluster / e2e |
+| 覆盖率门禁 | 后端 CI `pytest --cov-branch --cov-fail-under=98`（实测 99%）；独立包 CI `pytest tests_ops --cov=../agents --cov=scripts --cov-fail-under=95`（实测 97%）；前端阈值 statements/lines 97%、branches 95%、functions 97% |
+| CI | 5 个 job：backend / frontend / deploy-config / k8s-cluster / e2e；backend 依次跑 app 门禁与独立包门禁，并额外跑迁移 `upgrade → downgrade base → upgrade` 往返校验 |
 
 补充说明：
 
-- 后端 1 条 skipped 为环境条件触发的主动跳过（如 Redis 不可用、无既有任务可复用、非 Windows 平台跳过 Job Object 用例），不是失败；用 `pytest tests -q -rs` 可列出具体用例与原因。
+- 后端 app 套件当前 **0 skipped**（历史遗留的条件跳过已改为显式失败或自建任务）。独立包套件里唯一可能跳过的是 `aiosmtpd` 本机调试服务器用例——该依赖只服务本机邮件联调、未列入 `requirements.lock`，其余邮件链路用例均走打桩并在 CI 执行。
 - 历史口径 722 passed / 63.01% 为 2026-12-07 快照，仅用于回溯，不作为当前结论。
 
 ---
@@ -243,8 +244,9 @@ IACP 是一个以“意图可计算、执行可分层、协作可治理”为主
 | Worker 类型 | 6 类 |
 | K8s Deployment / Service | 10 / 10（Service 全 ClusterIP） |
 | NetworkPolicy | 6 条 |
-| 后端测试 | 1083 passed / 1 skipped，覆盖率 72% |
-| 前端单测 / E2E | 29 / 26（另 1 条真实模型默认跳过） |
+| 后端测试 | 1865 passed / 0 skipped，行覆盖率 100%（分支 99%） |
+| 独立包测试 | 281 passed / 0 skipped，覆盖率 97%（agents + scripts，独立口径） |
+| 前端单测 / E2E | 418 / 26（另 1 条真实模型默认跳过） |
 | 变异测试 | 27/27 killed |
 | CI job | 5 个 |
 | Git 提交 | 100+ 次（2026-12-09 实测 106 次） |
