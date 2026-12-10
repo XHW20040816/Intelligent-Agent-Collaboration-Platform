@@ -155,7 +155,7 @@ Intelligent-Agent-Collaboration-Platform/
 - Python 3.11+（后端测试与 Docker 镜像使用 3.12，清单校验 job 使用 3.11）
 - Node.js 22 LTS（推荐，与 CI 一致；Vite 最低要求为 20.19+ 或 22.12+）
 - Redis（自愈、心跳、任务状态依赖）
-  - 兼容性提示：redis-py 8.x 同步客户端默认 RESP3（HELLO 指令），Redis 5 及更早版本不支持，项目内所有同步客户端已固定 `protocol=2`；本地演示可直接使用便携版 `redis-server.exe`（无需 Docker/WSL）。
+  - 兼容性提示：redis-py 8.x 同步客户端默认 RESP3（HELLO 指令），Redis 5 及更早版本不支持，项目内所有同步客户端已固定 `protocol=2`；本地演示可直接使用便携版 `redis-server.exe`（无需 Docker/WSL）。注意该二进制受 `.gitignore` 排除、**不在仓库与交付包内**：需自行下载 Windows 版 Redis 解压到 `iacp/redis/`，或直接用 `iacp/docker-compose.yml` 里的 Redis 服务。
 - PostgreSQL（生产、Compose 默认，Alembic 完整迁移）；SQLite 仅用于轻量单测（`create_all`），不支持完整迁移
 - 可用的 LLM API Key（OpenAI 兼容或 Anthropic）
 - 可选：Docker Desktop / Docker Engine（启动依赖、全栈编排及生成代码的容器隔离验证）
