@@ -66,7 +66,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 pytest 1894 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 334 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 36 个测试文件、599 项用例，`npm test` 全绿；覆盖率 statements 99.90% / branches 98.85% / functions 98.00% / lines 99.90%，已全部达到 97/95/97/97 门禁）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
+| 测试 | pytest + pytest-asyncio（后端 pytest 1894 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 334 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 37 个测试文件、603 项用例，`npm test` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 98.00% / lines 99.90%，已全部达到 97/95/97/97 门禁）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -443,7 +443,7 @@ npm run test:coverage   # 生成 coverage/
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
 - `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 与 `ResizeObserver` 桩（antd 响应式组件与 React Flow 在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 测试规模：**36 个测试文件、599 项用例**，`npm test` 与 `npm run test:coverage` 全绿；覆盖率 statements 99.90% / branches 98.85% / functions 98.00% / lines 99.90%，均高于 97/95/97/97 门禁；推荐使用 Node.js 22 LTS，与 CI 环境一致。
+- 测试规模：**37 个测试文件、603 项用例**，`npm test` 与 `npm run test:coverage` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 98.00% / lines 99.90%，均高于 97/95/97/97 门禁；推荐使用 Node.js 22 LTS，与 CI 环境一致。
   - `src/__tests__/`（11 个文件 / 171 项）：`api.test.ts`（85）接口层契约与错误分支、`appShell.test.tsx`（23）路由与布局、`i18nExtra.test.ts`（16）文案覆盖、`useTaskNotifications.test.ts`（15）通知降级、`uploader.test.ts`（13）分片上传、`types.test.ts`（6）、`tokenStore.test.ts`（5）、`useDraft.test.ts`（4）离线草稿、`i18nRuntime.test.ts`（2）、`monacoSetup.test.ts` / `main.test.ts`（各 1）。
   - `src/pages/__tests__/`（19 个文件 / 358 项）：`Knowledge`（47）、`Users`（43）、`Projects`（38）、`Agents`（26）、`IdeEditor`（21）、`Health`（36）、`Intents`（19）、`Ops`（17）、`Login`（17）、`Executions` / `Tasks`（各 14）、`PermissionsPage` / `Skills`（各 12）、`Messages`（10）、`Examples`（9）、`ApiDocs` / `IntentManage`（各 8）、`ProTools`（6）、`Dashboard`（1）。
   - `src/components/__tests__/`（6 个文件 / 41 项）：`SecuritySettings`（17）、`GroupChat`（11）、`ErrorBoundary`（6）、`ArgoLogo`（3）、`GreekIcons` / `AriaLiveMirror`（各 2）。

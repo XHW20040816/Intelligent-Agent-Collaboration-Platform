@@ -30,7 +30,7 @@ import type { TabsProps } from 'antd';
 
 const { Text, Title, Paragraph } = Typography;
 
-interface ExampleIntent {
+export interface ExampleIntent {
   id: string;
   type: string;
   label: string;
@@ -642,11 +642,16 @@ const AGENT_TYPE_MAP: Record<string, string> = {
   doc_agent: '文档智能体',
 };
 
-export default function Examples() {
+interface ExamplesProps {
+  /** 示例库：默认内置 8 条；需要自定义示例集（或注入边界数据）时可覆盖 */
+  examples?: ExampleIntent[];
+}
+
+export default function Examples({ examples = EXAMPLES }: ExamplesProps) {
   const [search, setSearch] = useState('');
   const [activeTab, setActiveTab] = useState('browse');
 
-  const filtered = EXAMPLES.filter(
+  const filtered = examples.filter(
     (e) =>
       !search ||
       e.userInput.includes(search) ||
@@ -791,7 +796,7 @@ export default function Examples() {
               style={{ maxWidth: 420 }}
             />
             <Text type="secondary" style={{ lineHeight: '32px' }}>
-              共 {filtered.length} / {EXAMPLES.length} 个示例
+              共 {filtered.length} / {examples.length} 个示例
             </Text>
           </div>
           {filtered.length === 0 ? (
