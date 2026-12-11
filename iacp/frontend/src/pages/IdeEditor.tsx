@@ -265,6 +265,7 @@ export default function IdeEditor() {
           <Select
             showSearch
             placeholder="搜索并选择项目"
+            aria-label="选择项目"
             style={{ width: '100%' }}
             value={selectedProjectId}
             onChange={handleProjectChange}
@@ -326,7 +327,7 @@ export default function IdeEditor() {
             )}
           />
         ) : (
-          <div style={{ padding: 24, color: '#a39b8b', textAlign: 'center' }}>请先选择项目</div>
+          <div style={{ padding: 24, color: '#6b6455', textAlign: 'center' }}>请先选择项目</div>
         )}
       </div>
       <div

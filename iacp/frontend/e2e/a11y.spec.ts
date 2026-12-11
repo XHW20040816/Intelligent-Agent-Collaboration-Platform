@@ -6,16 +6,26 @@ import { loginAsAdmin } from './helpers';
 const PAGES = [
   ['/dashboard', '仪表盘'],
   ['/intents', '意图提交'],
+  ['/projects', '项目管理'],
+  ['/ide', 'IDE 编辑器'],
   ['/tasks', '任务编排'],
   ['/executions', '执行监控'],
   ['/knowledge', '知识库'],
   ['/skills', '技能配置'],
+  ['/messages', '消息'],
+  ['/pro', 'Pro 工具'],
   ['/users', '用户管理'],
   ['/system-health', '健康检查'],
+  ['/ops', '运维中心'],
+  ['/api-docs', '接口文档'],
 ] as const;
 
 test.describe('无障碍自动审计（axe-core）', () => {
   test.beforeEach(async ({ page }) => {
+    // 页面入场动画（rise-3d 等）会让元素在半透明状态下被采样，
+    // 颜色对比度按动画中间帧算会低到误报。走 prefers-reduced-motion
+    // 分支让页面直接落到稳定态，顺带覆盖"减弱动效"这条无障碍路径。
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await loginAsAdmin(page);
   });
 

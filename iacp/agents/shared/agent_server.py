@@ -14,10 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import httpx
+import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-import uvicorn
 
 if TYPE_CHECKING:
     # openai 属于 Pro 可选依赖，只在类型注解里引用，运行期不导入
@@ -137,11 +137,11 @@ _openai_client_cache: dict[tuple[str, str], "AsyncOpenAI"] = {}
 
 def _get_or_create_openai_client(api_key: str, base_url: str) -> "AsyncOpenAI":
     """获取或创建 OpenAI 兼容客户端（按 base_url + key 指纹缓存，避免每次请求新建连接池）。"""
-    from openai import AsyncOpenAI
-
     # 用完整 key 的哈希做指纹：前 8 位 + 长度会碰撞，导致复用绑定了错误 key 的 client。
     # 缓存里不存明文 key，只存摘要。
     import hashlib
+
+    from openai import AsyncOpenAI
     fingerprint = (base_url, hashlib.sha256(api_key.encode("utf-8")).hexdigest())
     client = _openai_client_cache.get(fingerprint)
     if client is None:
@@ -895,7 +895,7 @@ def _crewai_document_raw(
         llm_kwargs = _crewai_llm_kwargs(cfg, proxy)
         if llm_kwargs is None:
             return None
-        from crewai import Agent, Crew, LLM, Process, Task
+        from crewai import LLM, Agent, Crew, Process, Task
 
         try:
             llm = LLM(**llm_kwargs)

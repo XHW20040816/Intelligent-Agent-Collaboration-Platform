@@ -28,14 +28,24 @@ async function seedProjects(page: import('@playwright/test').Page, count = 3) {
 test.describe('移动端适配（390×844 手机视口）', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
+  test.beforeEach(async ({ page }) => {
+    // 页面入场动画与侧栏宽度过渡会让元素在"动到一半"时被采样：
+    // 那一刻的 rect 还没落到最终位置，会把过渡帧误判成横向溢出。
+    // 走 prefers-reduced-motion 分支（index.css 已置 animation:none），
+    // 测到的就是用户实际停留的稳定布局。
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+  });
+
   async function pageNotOverflowing(page: import('@playwright/test').Page) {
     const offenders = await page.evaluate(() => {
       const vw = window.innerWidth;
       const bad: string[] = [];
       document.querySelectorAll('body *').forEach((el) => {
-        // 滚动容器内部的横向溢出是预期行为（表格横向滚动）
+        // 滚动容器内部的横向溢出是预期行为（表格横向滚动）；
+        // .login-stage-clip 是 overflow:hidden 的全屏裁剪层，里面的光晕/射线
+        // 造型本来就会超出视口，被裁掉后不影响页面滚动宽度。
         const scroller = (el as HTMLElement).closest(
-          '.ant-table-content, .ant-table-body, .code-card, .execution-log, .dag-container, .monaco-editor',
+          '.ant-table-content, .ant-table-body, .code-card, .execution-log, .dag-container, .monaco-editor, .login-stage-clip',
         );
         if (scroller) return;
         const r = el.getBoundingClientRect();

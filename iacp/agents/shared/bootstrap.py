@@ -9,7 +9,6 @@ import sys
 from dataclasses import dataclass
 
 import httpx
-
 from shared.agent_server import agent_auth_headers, run_agent_server, set_self_token
 
 

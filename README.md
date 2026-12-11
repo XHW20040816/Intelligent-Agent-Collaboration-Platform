@@ -66,7 +66,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 pytest 1897 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96.12%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 334 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 37 个测试文件、603 项用例，`npm test` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 98.00% / lines 99.90%，已全部达到 97/95/97/97 门禁）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
+| 测试 | pytest + pytest-asyncio（后端 pytest 1897 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96.12%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 337 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 37 个测试文件、604 项用例，`npm test` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 97.86% / lines 99.90%，已全部达到 97/95/97/97 门禁）；Playwright 端到端 32 条（另有 1 条真实模型用例默认跳过） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -115,7 +115,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
 │   │   ├── tests/                   # 后端业务代码单元测试（pytest 1897 passed / 0 skipped）
-│   │   ├── tests_ops/               # 独立包测试（iacp/agents + backend/scripts，334 项，独立覆盖率口径）
+│   │   ├── tests_ops/               # 独立包测试（iacp/agents + backend/scripts，337 项，独立覆盖率口径）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -403,7 +403,7 @@ python analysis/log_analysis.py         # 生成日志/测试统计与可视化�
 
 任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）与对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）的结论汇总在 `docs/文档汇编/IACP项目结论汇编.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案全部恢复（9/9；第 9 个 `plan-divergence-01` 经确定性判定器修正为通过）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用。
 
-测试规模：**后端 pytest 1897 passed / 0 skipped，行覆盖率 100%（16575 statements / 0 missing）、分支覆盖率 96.12%（5074 branches / 197 半分支）**（2026-12-11 全量口径，`--cov-branch`，单机 9 分 53 秒，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）；另有**独立包 `iacp/agents` + `backend/scripts` 334 项用例、覆盖率 97%**，按独立口径统计与门禁（见上一节）。
+测试规模：**后端 pytest 1897 passed / 0 skipped，行覆盖率 100%（16576 statements / 0 missing）、分支覆盖率 96.12%（5072 branches / 197 半分支）**（2026-12-11 全量口径，`--cov-branch`，单机 15 分 31 秒，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）；另有**独立包 `iacp/agents` + `backend/scripts` 337 项用例、覆盖率 97%**，按独立口径统计与门禁（见上一节）。
 
 口径说明：行覆盖率按 coverage 默认口径统计，**88 处 `# pragma: no cover` 标记的防御分支（进程退出兜底、平台不可达的降级分支等）不计入分母**；分支覆盖率是 `--cov-branch` 下「条件分支被走过两个方向」的比例，未走全的分支主要集中在异常兜底与并发竞速的少数路径（如 `execution_engine`、`group_negotiation` 的重试分支）。复测命令：
 
@@ -422,7 +422,7 @@ TEST_DATABASE_URL=... TEST_REDIS_URL=... \
 ```bash
 cd iacp/backend
 pytest tests_ops -q --cov=../agents --cov=scripts --cov-branch --cov-report=term
-# 334 passed / 0 skipped，行覆盖率 98.6%、分支+行合计 97%，CI 门禁 ≥95%
+# 337 passed / 0 skipped，行覆盖率 98.6%、分支+行合计 97%，CI 门禁 ≥95%
 ```
 
 - 用例不依赖数据库 / Redis / 外部服务：DB 会话、httpx、subprocess、SMTP、ChromaDB 全部打桩，CI 里无需额外 service 容器。
@@ -443,7 +443,7 @@ npm run test:coverage   # 生成 coverage/
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
 - `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 与 `ResizeObserver` 桩（antd 响应式组件与 React Flow 在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 测试规模：**37 个测试文件、603 项用例**，`npm test` 与 `npm run test:coverage` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 98.00% / lines 99.90%，均高于 97/95/97/97 门禁；推荐使用 Node.js 22 LTS，与 CI 环境一致。
+- 测试规模：**37 个测试文件、604 项用例**，`npm test` 与 `npm run test:coverage` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 97.86% / lines 99.90%，均高于 97/95/97/97 门禁；推荐使用 Node.js 22 LTS，与 CI 环境一致。
   - `src/__tests__/`（11 个文件 / 171 项）：`api.test.ts`（85）接口层契约与错误分支、`appShell.test.tsx`（23）路由与布局、`i18nExtra.test.ts`（16）文案覆盖、`useTaskNotifications.test.ts`（15）通知降级、`uploader.test.ts`（13）分片上传、`types.test.ts`（6）、`tokenStore.test.ts`（5）、`useDraft.test.ts`（4）离线草稿、`i18nRuntime.test.ts`（2）、`monacoSetup.test.ts` / `main.test.ts`（各 1）。
   - `src/pages/__tests__/`（19 个文件 / 358 项）：`Knowledge`（47）、`Users`（43）、`Projects`（38）、`Agents`（26）、`IdeEditor`（21）、`Health`（36）、`Intents`（19）、`Ops`（17）、`Login`（17）、`Executions` / `Tasks`（各 14）、`PermissionsPage` / `Skills`（各 12）、`Messages`（10）、`Examples`（9）、`ApiDocs` / `IntentManage`（各 8）、`ProTools`（6）、`Dashboard`（1）。
   - `src/components/__tests__/`（6 个文件 / 41 项）：`SecuritySettings`（17）、`GroupChat`（11）、`ErrorBoundary`（6）、`ArgoLogo`（3）、`GreekIcons` / `AriaLiveMirror`（各 2）。
@@ -479,11 +479,11 @@ cd iacp/frontend && npm run e2e
 
 - 配置在 `playwright.config.ts`：默认复用本机 Chrome（CI 用 `E2E_CHANNEL=chromium` 的 Playwright 浏览器），
   `webServer` 自动拉起 5173，`retries: 0`、`workers: 1`，失败保留 trace 与截图。
-- 用例 **26 条、8 个文件**（`e2e/`），五组：
+- 用例 **32 条、8 个文件**（`e2e/`），五组：
   - 功能 9 条：登录页空表单校验、中英文切换、管理员真实登录；用户列表与角色/状态标签、关键词过滤、
     管理员行禁用按钮置灰、禁用二次确认与取消；意图输入草稿刷新后恢复；意图提交 → 任务创建 → 执行启动 → 完成态展示。
   - 国际化 2 条（`i18n.spec.ts`）：登录页切换英文后残留中文为 0；15 个路由逐页英文模式残留中文为 0。
-  - 无障碍 9 条（`a11y.spec.ts`）：8 个业务页 + 登录页，按 WCAG 2.1 A/AA 用 `@axe-core/playwright` 审计。
+  - 无障碍 15 条（`a11y.spec.ts`）：14 个业务页 + 登录页，按 WCAG 2.1 A/AA 用 `@axe-core/playwright` 审计。
     全局 message 通知经 `AriaLiveMirror` 组件镜像到 `aria-live="assertive"` 区域供读屏播报。
   - 键盘 4 条（`keyboard.spec.ts`）：skip-link 跳转、菜单方向键、弹窗 Esc 关闭与焦点归还、纯键盘登录。
   - 移动端 2 条（`mobile.spec.ts`）：390×844 视口下登录页与项目页无横向溢出、侧栏自动收起、表格横向滚动。
@@ -524,7 +524,7 @@ cd iacp/frontend && npm run e2e
 - **产物回收站**：项目删除进入回收站（本地 / OSS / 内存后端一致支持），管理员可 `restore` / `purge`；`storage.py` 归档语义保持不变。
 - **调度与竞速**：`rank_candidates` 在 FAISS 语义分上叠加负载、容量、心跳陈旧惩罚、运行版本协商与 7 天在线成功率（Redis 计数，Beta 先验平滑避免低样本抖动）；`AGENT_RACE_ENABLED=true` 时同一子任务由多个 Agent 并行执行，按通过票数与警告数择优，并对互不冲突的 `files` 做结构化合并，同文件冲突写入冲突台账（`/api/v1/executions` 相关接口）供人工裁决；队列深度看板可自动恢复或暂停闲置 Agent 实例；无共识回退串行自愈。
 - **备份**：`python scripts/chroma_backup.py backup --out backups/chroma.json` 导出向量与文档，`restore` 校验 SHA-256 后分批 upsert（默认拒绝覆盖已有集合，`--force` 才覆盖同 id），`verify` 子命令校验备份文件完整性；`python scripts/pg_backup.py backup` 调用 `pg_dump` 生成 gzip 逻辑备份，`list` 查看、`restore <文件> --yes` 恢复，默认保留 7 天；`docker-compose.yml` 内置 `backup` 服务可定时执行上述脚本。Windows 下自动回退到 `C:\Program Files\PostgreSQL\17\bin\pg_dump.exe`。
-- **恢复演练**：`python scripts/restore_drill.py --latest --recreate --target-url postgresql://…/iacp_drill` 把 dump 恢复到隔离库（拒绝与源库同库），再比对 Alembic 版本、7 张核心表行数与审计哈希链，任一项失败退出码 1，`--json-out` 留档。除同宿主隔离实例外，已做过**虚拟机异机演练**：`wsl --import` 一个独立发行版（Alpine + PostgreSQL 17.12，独立内核与虚拟磁盘），`--target-url` 指向该 VM 的 `172.x.x.x:5432`，实测 dump 80 KB、建库 0.30s、恢复 0.32s、校验 0.60s、全流程 1.23s，7 张核心表 0 偏差、审计链 9 条 valid（`iacp/experiments/results/drill-vm-wsl2.json`）。真跨机房还需把 dump 搬到另一台物理/云主机，且端到端 RTO 要把 dump 传输时间算进去。
+- **恢复演练**：`python scripts/restore_drill.py --latest --recreate --target-url postgresql://…/iacp_drill` 把 dump 恢复到隔离库（拒绝与源库同库），再比对 Alembic 版本、7 张核心表行数与审计哈希链，任一项失败退出码 1，`--json-out` 留档。除同宿主隔离实例外，已做过**虚拟机异机演练**：`wsl --import` 一个独立发行版（Alpine + PostgreSQL 17.12，独立内核与虚拟磁盘），`--target-url` 指向该 VM 的 `172.x.x.x:5432`，实测 dump 80 KB、建库 0.30s、恢复 0.32s、校验 0.60s、全流程 1.23s，7 张核心表 0 偏差、审计链 9 条 valid（结果 JSON 为本地留档 `iacp/experiments/results/drill-vm-wsl2.json`；该目录按 `.gitignore` 排除，不随仓库与交付包分发，复测用上文 `restore_drill.py` 命令即可重建）。真跨机房还需把 dump 搬到另一台物理/云主机，且端到端 RTO 要把 dump 传输时间算进去。
 
 ### 持续集成（GitHub Actions）
 
@@ -692,4 +692,8 @@ OSS_PREFIX=iacp/
 ## 九、许可证
 
 本项目采用 [MIT License](LICENSE)，允许复用、修改与商用，保留版权与许可声明即可。
+
+随仓库分发的第三方内容（运行时依赖、`iacp/backend/skills/` 下的内置技能包、字体与图标）的来源与许可状态见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；其中 4 个技能包（`ui-ux-pro-max`、`brand`、`banner-design`、`slides`）
+包内未声明许可，公开发布前需按该文件说明补齐或移除。
 

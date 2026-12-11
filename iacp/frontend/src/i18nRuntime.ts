@@ -26,6 +26,7 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/^共 (\d+) 条意图$/, 'Total $1 intents'],
   [/^共 (\d+) 个项目$/, '$1 projects in total'],
   [/^共 (\d+) 条消息$/, 'Total $1 messages'],
+  [/^共 (\d+) 条$/, '$1 entries'],
   [
     /^共 (\d+) 个接口 · 列表由后端 OpenAPI 实时生成$/,
     '$1 endpoints · generated live from backend OpenAPI',

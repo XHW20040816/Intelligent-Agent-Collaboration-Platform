@@ -1,4 +1,4 @@
-/* ═══════════════════════════════════════════════════════════════
+﻿/* ═══════════════════════════════════════════════════════════════
    ARGO · IACP 视觉系统 v2 —— 「Maison Élara」编辑志 × 古希腊美学
    米白 / 暖象牙 / 哑光炭灰 / 低饱和陶土金
    语言：超大衬线标题 · 金色细线小节标签 · 明暗交替 · 细边框卡片 · 大留白
@@ -16,13 +16,14 @@
   --charcoal-3: #34302a;
 
   /* —— 金属 —— */
-  --gold: #b28d4f; /* 低饱和陶土金（主强调） */
+  --gold: #b28d4f; /* 低饱和陶土金（主强调，用于线条与装饰） */
+  --gold-ink: #8a6a2f; /* 同色系文字金：纸面底色上满足 WCAG AA 4.5:1 */
   --gold-soft: #c8b485;
-  --terracotta: #a9825f; /* 陶土 */
-  --bronze: #8c7a5b;
-  --olive: #7d8f69;
-  --brick: #a5574a;
-  --sand: #b08a45;
+  --terracotta: #8a6540; /* 陶土 */
+  --bronze: #6f5f45;
+  --olive: #5c6b4a;
+  --brick: #8c4136;
+  --sand: #86681f;
 
   /* —— 线与文字 —— */
   --line: #e3dccb; /* 象牙发丝线 */
@@ -93,7 +94,7 @@ h5.ant-typography,
   font-weight: 600;
   letter-spacing: 2.6px;
   text-transform: uppercase;
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .section-label::before {
@@ -472,7 +473,7 @@ h5.ant-typography,
 }
 .app-header .ant-btn-default:hover {
   border-color: var(--gold-soft);
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 /* ═══════════ 内容区 · 整幅象牙纸面（编辑志留白） ═══════════ */
@@ -698,6 +699,18 @@ h5.ant-typography,
   letter-spacing: 0.2px;
 }
 
+/* 表格空态文案属于正文信息（并非禁用控件），antd 默认用 colorTextDisabled，
+   在象牙纸面上只有 1.6:1，这里改用可读的次级文字色。 */
+.app-content .ant-table-wrapper .ant-table-tbody > tr.ant-table-placeholder > td,
+.app-content .ant-table-wrapper .ant-table-tbody > tr.ant-table-placeholder {
+  color: #6f6859;
+}
+
+/* 列表空态同理：antd 用 colorTextDisabled，读不清。 */
+.app-content .ant-list .ant-list-empty-text {
+  color: #6f6859;
+}
+
 .status-dot {
   display: inline-block;
   width: 8px;
@@ -746,12 +759,12 @@ h5.ant-typography,
 .ant-tag-blue,
 .ant-tag-geekblue {
   background: #efe7d6 !important;
-  color: #8a6e4b !important;
+  color: #7a5f3c !important;
   border-color: #e0d5bc !important;
 }
 .ant-tag-purple {
   background: #ede2d2 !important;
-  color: #8c7a5b !important;
+  color: #6f5f45 !important;
   border-color: #decdb4 !important;
 }
 .ant-tag-cyan {
@@ -766,26 +779,41 @@ h5.ant-typography,
 }
 .ant-tag-gold {
   background: #f2e9d3 !important;
-  color: #96813f !important;
+  color: #6d5a25 !important;
   border-color: #e4d7b4 !important;
 }
 .ant-tag-red,
 .ant-tag-volcano,
 .ant-tag-error {
   background: #f2e1da !important;
-  color: #a5574a !important;
+  color: #8c4136 !important;
   border-color: #e4cfc5 !important;
 }
 .ant-tag-orange {
   background: #f2e9dc !important;
-  color: #a9743f !important;
+  color: #7a5228 !important;
   border-color: #e4d5b8 !important;
 }
 .ant-tag-magenta,
 .ant-tag-pink {
   background: #efe0dc !important;
-  color: #a56a62 !important;
+  color: #7d4740 !important;
   border-color: #e0ccc5 !important;
+}
+/* success 标签：antd 由 colorSuccess 派生的底色偏灰，与文字只有 2.5:1，统一到橄榄色系 */
+.ant-tag-success,
+.ant-tag-processing {
+  background: #e9eedf !important;
+  color: #4a5c3a !important;
+  border-color: #d4dec2 !important;
+}
+
+/* /api-docs 的 PATCH 方法标签走 antd cyan 默认色（#08979c on #e6fffb ≈ 3.6:1），
+   达不到 4.5:1；压深前景、底与描边保持同色系 */
+.ant-tag-cyan {
+  background: #e6fffb !important;
+  color: #0b5f63 !important;
+  border-color: #b5e8e0 !important;
 }
 
 /* ═══════════ 仪表盘 · 编辑志英雄横幅（神庙黄昏） ═══════════

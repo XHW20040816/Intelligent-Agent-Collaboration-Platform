@@ -10,6 +10,7 @@ Downward API 注入的 ``POD_NAME``；容器内没有该变量时依次回退到
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import socket
 from functools import lru_cache
@@ -27,9 +28,12 @@ def instance_id() -> str:
         if value:
             return value[:128]
     try:
-        return socket.gethostname()[:128]
+        host = socket.gethostname()
     except OSError:  # pragma: no cover - 极端环境无主机名
         return "unknown"
+    # 宿主机名常是开发者的真实姓名或公司内网机名，而 /health/live 是不鉴权的
+    # 公开探针；这里只保留一段稳定摘要：同一台机器仍能区分，但读不出原文。
+    return "local-" + hashlib.sha256(host.encode("utf-8")).hexdigest()[:8]
 
 
 @lru_cache(maxsize=1)

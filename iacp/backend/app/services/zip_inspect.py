@@ -57,9 +57,9 @@ def inspect_zip_safety(
         findings["entries"] += len(infos)
         for info in infos:
             name = f"{_label}{info.filename}"
-            if _looks_executable((info.filename or "").encode("utf-8", "ignore")[:2]):
-                # 文件名本身带 MZ 之类的情况极罕见，真正的判定在内容里
-                pass
+            # 说明：只有 *.zip 能被 ZipFile 真正读入并递归做内容级检查；
+            # 嵌套的 .tar/.tar.gz/.7z 到这里只会被计入层级（超限即拒），
+            # 其内部文件不解包，因此也不会被解压到项目目录，不存在执行面。
             is_archive = _is_nested_archive(info.filename or "")
             if not is_archive and reject_executables:
                 try:

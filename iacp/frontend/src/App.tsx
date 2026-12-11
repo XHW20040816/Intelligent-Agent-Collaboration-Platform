@@ -71,6 +71,28 @@ import ErrorBoundary from './components/ErrorBoundary';
 
 const { Sider, Content, Header } = Layout;
 
+/** antd 的 lg 断点是 992px：小于它时侧栏整体收起，不再保留图标轨道。 */
+const NARROW_QUERY = '(max-width: 991.98px)';
+
+function useIsNarrow(): boolean {
+  const [narrow, setNarrow] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia(NARROW_QUERY).matches,
+  );
+  useEffect(() => {
+    const mql = window.matchMedia(NARROW_QUERY);
+    const onChange = (event: MediaQueryListEvent) => setNarrow(event.matches);
+    setNarrow(mql.matches);
+    // Safari < 14 只有 addListener，退一步保证旧版内核也能跟随旋转/缩放
+    if (mql.addEventListener) mql.addEventListener('change', onChange);
+    else mql.addListener(onChange);
+    return () => {
+      if (mql.removeEventListener) mql.removeEventListener('change', onChange);
+      else mql.removeListener(onChange);
+    };
+  }, []);
+  return narrow;
+}
+
 /** 懒加载路由的分隔 fallback：antd Spin 居中。 */
 function PageFallback() {
   return (
@@ -99,6 +121,9 @@ function MainLayout() {
   const [collapsed, setCollapsed] = useState<boolean>(
     () => localStorage.getItem('iacp_sider_collapsed') === '1',
   );
+  // 窄屏（< lg）下侧栏收成 0 宽：手机屏只有 390px，留 78px 图标轨道会挤掉
+  // 四分之一宽度；antd 在 collapsedWidth=0 时会自动给出悬浮展开把手。
+  const isNarrow = useIsNarrow();
 
   useEffect(() => {
     localStorage.setItem('iacp_sider_collapsed', collapsed ? '1' : '0');
@@ -190,7 +215,7 @@ function MainLayout() {
       </a>
       <Sider
         width={232}
-        collapsedWidth={78}
+        collapsedWidth={isNarrow ? 0 : 78}
         breakpoint="lg"
         collapsible
         collapsed={collapsed}

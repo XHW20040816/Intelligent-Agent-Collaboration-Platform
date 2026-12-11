@@ -126,7 +126,7 @@ export default function MessagesPage() {
       sorter: (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
       defaultSortOrder: 'descend',
       render: (v: string) => (
-        <Typography.Text style={{ fontSize: 12, color: '#8f8677' }}>
+        <Typography.Text style={{ fontSize: 12, color: '#6b6455' }}>
           {dayjs(v).format('MM-DD HH:mm:ss')}
         </Typography.Text>
       ),
@@ -160,7 +160,7 @@ export default function MessagesPage() {
             <Typography.Text code style={{ fontSize: 11 }} ellipsis={{ tooltip: r.sender_id }}>
               {senderLabel}
             </Typography.Text>
-            <ArrowRightOutlined style={{ color: '#a9825f', fontSize: 11 }} />
+            <ArrowRightOutlined style={{ color: '#8a6540', fontSize: 11 }} />
             <Typography.Text code style={{ fontSize: 11 }} ellipsis={{ tooltip: r.receiver_id }}>
               {receiverLabel}
             </Typography.Text>
@@ -345,7 +345,7 @@ export default function MessagesPage() {
             <Card size="small" title="通信路径">
               <Space>
                 <Typography.Text code>{selectedMsg.sender_id}</Typography.Text>
-                <ArrowRightOutlined style={{ color: '#a9825f' }} />
+                <ArrowRightOutlined style={{ color: '#8a6540' }} />
                 <Typography.Text code>{selectedMsg.receiver_id}</Typography.Text>
               </Space>
             </Card>

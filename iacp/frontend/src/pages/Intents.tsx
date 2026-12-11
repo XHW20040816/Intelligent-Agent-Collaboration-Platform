@@ -485,7 +485,7 @@ export default function Intents() {
               description: (
                 <Space size={4}>
                   <Tag color="purple">{st.agent_type}</Tag>
-                  <span style={{ fontSize: 12, color: '#8f8677' }}>node_id: {st.node_id}</span>
+                  <span style={{ fontSize: 12, color: '#6b6455' }}>node_id: {st.node_id}</span>
                   {st.dependencies?.length > 0 && (
                     <Tag color="orange">依赖: {st.dependencies.join(', ')}</Tag>
                   )}
@@ -598,7 +598,7 @@ Descriptions.Item = function ({
         gap: 8,
       }}
     >
-      <span style={{ color: '#8f8677', fontSize: 13, minWidth: 70 }}>{label}</span>
+      <span style={{ color: '#6b6455', fontSize: 13, minWidth: 70 }}>{label}</span>
       <span style={{ fontSize: 13 }}>{children}</span>
     </div>
   );

@@ -353,10 +353,10 @@ export default function Health() {
               value={health?.status === 'degraded' ? '降级' : backendOk ? '正常' : '异常'}
               valueStyle={{
                 color: backendOk
-                  ? '#7d8f69'
+                  ? '#5c6b4a'
                   : health?.status === 'degraded'
-                    ? '#b08a45'
-                    : '#a5574a',
+                    ? '#86681f'
+                    : '#8c4136',
               }}
               prefix={backendOk ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
             />
@@ -368,7 +368,7 @@ export default function Health() {
               title="数据库连接"
               value={databaseKnown ? (databaseOk ? '正常' : '异常') : '未提供'}
               valueStyle={{
-                color: !databaseKnown ? '#8f8677' : databaseOk ? '#7d8f69' : '#a5574a',
+                color: !databaseKnown ? '#6b6455' : databaseOk ? '#5c6b4a' : '#8c4136',
               }}
               prefix={databaseOk ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
             />
@@ -380,7 +380,7 @@ export default function Health() {
               title="Redis 连接"
               value={redisKnown ? (redisOk ? '正常' : '异常') : '未提供'}
               valueStyle={{
-                color: !redisKnown ? '#8f8677' : redisOk ? '#7d8f69' : '#a5574a',
+                color: !redisKnown ? '#6b6455' : redisOk ? '#5c6b4a' : '#8c4136',
               }}
               prefix={<DatabaseOutlined />}
             />
@@ -395,10 +395,10 @@ export default function Health() {
               valueStyle={{
                 color:
                   apiLatency && apiLatency < 100
-                    ? '#7d8f69'
+                    ? '#5c6b4a'
                     : apiLatency && apiLatency < 500
-                      ? '#b08a45'
-                      : '#a5574a',
+                      ? '#86681f'
+                      : '#8c4136',
               }}
               prefix={<ClockCircleOutlined />}
             />
@@ -434,7 +434,7 @@ export default function Health() {
                 title="执行中任务"
                 value={health.concurrency.tasks.in_flight}
                 suffix={`/ ${health.concurrency.tasks.limit}`}
-                valueStyle={{ color: '#a5574a' }}
+                valueStyle={{ color: '#8c4136' }}
               />
             </Col>
             <Col xs={12} sm={6}>
@@ -442,7 +442,7 @@ export default function Health() {
                 title="执行中子任务"
                 value={health.concurrency.subtasks.in_flight}
                 suffix={`/ ${health.concurrency.subtasks.limit}`}
-                valueStyle={{ color: '#b08a45' }}
+                valueStyle={{ color: '#86681f' }}
               />
             </Col>
             <Col xs={12} sm={6}>

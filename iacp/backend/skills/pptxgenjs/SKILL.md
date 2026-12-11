@@ -6,7 +6,8 @@ enabled: true
 config:
   library: pptxgenjs
   version: "4.0.1"
-  source_path: D:\skills\PptxGenJS-master
+  source: https://github.com/gitbrent/PptxGenJS
+  license: MIT
 ---
 
 # PptxGenJS — JavaScript PowerPoint 生成库

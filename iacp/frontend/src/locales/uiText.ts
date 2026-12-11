@@ -1088,4 +1088,61 @@ export const EN_TEXT: Record<string, string> = {
   'WebSocket 连接错误': 'WebSocket connection error',
   'WebSocket 实时连接已建立': 'WebSocket real-time connection established',
   'WRITE（写入）': 'WRITE',
+
+  // ── 智能体托管 / 知识图谱 / 消息 / 运维中心 / API 文档 ─────────────
+  // 这些页面在第十轮之前只有中文文案；词条按「渲染后的完整文本」登记，
+  // 段落里被 <strong> 打断的句子按片段登记，拼接后仍是通顺英文。
+  注册全局智能体: 'Register global agent',
+  新增我的智能体: 'New personal agent',
+  托管: 'Managed',
+  未运行: 'Not running',
+  启动服务: 'Start service',
+  'RAG 找依据 · LLMWiki 整理知识 · Ontology 对齐业务 · Neo4j 连关系，像丰饶角般持续沉淀软件交付经验。':
+    'RAG for evidence · LLMWiki for curation · Ontology for business alignment · Neo4j for relations — steadily depositing delivery experience like a horn of plenty.',
+  '第四层 Neo4j 图关联为派生投影，由意图解析自动注入；上图三张卡片对应可独立统计的前三层事实知识， 图上的概念路径与文件影响面可在「关系图谱」Tab 直接查询。':
+    'The fourth layer, the Neo4j graph, is a derived projection injected automatically during intent parsing; the three cards above are the independently counted factual layers. Concept paths and file impact surfaces can be queried directly in the Graph tab.',
+  质量检测: 'Quality check',
+  '关系图谱 (Neo4j)': 'Graph (Neo4j)',
+  四层知识体系说明: 'About the four knowledge layers',
+  'Neo4j · 连关系': 'Neo4j · Relations',
+  '把概念、文章、证据、任务与文件连成图，作为前三层事实知识的':
+    'Links concepts, articles, evidence, tasks and files into a graph that serves as the',
+  可重建派生投影: 'rebuildable derived projection',
+  '；除意图解析自动注入外，「关系图谱」Tab 提供概念关联路径与文件影响面的只读查询，未启用或查询失败时自动降级。':
+    ' of the first three layers. Beyond intent-time injection, the Graph tab offers read-only queries for concept paths and file impact, degrading gracefully when disabled or failing.',
+  列表: 'List',
+  群聊: 'Group chat',
+  角色管理: 'Roles',
+  团队管理: 'Teams',
+  '运行指标（/ops/metrics）': 'Runtime metrics (/ops/metrics)',
+  刷新指标: 'Refresh metrics',
+  运行档: 'Profile',
+  任务数: 'Tasks',
+  成功率: 'Success rate',
+  暂无任务数据: 'No task data yet',
+  'Outbox 状态': 'Outbox status',
+  '发布延迟（均值 / 峰值）': 'Publish latency (avg / peak)',
+  暂无样本: 'No samples yet',
+  幂等记录: 'Idempotency records',
+  跨档隔离违规: 'Cross-profile isolation violations',
+  图投影最近同步: 'Last graph projection sync',
+  未同步: 'Not synced',
+  被吞异常: 'Swallowed exceptions',
+  次: 'times',
+  生成时间: 'Generated at',
+  审计哈希链: 'Audit hash chain',
+  保留: 'Retention',
+  天: 'days',
+  清理过期日志: 'Purge expired logs',
+  校验范围: 'Verification range',
+  条: 'entries',
+  校验完整性: 'Verify integrity',
+  操作者: 'Actor',
+  动作: 'Action',
+  对象: 'Target',
+  '点击「校验完整性」重放审计日志的哈希链，检测历史记录是否被篡改。':
+    'Click “Verify integrity” to replay the audit hash chain and detect tampering.',
+  'Api Reference · 碑铭契约': 'Api Reference · The Inscribed Contract',
+  '每一条接口都如碑铭般庄重镌刻——契约稳定、语义清晰，代代智能体由此对齐。':
+    'Every endpoint is engraved like an inscription — a stable contract with clear semantics that generations of agents align to.',
 };

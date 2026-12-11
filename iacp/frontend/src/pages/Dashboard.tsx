@@ -90,7 +90,7 @@ export default function Dashboard() {
             title="在线智能体"
             value={onlineAgents}
             suffix={`/ ${agents.length}`}
-            valueStyle={{ color: '#7d8f69' }}
+            valueStyle={{ color: '#5c6b4a' }}
           />
         </div>
         <div className="stat-card">
@@ -98,23 +98,23 @@ export default function Dashboard() {
             title="已解析意图"
             value={parsedIntents}
             suffix={`/ ${intents.length}`}
-            valueStyle={{ color: '#a9825f' }}
+            valueStyle={{ color: '#8a6540' }}
           />
         </div>
         <div className="stat-card">
-          <Statistic title="运行中任务" value={runningTasks} valueStyle={{ color: '#b08a45' }} />
+          <Statistic title="运行中任务" value={runningTasks} valueStyle={{ color: '#86681f' }} />
         </div>
         <div className="stat-card">
-          <Statistic title="已完成任务" value={completedTasks} valueStyle={{ color: '#7d8f69' }} />
+          <Statistic title="已完成任务" value={completedTasks} valueStyle={{ color: '#5c6b4a' }} />
         </div>
         <div className="stat-card">
-          <Statistic title="项目总数" value={projectCount} valueStyle={{ color: '#8c7a5b' }} />
+          <Statistic title="项目总数" value={projectCount} valueStyle={{ color: '#6f5f45' }} />
         </div>
         <div className="stat-card">
           <Statistic
             title="项目总大小"
             value={formatSize(totalProjectSize)}
-            valueStyle={{ color: '#a5574a', fontSize: totalProjectSize > 999999 ? 20 : 28 }}
+            valueStyle={{ color: '#8c4136', fontSize: totalProjectSize > 999999 ? 20 : 28 }}
           />
         </div>
       </div>
@@ -178,7 +178,7 @@ export default function Dashboard() {
                         <Tag>{i.status}</Tag>
                         {i.parsed?.intent_type && <Tag color="blue">{i.parsed.intent_type}</Tag>}
                         {i.parsed?.confidence != null && (
-                          <span style={{ fontSize: 12, color: '#8f8677' }}>
+                          <span style={{ fontSize: 12, color: '#6b6455' }}>
                             置信度: {(i.parsed.confidence * 100).toFixed(0)}%
                           </span>
                         )}

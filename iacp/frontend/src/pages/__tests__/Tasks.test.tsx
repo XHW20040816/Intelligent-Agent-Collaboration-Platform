@@ -263,7 +263,7 @@ describe('任务编排页', () => {
 
     // MiniMap 配色：completed/running/failed/cancelled/未知/无 className 各一色
     expect(screen.getByTestId('minimap-probe')).toHaveTextContent(
-      '#7d8f69|#a9825f|#a5574a|#b08a45|#d8d0bc|#d8d0bc',
+      '#5c6b4a|#8a6540|#8c4136|#86681f|#d8d0bc|#d8d0bc',
     );
 
     await user.click(screen.getByText('子任务列表'));

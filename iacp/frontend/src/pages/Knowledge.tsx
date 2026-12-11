@@ -928,7 +928,7 @@ export default function Knowledge() {
                 <Statistic
                   title="命中问题条目"
                   value={quality.flagged}
-                  valueStyle={{ color: quality.flagged > 0 ? '#b4534b' : '#7d8f69' }}
+                  valueStyle={{ color: quality.flagged > 0 ? '#b4534b' : '#5c6b4a' }}
                 />
               </Col>
             </Row>
@@ -1601,7 +1601,7 @@ export default function Knowledge() {
               title="证据文档数 (RAG)"
               value={loading ? '-' : stats.total_documents}
               prefix={<DatabaseOutlined />}
-              valueStyle={{ color: '#a9825f' }}
+              valueStyle={{ color: '#8a6540' }}
             />
           </Card>
         </Col>
@@ -1611,7 +1611,7 @@ export default function Knowledge() {
               title="知识条目 (LLMWiki)"
               value={articlesTotal}
               prefix={<BookOutlined />}
-              valueStyle={{ color: '#7d8f69' }}
+              valueStyle={{ color: '#5c6b4a' }}
             />
           </Card>
         </Col>
@@ -1621,7 +1621,7 @@ export default function Knowledge() {
               title="业务概念 (Ontology)"
               value={concepts.length}
               prefix={<ApartmentOutlined />}
-              valueStyle={{ color: '#8c7a5b' }}
+              valueStyle={{ color: '#6f5f45' }}
             />
           </Card>
         </Col>

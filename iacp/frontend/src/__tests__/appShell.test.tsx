@@ -166,6 +166,37 @@ describe('App 路由与鉴权壳', () => {
     await waitFor(() => expect(localStorage.getItem('iacp_sider_collapsed')).not.toBeNull());
   });
 
+  it('窄屏（<992px）时侧栏不再保留图标轨道，且兼容只有 addListener 的旧内核', async () => {
+    const original = window.matchMedia;
+    const legacyListeners: Array<(e: MediaQueryListEvent) => void> = [];
+    // 模拟 Safari < 14：有 addListener/removeListener，没有 addEventListener
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: (query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addListener: (cb: (e: MediaQueryListEvent) => void) => legacyListeners.push(cb),
+        removeListener: vi.fn(),
+      }),
+    });
+    try {
+      const { container } = renderApp('/dashboard');
+      await screen.findByText('dashboard-page');
+      expect(legacyListeners.length).toBeGreaterThan(0);
+      // collapsedWidth=0 时 antd 不再渲染 78px 的图标轨道
+      const sider = container.querySelector('.ant-layout-sider');
+      expect(sider?.className).toContain('ant-layout-sider-collapsed');
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: original,
+      });
+    }
+  });
+
   it('未知路径显示兜底标题并跳转到仪表盘', async () => {
     renderApp('/');
     expect(await screen.findByText('dashboard-page')).toBeInTheDocument();

@@ -133,7 +133,7 @@ export default function Skills() {
               width: 10,
               height: 10,
               borderRadius: '50%',
-              background: r.enabled ? '#7d8f69' : '#d8d0bc',
+              background: r.enabled ? '#5c6b4a' : '#d8d0bc',
               display: 'inline-block',
               flexShrink: 0,
             }}
@@ -309,13 +309,13 @@ export default function Skills() {
                 >
                   {selectedSkill.content.slice(0, 2000)}
                   {selectedSkill.content.length > 2000 && (
-                    <div style={{ color: '#8f8677', marginTop: 4 }}>
+                    <div style={{ color: '#6b6455', marginTop: 4 }}>
                       ... 内容已截断 (共 {selectedSkill.content.length} 字符)
                     </div>
                   )}
                 </pre>
               ) : (
-                <span style={{ color: '#8f8677' }}>
+                <span style={{ color: '#6b6455' }}>
                   暂无 prompt 内容，请上传 SKILL.md 文件或手动填写
                 </span>
               )}

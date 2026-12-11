@@ -86,7 +86,7 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
         data: {
           label: (
             <div>
-              <div style={{ fontSize: 12, color: '#8f8677' }}>{agent}</div>
+              <div style={{ fontSize: 12, color: '#6b6455' }}>{agent}</div>
               <div style={{ fontWeight: 600 }}>{label.slice(0, 30)}</div>
               {n.files && n.files.length > 0 && (
                 <div style={{ marginTop: 2, fontSize: 11, color: '#6b7f5e' }}>
@@ -119,7 +119,7 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
           source: depId,
           target: nid,
           animated: true,
-          style: { stroke: '#a9825f' },
+          style: { stroke: '#8a6540' },
         });
       });
     });
@@ -131,7 +131,7 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
         data: {
           label: (
             <div>
-              <div style={{ fontSize: 12, color: '#8f8677' }}>{(st.id || '').slice(0, 8)}</div>
+              <div style={{ fontSize: 12, color: '#6b6455' }}>{(st.id || '').slice(0, 8)}</div>
               <div style={{ fontWeight: 600 }}>{(st.description || '').slice(0, 30)}</div>
               <div style={{ marginTop: 4 }}>
                 <Tag color={STATUS_COLORS[st.status] || 'default'} style={{ fontSize: 11 }}>
@@ -153,7 +153,7 @@ function buildFlowElements(task: Task): { nodes: Node[]; edges: Edge[] } {
           source: depId,
           target: st.id,
           animated: true,
-          style: { stroke: '#a9825f' },
+          style: { stroke: '#8a6540' },
         });
       });
     });
@@ -189,10 +189,10 @@ function DAGViewer({ task }: { task: Task }) {
           nodeStrokeColor="#d8d0bc"
           nodeColor={(n) => {
             const cls = n.className || '';
-            if (cls.includes('completed')) return '#7d8f69';
-            if (cls.includes('running')) return '#a9825f';
-            if (cls.includes('failed')) return '#a5574a';
-            if (cls.includes('cancelled')) return '#b08a45';
+            if (cls.includes('completed')) return '#5c6b4a';
+            if (cls.includes('running')) return '#8a6540';
+            if (cls.includes('failed')) return '#8c4136';
+            if (cls.includes('cancelled')) return '#86681f';
             return '#d8d0bc';
           }}
         />

@@ -666,7 +666,7 @@ export default function Examples({ examples = EXAMPLES }: ExamplesProps) {
       style={{ marginBottom: 24 }}
       title={
         <Space size={12}>
-          <Badge count={index + 1} style={{ backgroundColor: '#a9825f' }} />
+          <Badge count={index + 1} style={{ backgroundColor: '#8a6540' }} />
           <span style={{ fontSize: 18 }}>{example.icon}</span>
           <Text strong style={{ fontSize: 16 }}>
             {example.label}
@@ -698,7 +698,7 @@ export default function Examples({ examples = EXAMPLES }: ExamplesProps) {
           padding: '12px 16px',
           background: '#f3eee2',
           borderRadius: 8,
-          borderLeft: '4px solid #a9825f',
+          borderLeft: '4px solid #8a6540',
         }}
       >
         <Text type="secondary" style={{ fontSize: 12, marginBottom: 4, display: 'block' }}>
@@ -800,7 +800,7 @@ export default function Examples({ examples = EXAMPLES }: ExamplesProps) {
             </Text>
           </div>
           {filtered.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 60, color: '#8f8677' }}>
+            <div style={{ textAlign: 'center', padding: 60, color: '#6b6455' }}>
               <QuestionCircleOutlined
                 style={{ fontSize: 40, marginBottom: 12, display: 'block' }}
               />
@@ -1035,7 +1035,7 @@ function ParsedOutputView({ output }: { output: ExampleOutput }) {
                   border: '1px solid #e4dcc9',
                 }}
               >
-                <Badge count={st.node_id} size="small" style={{ backgroundColor: '#a9825f' }} />
+                <Badge count={st.node_id} size="small" style={{ backgroundColor: '#8a6540' }} />
                 <Tag color="blue" style={{ fontSize: 11, marginRight: 0 }}>
                   {AGENT_TYPE_MAP[st.agent_type] || st.agent_type}
                 </Tag>

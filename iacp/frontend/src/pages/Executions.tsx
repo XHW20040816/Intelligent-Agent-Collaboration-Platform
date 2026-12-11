@@ -358,7 +358,7 @@ export default function Executions() {
           <Card title="执行日志" size="small">
             <div className="execution-log">
               {logs.length === 0 ? (
-                <Typography.Text style={{ color: '#8f8677' }}>等待任务执行...</Typography.Text>
+                <Typography.Text style={{ color: '#e6e0d3' }}>等待任务执行...</Typography.Text>
               ) : (
                 logs.map((l, i) => {
                   let cls = '';
@@ -431,11 +431,11 @@ export default function Executions() {
                         st.status === 'healing'
                           ? '#b07a4f'
                           : st.status === 'cancelled'
-                            ? '#b08a45'
+                            ? '#86681f'
                             : st.status === 'waiting'
-                              ? '#a9825f'
+                              ? '#8a6540'
                               : st.status === 'verifying'
-                                ? '#8c7a5b'
+                                ? '#6f5f45'
                                 : undefined
                       }
                       size="small"

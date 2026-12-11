@@ -185,7 +185,7 @@ function SpeakBubble({ message }: { message: GroupMessage }) {
         {(message.sender_name || '?').slice(0, 1)}
       </div>
       <div style={{ maxWidth: '78%' }}>
-        <Space size={6} style={{ fontSize: 11, color: '#8f8677' }}>
+        <Space size={6} style={{ fontSize: 11, color: '#6b6455' }}>
           <Typography.Text strong style={{ fontSize: 12 }}>
             {message.sender_name}
           </Typography.Text>
