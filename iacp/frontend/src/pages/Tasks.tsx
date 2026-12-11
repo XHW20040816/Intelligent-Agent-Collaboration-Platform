@@ -31,7 +31,7 @@ import {
   useEdgesState,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { taskApi, executionApi } from '../api';
+import { taskApi, executionApi, fetchAllPages } from '../api';
 import type { Task } from '../types';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -210,8 +210,7 @@ export default function Tasks() {
 
   const fetchTasks = useCallback(() => {
     setLoading(true);
-    taskApi
-      .list()
+    fetchAllPages<Task>((page, size) => taskApi.list(page, size))
       .then(setTasks)
       .catch(console.error)
       .finally(() => setLoading(false));

@@ -34,7 +34,7 @@ from app.services.maintenance import purge_refresh_tokens, run_message_cleanup
 # 动态成团执行到一半才因为缺表报错。
 REQUIRED_TABLES = {
     "agents", "projects", "intents", "tasks", "subtasks", "messages",
-    "agent_groups", "group_members",
+    "agent_groups", "group_members", "teams",
 }
 # 关键列用于识别“表存在但结构过旧”的库
 REQUIRED_COLUMNS = {
@@ -45,11 +45,17 @@ REQUIRED_COLUMNS = {
     # 库停在旧迁移时启动会"通过"，随后所有项目接口都因缺列 500。
     "projects": {"owner_id", "status", "status_detail", "verify"},
     "tasks": {"owner_id"},
-    "knowledge_articles": {"owner_id"},
+    # 知识条目的归属列 + 可见性 ACL 四列：缺任何一列，知识列表/详情/质量报告
+    # 都会在查询时 500。只靠版本号拦不住"列没加、版本号已盖章"的库
+    # （手工改库、恢复旧备份后补版本号）。
+    "knowledge_articles": {
+        "owner_id", "visibility", "project_id", "team_id", "content_hash",
+    },
     # token_version 是中间件每个认证请求都要读的列（改密后作废旧 access token）。
     # 库停在旧迁移时必须启动即失败：否则服务正常起来，但所有鉴权请求都因
     # 缺列抛 SQL 错误，表现是"整站 503"，排查成本极高。
-    "users": {"token_version"},
+    "users": {"token_version", "team_id"},
+    "teams": {"name"},
 }
 # 必须与 alembic head 一致——不再手写迁移号，而是启动时从迁移脚本目录动态
 # 解析 head（新增迁移后自动跟随，不会出现"常量停在上一版"的假告警）。

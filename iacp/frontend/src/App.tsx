@@ -21,6 +21,8 @@ import {
   SafetyOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  ExperimentOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
 import {
   Codex,
@@ -55,6 +57,8 @@ import Skills from './pages/Skills';
 import IntentManage from './pages/IntentManage';
 import Projects from './pages/Projects';
 import Health from './pages/Health';
+import Ops from './pages/Ops';
+import ProTools from './pages/ProTools';
 import ApiDocs from './pages/ApiDocs';
 import Users from './pages/Users';
 import PermissionsPage from './pages/PermissionsPage';
@@ -63,6 +67,7 @@ import SecuritySettings from './components/SecuritySettings';
 import { useI18n } from './i18n';
 import { useTaskNotifications } from './hooks/useTaskNotifications';
 import AriaLiveMirror from './components/AriaLiveMirror';
+import ErrorBoundary from './components/ErrorBoundary';
 
 const { Sider, Content, Header } = Layout;
 
@@ -124,6 +129,7 @@ function MainLayout() {
     { key: '/knowledge', icon: <Amphora />, label: t('nav.knowledge') },
     { key: '/messages', icon: <PapyrusScroll />, label: t('nav.messages'), perm: 'message:read' },
     { key: '/skills', icon: <Labyrinth />, label: t('nav.skills'), perm: 'agent:manage' },
+    { key: '/pro', icon: <ExperimentOutlined />, label: t('nav.pro') },
     { key: '/users', icon: <TeamOutlined />, label: t('nav.users'), perm: 'user:manage' },
     {
       key: '/permissions',
@@ -131,6 +137,7 @@ function MainLayout() {
       label: t('nav.permissions'),
       perm: 'config:manage',
     },
+    { key: '/ops', icon: <ToolOutlined />, label: t('nav.ops'), perm: 'config:manage' },
     { key: '/system-health', icon: <Asclepius />, label: t('nav.health') },
     { key: '/api-docs', icon: <Stele />, label: t('nav.apiDocs') },
   ];
@@ -292,50 +299,73 @@ function MainLayout() {
           tabIndex={-1}
         >
           <div key={location.pathname} className="page-enter">
-            <Routes>
-              <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="/agents" element={<Agents />} />
-              <Route path="/intents" element={<Intents />} />
-              <Route path="/projects" element={<Projects />} />
-              <Route
-                path="/ide"
-                element={
-                  <Suspense fallback={<PageFallback />}>
-                    <IdeEditor />
-                  </Suspense>
-                }
-              />
-              <Route path="/intent-manage" element={<IntentManage />} />
-              <Route path="/examples" element={<Examples />} />
-              <Route
-                path="/tasks"
-                element={
-                  <Suspense fallback={<PageFallback />}>
-                    <Tasks />
-                  </Suspense>
-                }
-              />
-              <Route path="/executions" element={<Executions />} />
-              <Route path="/knowledge" element={<Knowledge />} />
-              <Route
-                path="/messages"
-                element={can('message:read') ? <Messages /> : <Navigate to="/dashboard" replace />}
-              />
-              <Route path="/skills" element={<Skills />} />
-              <Route
-                path="/users"
-                element={can('user:manage') ? <Users /> : <Navigate to="/dashboard" replace />}
-              />
-              <Route
-                path="/permissions"
-                element={
-                  can('config:manage') ? <PermissionsPage /> : <Navigate to="/dashboard" replace />
-                }
-              />
-              <Route path="/system-health" element={<Health />} />
-              <Route path="/api-docs" element={<ApiDocs />} />
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
-            </Routes>
+            {/* 页面级边界：单页渲染异常只毁这一块，侧边栏与头部仍可用；
+                外层 div 带 pathname key，切换路由即整体重建，错误状态自动复位 */}
+            <ErrorBoundary>
+              <Routes>
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/agents" element={<Agents />} />
+                <Route path="/intents" element={<Intents />} />
+                <Route path="/projects" element={<Projects />} />
+                <Route
+                  path="/ide"
+                  element={
+                    <Suspense fallback={<PageFallback />}>
+                      <IdeEditor />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/intent-manage"
+                  element={
+                    can('intent:manage') ? <IntentManage /> : <Navigate to="/dashboard" replace />
+                  }
+                />
+                <Route path="/examples" element={<Examples />} />
+                <Route
+                  path="/tasks"
+                  element={
+                    <Suspense fallback={<PageFallback />}>
+                      <Tasks />
+                    </Suspense>
+                  }
+                />
+                <Route path="/executions" element={<Executions />} />
+                <Route path="/knowledge" element={<Knowledge />} />
+                <Route
+                  path="/messages"
+                  element={
+                    can('message:read') ? <Messages /> : <Navigate to="/dashboard" replace />
+                  }
+                />
+                <Route
+                  path="/skills"
+                  element={can('agent:manage') ? <Skills /> : <Navigate to="/dashboard" replace />}
+                />
+                <Route path="/pro" element={<ProTools />} />
+                <Route
+                  path="/users"
+                  element={can('user:manage') ? <Users /> : <Navigate to="/dashboard" replace />}
+                />
+                <Route
+                  path="/permissions"
+                  element={
+                    can('config:manage') ? (
+                      <PermissionsPage />
+                    ) : (
+                      <Navigate to="/dashboard" replace />
+                    )
+                  }
+                />
+                <Route path="/system-health" element={<Health />} />
+                <Route
+                  path="/ops"
+                  element={can('config:manage') ? <Ops /> : <Navigate to="/dashboard" replace />}
+                />
+                <Route path="/api-docs" element={<ApiDocs />} />
+                <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              </Routes>
+            </ErrorBoundary>
           </div>
         </Content>
         <Modal
@@ -400,5 +430,11 @@ export default function App() {
     return <Navigate to="/login" replace />;
   }
 
-  return <MainLayout />;
+  // 外层边界兜住布局自身的渲染异常（菜单/头部数据异常），
+  // 内层页面边界兜住页面异常，二者叠加才不会出现整站白屏
+  return (
+    <ErrorBoundary>
+      <MainLayout />
+    </ErrorBoundary>
+  );
 }

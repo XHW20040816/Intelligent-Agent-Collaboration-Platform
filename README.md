@@ -48,7 +48,7 @@
 - **双执行面（Flash / Pro）**：任务创建时固定 `runtime_profile` 与 `engine_version`，同一任务只由一个编排器控制。Flash 保留原版自研 DAG，面向低延迟、低成本任务；Pro 使用 LangGraph（未安装时等价确定性循环）+ PostgreSQL Checkpoint，支持进程崩溃后续跑。详见 `docs/文档汇编/IACP项目结论汇编.md`。
 - **持久化事件与幂等**：Pro 的执行命令、状态变更先写 `outbox_events` 并与业务状态同事务提交，由 Relay 发布到 Kafka（本地可回退 Redis Streams）；`task.status_changed` 同时被通知 Worker 与图同步 Worker 两个消费者组消费（实时推送 / 执行图投影）。节点按 `execution_id + node_id + invocation_seq` 幂等，重放不会重复调用 Agent。
 - **独立 Worker 拓扑**：生产模式下 API 只做路由，Flash Worker 消费 Redis 队列、Pro Worker 消费执行命令、Notification Worker 统一扇出 WebSocket 事件；Kubernetes 清单见 `iacp/deploy/k8s/`。
-- **四层知识体系**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系；Neo4j 图关联层把概念、文章、证据、任务与文件连成图，为意图解析补充关联深度。Neo4j 是**可重建的派生索引**，不是第二事实源。
+- **四层知识体系**：RAG（ChromaDB + sentence-transformers）负责找依据，索引历史执行产物并做语义检索；LLMWiki 负责整理知识，用 LLM 把零散证据去重/合并/结构化；Ontology 负责对齐业务，维护业务概念、术语与层级关系；Neo4j 图关联层把概念、文章、证据、任务与文件连成图，为意图解析补充关联深度。Neo4j 是**可重建的派生索引**，不是第二事实源。知识条目支持 `private` / `project` / `team` / `public` 四级可见性（默认私有，由所有者显式开放；项目维度复用 `project_acls`；团队维度按独立 `teams` 表 + `users.team_id` 判定，与权限角色解耦，调角色不会改变历史条目的共享范围），并提供污染检测（内容指纹重复、空壳/超短、可疑指令片段、疑似密钥），`GET /api/v1/knowledge/quality` 只出报告不改数据，默认只扫描最近 500 条（`limit` 可调至 5000）。
 - **多模型支持**：智能体侧支持 OpenAI 兼容 与 Anthropic Messages 两种 API 格式，可按提供商配置不同模型。
 
 ---
@@ -62,11 +62,11 @@
 | ORM / 数据库 | SQLAlchemy (async) + PostgreSQL（默认，Alembic 完整迁移）/ SQLite（仅轻量单测，`create_all`） |
 | 缓存 / 状态 | Redis（断路器、任务取消、心跳） |
 | 向量检索 | ChromaDB + sentence-transformers + faiss-cpu（FAISS 用于智能体发现） |
-| 知识库 | 四层体系：RAG 证据层 + LLMWiki 知识整理层 + Ontology 业务本体层 + Neo4j 图关联层 |
+| 知识库 | 四层体系：RAG 证据层 + LLMWiki 知识整理层 + Ontology 业务本体层 + Neo4j 图关联层；知识条目支持 private/project/team/public 可见性与污染检测 |
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 pytest 1876 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 281 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 33 个测试文件、418 项用例，行覆盖率 99.62%、分支 96.94%，门禁 97/95/97/97）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
+| 测试 | pytest + pytest-asyncio（后端 pytest 1894 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 334 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 36 个测试文件、599 项用例，`npm test` 全绿；覆盖率 statements 99.90% / branches 98.85% / functions 98.00% / lines 99.90%，已全部达到 97/95/97/97 门禁）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -114,8 +114,8 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 后端业务代码单元测试（pytest 1876 passed / 0 skipped）
-│   │   ├── tests_ops/               # 独立包测试（iacp/agents + backend/scripts，281 项，独立覆盖率口径）
+│   │   ├── tests/                   # 后端业务代码单元测试（pytest 1894 passed / 0 skipped）
+│   │   ├── tests_ops/               # 独立包测试（iacp/agents + backend/scripts，334 项，独立覆盖率口径）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
 │   │   ├── chroma_db/               # ChromaDB 向量库持久化（运行产物）
@@ -262,7 +262,7 @@ uvicorn app.main:app --reload --port 8010
   生产环境（`ENVIRONMENT=production`）默认关闭公开注册（`ALLOW_REGISTRATION=false`），
   首个管理员仍可用 `/auth/register` + `X-Bootstrap-Token` 引导创建，之后由管理员在 Users 页开通账号。
 - 数据隔离：项目、意图、任务按创建者隔离；普通用户只能看到/操作自己的数据，管理员可查看全部。历史数据（`owner_id` 为空）仅管理员可见。
-- 知识库按用户归属隔离（普通用户只见自己的，管理员可查看全部）；技能库、智能体配置为全局共享资源：所有用户可读，只有管理员可写。
+- 知识库双层隔离：RAG 证据层（原始生成代码与配置）按用户归属严格隔离，普通用户只见自己的、管理员可查看全部；LLMWiki 知识条目在此基础上支持项目/团队/公开共享（默认私有，需所有者显式设置）。技能库、智能体配置为全局共享资源：所有用户可读，只有管理员可写。
 
 ### 5. 安装前端依赖并启动前端
 
@@ -384,7 +384,8 @@ POST /api/v1/tasks
 | `uploads` | 大文件分片上传（init / chunk / status / complete / abort，sha256 与病毒校验，zip 自动解压建项目，断点续传） |
 | `skills` | 技能加载与管理 |
 | `projects` | 项目维度管理（含文件树、文本预览、二进制文件下载） |
-| `knowledge` | 四层知识体系（RAG 检索 / LLMWiki 整理 / Ontology 本体 / Neo4j 图关联） |
+| `knowledge` | 四层知识体系（RAG 检索 / LLMWiki 整理 / Ontology 本体 / Neo4j 图关联）；`PATCH /knowledge/articles/{id}` 调整可见性，`GET /knowledge/quality?limit=` 质量报告 |
+| `teams` | 团队（部门）管理：`GET /teams` 登录可读，`POST/DELETE` 需 `user:manage`；配合 `PUT /users/{id}/team` 分队 |
 | `messages` | IoA 消息记录 |
 | `config` | 模型/系统配置 |
 | `websocket` | 执行过程实时推送 |
@@ -402,7 +403,7 @@ python analysis/log_analysis.py         # 生成日志/测试统计与可视化�
 
 任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）与对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）的结论汇总在 `docs/文档汇编/IACP项目结论汇编.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案全部恢复（9/9；第 9 个 `plan-divergence-01` 经确定性判定器修正为通过）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用。
 
-测试规模：**后端 pytest 1876 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%**（2026-12-10 全量口径，`--cov-branch`，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）；另有**独立包 `iacp/agents` + `backend/scripts` 281 项用例、覆盖率 97%**，按独立口径统计与门禁（见上一节）。
+测试规模：**后端 pytest 1894 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%**（2026-12-11 全量口径，`--cov-branch`，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）；另有**独立包 `iacp/agents` + `backend/scripts` 334 项用例、覆盖率 97%**，按独立口径统计与门禁（见上一节）。
 
 口径说明：行覆盖率按 coverage 默认口径统计，**88 处 `# pragma: no cover` 标记的防御分支（进程退出兜底、平台不可达的降级分支等）不计入分母**；分支覆盖率是 `--cov-branch` 下「条件分支被走过两个方向」的比例，未走全的分支主要集中在异常兜底与并发竞速的少数路径（如 `execution_engine`、`group_negotiation` 的重试分支）。复测命令：
 
@@ -412,21 +413,21 @@ TEST_DATABASE_URL=... TEST_REDIS_URL=... \
   pytest tests --cov=app --cov-branch --cov-report=term-missing
 ```
 
-覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复、用户自建智能体的进程托管（令牌落库与心跳鉴权、数量闸门、端口重试、退出回收）等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：关键端点延迟（脚本 `scripts/perf_baseline.py` 可复测）、`build_changes` 的 27/27 变异测试结论与双执行面设计均汇总在 `docs/文档汇编/IACP项目结论汇编.md`。
+覆盖自愈、结果校验、存储后端、邮件通知与投递留痕、安全与权限、审计与角色变更、负载调度、并行竞速与冲突台账、上传路由与分片上传、密码生命周期、TOTP 防重放、JWT 轮换、zip 内容级检测与回收站及健康信息脱敏、双执行面路由与 Outbox/幂等/Checkpoint 恢复、知识条目可见性 ACL 与污染检测、用户自建智能体的进程托管（令牌落库与心跳鉴权、数量闸门、端口重试、退出回收）等场景。通过情况与耗时以本机或 CI 当次输出为准，Chroma/Redis 预热状态会影响耗时。质量基线补充：关键端点延迟（`scripts/perf_baseline.py` 可复测）、LLM 代理压测（`scripts/llm_loadtest.py`，输出 QPS/P50/P95/失败率；`--stub` 为仅传输链路的本地桩口径）、意图解析评测（`scripts/intent_benchmark.py` + 30 条标注集，输出四维通过率与 95% CI，`--live` 需模型凭据）、`build_changes` 的 27/27 变异测试结论与双执行面设计均汇总在 `docs/文档汇编/IACP项目结论汇编.md`。
 
 ### 独立包测试（agents / scripts）
 
-`iacp/agents`（10 个智能体入口 + `shared/agent_server.py` / `bootstrap.py`，以独立镜像 `iacp-agents` 部署）与 `backend/scripts`（17 个运维/CI 脚本）不是后端业务代码，因此**不并入** `--cov=app`：混在一起统计会让 100% 的后端 app 被未覆盖的运维代码稀释到 90% 上下。两套口径分开统计、各自设门禁。
+`iacp/agents`（10 个智能体入口 + `shared/agent_server.py` / `bootstrap.py`，以独立镜像 `iacp-agents` 部署）与 `backend/scripts`（19 个运维/CI 脚本）不是后端业务代码，因此**不并入** `--cov=app`：混在一起统计会让 100% 的后端 app 被未覆盖的运维代码稀释到 90% 上下。两套口径分开统计、各自设门禁。
 
 ```bash
 cd iacp/backend
 pytest tests_ops -q --cov=../agents --cov=scripts --cov-branch --cov-report=term
-# 281 passed / 0 skipped，行覆盖率 98.6%、分支+行合计 97%，CI 门禁 ≥95%
+# 334 passed / 0 skipped，行覆盖率 98.6%、分支+行合计 97%，CI 门禁 ≥95%
 ```
 
 - 用例不依赖数据库 / Redis / 外部服务：DB 会话、httpx、subprocess、SMTP、ChromaDB 全部打桩，CI 里无需额外 service 容器。
 - 智能体侧覆盖：信封鉴权与 `/task`、`/cancel`、`/task/stream`（SSE 增量与错误映射）、`/group/speak` 的行为，注册 → 专属令牌落盘 → 心跳退避/重注册，10 个入口的 `AgentSpec`、端口唯一性与"被 import 时不启动服务"。
-- 脚本侧覆盖：pg/chroma 备份的保留与校验（拒绝恢复被篡改快照）、OSS 归档的退出码、审计链重建、worker 探针、性能基线与全链路验收的输出口径、技能库导入的 upsert 语义。
+- 脚本侧覆盖：pg/chroma 备份的保留与校验（拒绝恢复被篡改快照）、OSS 归档的退出码、审计链重建、worker 探针、性能基线与全链路验收的输出口径、LLM 压测脚本的时延/失败率口径与退出码、技能库导入的 upsert 语义、IaC 校验脚本的资源/入向/加密/标签规则命中，以及 terraform 存在时的 `fmt` / `validate` / mock 计划断言的执行口径。
 - 4 个会在**导入时**直接执行破坏性 SQL 的脚本（`cleanup_r36_users`、`create_ci_scratch_db`、`reset_audit_chain`、`fix_audit_chain_canonical`）补了 `if __name__ == "__main__":` 守卫：`python scripts/x.py` 行为不变，但被 import 时不再动库。
 - 唯一可能跳过的是 `aiosmtpd` 本机调试服务器用例（该依赖未列入 `requirements.lock`，仅在装了它的本机执行），其余邮件链路用例都走打桩。
 
@@ -442,10 +443,10 @@ npm run test:coverage   # 生成 coverage/
 - 配置在 `vitest.config.ts`：`environment: jsdom`、`setupFiles: src/test/setup.ts`、用例匹配 `src/**/*.test.{ts,tsx}`。
 - `src/test/setup.ts` 注册 jest-dom 断言、注入 `matchMedia` 与 `ResizeObserver` 桩（antd 响应式组件与 React Flow 在 jsdom 下必需）、每例后清空 `localStorage`。
 - 测试目录被 `tsconfig.json` 的 `exclude` 排除，`tsc -b` 生产构建不受影响。
-- 测试规模：**33 个测试文件、418 项用例**，覆盖率 statements 99.62% / branches 96.94% / functions 98.98% / lines 99.62%，门禁阈值 97/95/97/97；推荐使用 Node.js 22 LTS，与 CI 环境一致。
-  - `src/__tests__/`（11 个文件 / 161 项）：`api.test.ts`（87）接口层契约与错误分支、`appShell.test.tsx`（21）路由与布局、`i18nExtra.test.ts`（16）文案覆盖、`useTaskNotifications.test.ts`（15）通知降级、`types.test.ts`（6）、`uploader.test.ts`（5）分片上传、`useDraft.test.ts`（4）离线草稿、`tokenStore.test.ts`（3）、`i18nRuntime.test.ts`（2）、`monacoSetup.test.ts` / `main.test.ts`（各 1）。
-  - `src/pages/__tests__/`（17 个文件 / 224 项）：`Projects`（23）、`IdeEditor`（21）、`Knowledge`（21）、`Intents`（19）、`Agents`（18）、`Login`（14）、`Executions`（14）、`Tasks`（14）、`Users`（13）、`Skills` / `PermissionsPage`（各 12）、`Messages`（10）、`Examples`（9）、`ApiDocs` / `IntentManage`（各 8）、`Health`（7）、`Dashboard`（1）。
-  - `src/components/__tests__/`（5 个文件 / 33 项）：`SecuritySettings`（15）、`GroupChat`（11）、`ArgoLogo`（3）、`GreekIcons` / `AriaLiveMirror`（各 2）。
+- 测试规模：**36 个测试文件、599 项用例**，`npm test` 与 `npm run test:coverage` 全绿；覆盖率 statements 99.90% / branches 98.85% / functions 98.00% / lines 99.90%，均高于 97/95/97/97 门禁；推荐使用 Node.js 22 LTS，与 CI 环境一致。
+  - `src/__tests__/`（11 个文件 / 171 项）：`api.test.ts`（85）接口层契约与错误分支、`appShell.test.tsx`（23）路由与布局、`i18nExtra.test.ts`（16）文案覆盖、`useTaskNotifications.test.ts`（15）通知降级、`uploader.test.ts`（13）分片上传、`types.test.ts`（6）、`tokenStore.test.ts`（5）、`useDraft.test.ts`（4）离线草稿、`i18nRuntime.test.ts`（2）、`monacoSetup.test.ts` / `main.test.ts`（各 1）。
+  - `src/pages/__tests__/`（19 个文件 / 358 项）：`Knowledge`（47）、`Users`（43）、`Projects`（38）、`Agents`（26）、`IdeEditor`（21）、`Health`（36）、`Intents`（19）、`Ops`（17）、`Login`（17）、`Executions` / `Tasks`（各 14）、`PermissionsPage` / `Skills`（各 12）、`Messages`（10）、`Examples`（9）、`ApiDocs` / `IntentManage`（各 8）、`ProTools`（6）、`Dashboard`（1）。
+  - `src/components/__tests__/`（6 个文件 / 41 项）：`SecuritySettings`（17）、`GroupChat`（11）、`ErrorBoundary`（6）、`ArgoLogo`（3）、`GreekIcons` / `AriaLiveMirror`（各 2）。
 
 ### 首屏加载与分包
 
@@ -523,6 +524,7 @@ cd iacp/frontend && npm run e2e
 - **产物回收站**：项目删除进入回收站（本地 / OSS / 内存后端一致支持），管理员可 `restore` / `purge`；`storage.py` 归档语义保持不变。
 - **调度与竞速**：`rank_candidates` 在 FAISS 语义分上叠加负载、容量、心跳陈旧惩罚、运行版本协商与 7 天在线成功率（Redis 计数，Beta 先验平滑避免低样本抖动）；`AGENT_RACE_ENABLED=true` 时同一子任务由多个 Agent 并行执行，按通过票数与警告数择优，并对互不冲突的 `files` 做结构化合并，同文件冲突写入冲突台账（`/api/v1/executions` 相关接口）供人工裁决；队列深度看板可自动恢复或暂停闲置 Agent 实例；无共识回退串行自愈。
 - **备份**：`python scripts/chroma_backup.py backup --out backups/chroma.json` 导出向量与文档，`restore` 校验 SHA-256 后分批 upsert（默认拒绝覆盖已有集合，`--force` 才覆盖同 id），`verify` 子命令校验备份文件完整性；`python scripts/pg_backup.py backup` 调用 `pg_dump` 生成 gzip 逻辑备份，`list` 查看、`restore <文件> --yes` 恢复，默认保留 7 天；`docker-compose.yml` 内置 `backup` 服务可定时执行上述脚本。Windows 下自动回退到 `C:\Program Files\PostgreSQL\17\bin\pg_dump.exe`。
+- **恢复演练**：`python scripts/restore_drill.py --latest --recreate --target-url postgresql://…/iacp_drill` 把 dump 恢复到隔离库（拒绝与源库同库），再比对 Alembic 版本、7 张核心表行数与审计哈希链，任一项失败退出码 1，`--json-out` 留档。除同宿主隔离实例外，已做过**虚拟机异机演练**：`wsl --import` 一个独立发行版（Alpine + PostgreSQL 17.12，独立内核与虚拟磁盘），`--target-url` 指向该 VM 的 `172.x.x.x:5432`，实测 dump 80 KB、建库 0.30s、恢复 0.32s、校验 0.60s、全流程 1.23s，7 张核心表 0 偏差、审计链 9 条 valid（`iacp/experiments/results/drill-vm-wsl2.json`）。真跨机房还需把 dump 搬到另一台物理/云主机，且端到端 RTO 要把 dump 传输时间算进去。
 
 ### 持续集成（GitHub Actions）
 
@@ -607,6 +609,7 @@ terraform init && terraform plan                # 先看清规格与费用
 - `docker-compose.prod.yml`：web（nginx）+ backend + agents，外部 RDS/Tair，NAS 挂 `/mnt/iacp`。
 - `scripts/preflight.py`：上线前自检（变量完整性、端口连通、OSS/NAS 可写、compose 可解析），`--offline` 仅查变量与文件。
 - **执行说明**：本仓库提供 IaC 与生产编排；`terraform apply` 需在真实账号下执行（仓库不包含 AK/SK，避免计费），拿到凭据后按第三节执行即可。
+- **没有账号时的校验**：`python iacp/scripts/validate_iac.py` 先跑 6 项静态规则，装了 terraform 再跑 `fmt -check` / `init -backend=false` / `validate` / `tests/*.tftest.hcl` 的 mock 计划断言（4 run / 14 assert），不需要 AK/SK、不发云端请求；它证明"配置会生成什么计划"，不证明账号权限与配额。
 
 ### 4. Kubernetes（生产编排 + 真实集群验证）
 
@@ -676,7 +679,7 @@ OSS_PREFIX=iacp/
 
 - 后端默认数据库为 PostgreSQL；SQLite 仅用于轻量单测（`create_all`），`alembic upgrade head` 需要 PostgreSQL（`ALTER COLUMN` 等不受 SQLite 支持，见 `docs/文档汇编/IACP项目结论汇编.md`）。
 - RAG 模型默认通过 `HF_ENDPOINT=https://hf-mirror.com` 镜像加速下载，海外部署可覆盖该环境变量。
-- 知识库四层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表，Ontology 业务概念存于 `ontology_concepts` 表，Neo4j 图关联存于图库并可从 PostgreSQL/事件日志重建。
+- 知识库四层存储：RAG 证据向量存于 ChromaDB（`chroma_db/`），LLMWiki 知识条目存于 `knowledge_articles` 表（含 `visibility` / `project_id` / `team_id` / `content_hash` 列），Ontology 业务概念存于 `ontology_concepts` 表，团队存于 `teams` 表（成员见 `users.team_id`），Neo4j 图关联存于图库并可从 PostgreSQL/事件日志重建。
 - 主前端默认运行于 `http://localhost:5173`（含项目 IDE 路由 `/ide`），后端 CORS 默认允许该开发地址（`CORS_ORIGINS` 可覆盖）。
 - 项目上传文件保存在 `iacp/backend/uploads/`，与 `logs/`、`chroma_db/` 一样属于运行产物；项目产物根统一由 `app/core/paths.py` 的 `projects_root()` 解析（`IACP_PROJECTS_ROOT` > `PROJECTS_ROOT` > 默认 `uploads/projects`），生产环境指向 NAS 挂载。
 - 存储可在本地盘与阿里云 OSS 之间切换（`STORAGE_BACKEND`），`/health` 会返回 `storage` 字段（后端、`writable`，不含路径）；二者不一致时状态为 `degraded`。

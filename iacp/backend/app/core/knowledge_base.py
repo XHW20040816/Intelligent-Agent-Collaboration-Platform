@@ -60,13 +60,21 @@ async def organize_pending(
     return articles
 
 
-async def query(user_input: str, db: AsyncSession, top_k: int = 5, owner_id: str | None = None) -> dict:
+async def query(
+    user_input: str,
+    db: AsyncSession,
+    top_k: int = 5,
+    owner_id: str | None = None,
+    scope=None,
+) -> dict:
     """三层事实知识查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据。
 
     第四层 Neo4j 图关联不在这里返回，由 get_context_for_intent 在构建
     意图上下文时叠加，避免把可选图能力耦合进基础查询。
 
-    owner_id 不为 None 时，RAG 证据与 LLMWiki 条目都只取该用户自己的数据。
+    owner_id 不为 None 时，RAG 证据只取该用户自己的数据；
+    scope（KnowledgeScope）额外放开知识条目的项目/团队/公开共享，
+    证据层保持严格归属隔离——那里存的是生成代码与配置。
 
     三层各自独立降级：知识库是"增强项"，任何一层挂掉（embedding 模型没下载
     下来、Chroma 目录被另一个进程锁住、向量库损坏）都只能让这层为空，
@@ -81,7 +89,9 @@ async def query(user_input: str, db: AsyncSession, top_k: int = 5, owner_id: str
 
     articles: list = []
     try:
-        articles = await llm_wiki.search_articles(db, user_input, owner_id=owner_id)
+        articles = await llm_wiki.search_articles(
+            db, user_input, owner_id=owner_id, scope=scope
+        )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[KnowledgeBase] LLMWiki 检索失败（降级为空）: {e}")
 
@@ -100,12 +110,14 @@ async def get_context_for_intent(
     db: AsyncSession,
     max_chars: int = 1500,
     owner_id: str | None = None,
+    scope=None,
 ) -> str:
     """为意图解析构建四层上下文（Ontology + LLMWiki + RAG + Neo4j 图关联）。
 
     owner_id 必须传当前意图的创建者，否则会把别的用户的代码/凭据拼进本次 LLM 提示词。
+    scope 为当前用户的 KnowledgeScope：知识条目可含项目/团队共享，证据层仍严格归属隔离。
     """
-    result = await query(user_input, db, top_k=3, owner_id=owner_id)
+    result = await query(user_input, db, top_k=3, owner_id=owner_id, scope=scope)
     parts: list[str] = []
 
     if result["concepts"]:

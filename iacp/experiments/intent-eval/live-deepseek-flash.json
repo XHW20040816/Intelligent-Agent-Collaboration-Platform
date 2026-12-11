@@ -1,0 +1,50 @@
+{
+  "generated_at": "2026-12-11T01:24:26.287887+00:00",
+  "mode": "live(profile=flash, repeats=2)",
+  "cases": 30,
+  "covered": 30,
+  "runs": 60,
+  "dimensions": {
+    "intent_type": {
+      "rate": 0.8833,
+      "ci95": [
+        0.8,
+        0.95
+      ],
+      "n": 60,
+      "skipped": 0
+    },
+    "subtasks": {
+      "rate": 0.65,
+      "ci95": [
+        0.5333,
+        0.7667
+      ],
+      "n": 60,
+      "skipped": 0
+    },
+    "structure": {
+      "rate": 1.0,
+      "ci95": [
+        1.0,
+        1.0
+      ],
+      "n": 60,
+      "skipped": 0
+    },
+    "executable": {
+      "rate": 1.0,
+      "ci95": [
+        1.0,
+        1.0
+      ],
+      "n": 60,
+      "skipped": 0
+    },
+    "stability": {
+      "mean_jaccard": 0.8083,
+      "n": 30
+    }
+  },
+  "failed_cases": []
+}

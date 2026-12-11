@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import rag
+from app.core.knowledge_quality import content_fingerprint
 from app.core.llm_client import chat_completion_with_config, resolve_first_agent_config
 from app.core.redis_client import acquire_lock, release_lock
 from app.models.knowledge import KnowledgeArticle
@@ -111,16 +112,20 @@ async def _organize_locked(
     articles: list[KnowledgeArticle] = []
     evidence_ids = [e["id"] for e in pending]
     for item in data.get("articles", []):
+        content = item.get("content", "")
         article = KnowledgeArticle(
             title=item.get("title") or "未命名知识条目",
             summary=item.get("summary", ""),
-            content=item.get("content", ""),
+            content=content,
             tags=item.get("tags", []),
             domain=item.get("domain", ""),
             evidence_ids=evidence_ids,
             concept_ids=[],
             source_count=len(pending),
             owner_id=owner_id,
+            # 内容指纹供重复/污染检测使用；可见性默认 private（列默认值），
+            # 需要共享时由 owner 显式调 PATCH /knowledge/articles/{id}
+            content_hash=content_fingerprint(content),
         )
         db.add(article)
         articles.append(article)
@@ -131,13 +136,25 @@ async def _organize_locked(
 
 
 async def list_articles(
-    db: AsyncSession, offset: int = 0, limit: int = 50, owner_id: str | None = None
+    db: AsyncSession,
+    offset: int = 0,
+    limit: int = 50,
+    owner_id: str | None = None,
+    scope=None,
 ) -> dict:
+    """列出知识条目。
+
+    scope（KnowledgeScope）优先：管理员全量，普通用户按"自己的 + 项目共享 +
+    同团队 + 公开"过滤；不传 scope 时退回按 owner_id 的旧口径。
+    """
     query = select(KnowledgeArticle)
     count_query = select(func.count(KnowledgeArticle.id))
-    if owner_id is not None:
-        query = query.where(KnowledgeArticle.owner_id == owner_id)
-        count_query = count_query.where(KnowledgeArticle.owner_id == owner_id)
+    clause = scope.clause() if scope is not None else (
+        KnowledgeArticle.owner_id == owner_id if owner_id is not None else None
+    )
+    if clause is not None:
+        query = query.where(clause)
+        count_query = count_query.where(clause)
     result = await db.execute(
         query.order_by(KnowledgeArticle.created_at.desc()).offset(offset).limit(limit)
     )
@@ -147,11 +164,13 @@ async def list_articles(
 
 
 async def get_article(
-    db: AsyncSession, article_id: str, owner_id: str | None = None
+    db: AsyncSession, article_id: str, owner_id: str | None = None, scope=None
 ) -> KnowledgeArticle | None:
     article = await db.get(KnowledgeArticle, article_id)
     if article is None:
         return None
+    if scope is not None:
+        return article if scope.allows(article) else None
     # 归属校验：非管理员（owner_id 不为 None）只能取自己的条目
     if owner_id is not None and article.owner_id != owner_id:
         return None
@@ -159,11 +178,15 @@ async def get_article(
 
 
 async def delete_article(
-    db: AsyncSession, article_id: str, owner_id: str | None = None
+    db: AsyncSession, article_id: str, owner_id: str | None = None, scope=None
 ) -> bool:
-    article = await get_article(db, article_id, owner_id)
+    """删除条目：只有条目所有者与管理员能删（共享可见不等于可删）。"""
+    article = await get_article(db, article_id, owner_id=owner_id, scope=scope)
     if not article:
         return False
+    if scope is not None and not scope.is_admin:
+        if not article.owner_id or article.owner_id != scope.uid:
+            return False
     await db.delete(article)
     await db.commit()
     return True
@@ -187,14 +210,15 @@ def _query_terms(q: str) -> list[str]:
 
 
 async def search_articles(
-    db: AsyncSession, q: str, limit: int = 20, owner_id: str | None = None
+    db: AsyncSession, q: str, limit: int = 20, owner_id: str | None = None, scope=None
 ) -> list[KnowledgeArticle]:
     """按关键词匹配标题/摘要，返回相关知识条目；无命中时回退到最近条目。
 
-    owner_id 不为 None 时只返回该用户的条目（归属隔离）。
+    scope 不为 None 时按 ACL 过滤（自己的 + 项目共享 + 同团队 + 公开）；
+    否则退回 owner_id 口径的归属隔离。
     """
     terms = _query_terms(q)
-    owner_filter = (
+    clause = scope.clause() if scope is not None else (
         KnowledgeArticle.owner_id == owner_id if owner_id is not None else None
     )
     if terms:
@@ -206,8 +230,8 @@ async def search_articles(
                 KnowledgeArticle.summary.like(like),
             ])
         stmt = select(KnowledgeArticle).where(or_(*conditions))
-        if owner_filter is not None:
-            stmt = stmt.where(owner_filter)
+        if clause is not None:
+            stmt = stmt.where(clause)
         result = await db.execute(
             stmt.order_by(KnowledgeArticle.created_at.desc()).limit(limit)
         )
@@ -217,8 +241,8 @@ async def search_articles(
 
     # LLMWiki 层兜底：返回最近整理的条目，避免事实知识查询退化为只有 RAG
     stmt = select(KnowledgeArticle)
-    if owner_filter is not None:
-        stmt = stmt.where(owner_filter)
+    if clause is not None:
+        stmt = stmt.where(clause)
     fallback = await db.execute(
         stmt.order_by(KnowledgeArticle.created_at.desc()).limit(min(limit, 5))
     )

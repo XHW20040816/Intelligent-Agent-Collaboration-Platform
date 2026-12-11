@@ -175,7 +175,7 @@ describe('API 文档页', () => {
     renderApiDocs();
 
     expect(
-      await screen.findByText('共 58 个接口 · OpenAPI 加载失败，当前显示静态路由清单'),
+      await screen.findByText('共 64 个接口 · OpenAPI 加载失败，当前显示静态路由清单'),
     ).toBeInTheDocument();
     expect(screen.getByText('获取用户列表')).toBeInTheDocument();
   });
@@ -185,7 +185,7 @@ describe('API 文档页', () => {
     renderApiDocs();
 
     expect(
-      await screen.findByText('共 58 个接口 · OpenAPI 加载失败，当前显示静态路由清单'),
+      await screen.findByText('共 64 个接口 · OpenAPI 加载失败，当前显示静态路由清单'),
     ).toBeInTheDocument();
   });
 

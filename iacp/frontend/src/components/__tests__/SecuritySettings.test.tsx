@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App as AntApp } from 'antd';
 import SecuritySettings from '../SecuritySettings';
@@ -10,6 +10,8 @@ const mfaEnableMock = vi.fn();
 const mfaDisableMock = vi.fn();
 const changePasswordMock = vi.fn();
 const clearMock = vi.fn();
+const recoveryStatusMock = vi.fn();
+const recoveryGenerateMock = vi.fn();
 
 vi.mock('../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api')>();
@@ -22,6 +24,8 @@ vi.mock('../../api', async (importOriginal) => {
       mfaEnable: (...args: unknown[]) => mfaEnableMock(...args),
       mfaDisable: (...args: unknown[]) => mfaDisableMock(...args),
       changePassword: (...args: unknown[]) => changePasswordMock(...args),
+      recoveryCodesStatus: (...args: unknown[]) => recoveryStatusMock(...args),
+      generateRecoveryCodes: (...args: unknown[]) => recoveryGenerateMock(...args),
     },
     tokenStore: {
       ...actual.tokenStore,
@@ -65,8 +69,11 @@ describe('SecuritySettings', () => {
     [mfaStatusMock, mfaSetupMock, mfaEnableMock, mfaDisableMock, changePasswordMock].forEach((m) =>
       m.mockReset(),
     );
+    recoveryStatusMock.mockReset();
+    recoveryGenerateMock.mockReset();
     clearMock.mockReset();
     mfaStatusMock.mockResolvedValue({ enabled: false });
+    recoveryStatusMock.mockResolvedValue({ remaining: 8 });
   });
 
   it('关闭时不请求状态，打开后读取状态并显示未启用', async () => {
@@ -287,6 +294,89 @@ describe('SecuritySettings', () => {
 
     await clickButton(user, '修改密码');
     expect(await screen.findByText('修改密码失败')).toBeInTheDocument();
+  });
+
+  it('生成恢复码后展示一次性明文与剩余数量', async () => {
+    const user = userEvent.setup();
+    mfaStatusMock.mockResolvedValue({ enabled: true });
+    recoveryGenerateMock.mockResolvedValue({
+      codes: ['aaaa-bbbb', 'cccc-dddd'],
+      count: 2,
+    });
+    renderSettings(true);
+    await screen.findByText('已启用');
+    expect(screen.getByText('8 个')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /生成 \/ 重置恢复码/ }));
+    const confirmDialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    await user.click(within(confirmDialog).getByRole('button', { name: /生\s*成/ }));
+
+    expect(await screen.findByText('aaaa-bbbb')).toBeInTheDocument();
+    expect(screen.getByText('cccc-dddd')).toBeInTheDocument();
+    expect(screen.getByText('2 个')).toBeInTheDocument();
+    expect(recoveryGenerateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('未启用两步验证时不展示恢复码生成入口', async () => {
+    renderSettings(true);
+    await screen.findByText('未启用');
+
+    expect(screen.getByText('先启用两步验证，再生成恢复码')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /生成 \/ 重置恢复码/ })).not.toBeInTheDocument();
+  });
+
+  it('恢复码余量读取失败时显示未知而不是报错', async () => {
+    mfaStatusMock.mockResolvedValue({ enabled: true });
+    recoveryStatusMock.mockRejectedValue(new Error('recovery down'));
+    renderSettings(true);
+
+    await screen.findByText('已启用');
+    expect(await screen.findByText('未知')).toBeInTheDocument();
+    // 余量未知不影响生成入口
+    expect(screen.getByRole('button', { name: /生成 \/ 重置恢复码/ })).toBeInTheDocument();
+  });
+
+  it('生成恢复码失败时展示 detail，缺省时使用兜底文案', async () => {
+    const user = userEvent.setup();
+    mfaStatusMock.mockResolvedValue({ enabled: true });
+    recoveryGenerateMock
+      .mockRejectedValueOnce({ response: { data: { detail: '恢复码服务不可用' } } })
+      .mockRejectedValueOnce(new Error('boom'));
+    renderSettings(true);
+    await screen.findByText('已启用');
+
+    await user.click(screen.getByRole('button', { name: /生成 \/ 重置恢复码/ }));
+    let dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    await user.click(within(dialog).getByRole('button', { name: /生\s*成/ }));
+    expect(await screen.findByText('恢复码服务不可用')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /生成 \/ 重置恢复码/ }));
+    dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    await user.click(within(dialog).getByRole('button', { name: /生\s*成/ }));
+    expect(await screen.findByText('生成恢复码失败')).toBeInTheDocument();
+  });
+
+  it('恢复码余量为 0 时提示已用尽，生成后可就地隐藏明文', async () => {
+    const user = userEvent.setup();
+    mfaStatusMock.mockResolvedValue({ enabled: true });
+    recoveryStatusMock.mockResolvedValue({ remaining: 0 });
+    // 后端未返回 count 时按明细长度兜底
+    recoveryGenerateMock.mockResolvedValue({ codes: ['only-one-code'] });
+    renderSettings(true);
+
+    await screen.findByText('已启用');
+    expect(await screen.findByText('0 个')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /生成 \/ 重置恢复码/ }));
+    const dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    await user.click(within(dialog).getByRole('button', { name: /生\s*成/ }));
+
+    expect(await screen.findByText('only-one-code')).toBeInTheDocument();
+    expect(screen.getByText('1 个')).toBeInTheDocument();
+    expect(await screen.findByText('已生成 1 个恢复码')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '我已保存，隐藏' }));
+    expect(screen.queryByText('only-one-code')).not.toBeInTheDocument();
   });
 
   it('点击关闭按钮触发 onClose', async () => {

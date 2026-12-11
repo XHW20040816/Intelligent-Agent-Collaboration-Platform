@@ -198,7 +198,7 @@ async def test_parse_intent_releases_db_before_llm(tmp_path, monkeypatch):
     engine, Session = await _make_session(tmp_path)
     observed: dict = {}
 
-    async def _context(text_in, db, owner_id=None):
+    async def _context(text_in, db, owner_id=None, scope=None):
         await db.execute(text("SELECT 1"))  # 真实读事务
         observed["in_tx_before_llm"] = db.in_transaction()
         return ""
@@ -235,7 +235,7 @@ async def test_parse_intent_tolerates_db_none(monkeypatch):
     """db=None（单测/离线解析）时不能被 commit 逻辑打断。"""
     from app.core import intent_parser
 
-    async def _context(text_in, db, owner_id=None):
+    async def _context(text_in, db, owner_id=None, scope=None):
         return ""
 
     async def _skills(db, **kwargs):

@@ -393,3 +393,46 @@ async def test_cancel_execution_branches(admin_client, seed_users, monkeypatch):
         await _purge(SubTask, SubTask.task_id == task.id)
         await _purge(Task, Task.id == task.id)
         await _purge(Agent, Agent.id == agent.id)
+
+
+@pytest.mark.asyncio
+async def test_cancel_remote_agent_unreachable_is_best_effort(seed_users, monkeypatch):
+    """远程 Agent 不可达时取消通知只记告警，不能反过来让取消请求失败。"""
+    import app.api.v1.executions as mod
+    from app.models.agent import Agent
+
+    class _UnreachableClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+        async def post(self, *args, **kwargs):
+            raise RuntimeError("agent unreachable")
+
+    agent = await _insert(
+        Agent,
+        name=_u("unreachable"),
+        type="code",
+        model="",
+        api_format="openai_chat",
+        api_key_hash="",
+        api_key_prefix="",
+        base_url="",
+        capabilities=[],
+        description="",
+        endpoint="http://127.0.0.1:9",
+        status="busy",
+        owner_id=None,
+    )
+    try:
+        monkeypatch.setattr(mod.httpx, "AsyncClient", _UnreachableClient)
+        async with async_session() as db:
+            # 不应抛出，通知失败只留 warning 日志
+            await mod._cancel_remote_agents(db, _u("task"), {agent.id})
+    finally:
+        await _purge(Agent, Agent.id == agent.id)

@@ -11,12 +11,17 @@ import secrets
 import sys
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import uvicorn
+
+if TYPE_CHECKING:
+    # openai 属于 Pro 可选依赖，只在类型注解里引用，运行期不导入
+    from openai import AsyncOpenAI
 
 # CrewAI 四阶段是同步阻塞调用，必须在线程池里跑，否则会卡住整个事件循环。
 # 专用线程池见 _maybe_crewai_document：不与 asyncio/anyio 的默认执行器共享。

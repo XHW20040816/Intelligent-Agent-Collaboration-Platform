@@ -21,9 +21,24 @@ export default function ArgoMark({ size = 32, className }: ArgoMarkProps) {
       role="img"
       aria-label="ARGO"
     >
-      <path d="M16 62 C30 72 70 72 84 62" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" />
-      <path d="M16 62 C12 58 11 53 14 50" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" />
-      <path d="M84 62 C88 58 89 53 86 50" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" />
+      <path
+        d="M16 62 C30 72 70 72 84 62"
+        stroke="currentColor"
+        strokeWidth={stroke}
+        strokeLinecap="round"
+      />
+      <path
+        d="M16 62 C12 58 11 53 14 50"
+        stroke="currentColor"
+        strokeWidth={stroke}
+        strokeLinecap="round"
+      />
+      <path
+        d="M84 62 C88 58 89 53 86 50"
+        stroke="currentColor"
+        strokeWidth={stroke}
+        strokeLinecap="round"
+      />
       <path d="M50 20 V62" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" />
       <path
         d="M36 30 C33 40 33 48 36 56 H64 C67 48 67 40 64 30 Z"

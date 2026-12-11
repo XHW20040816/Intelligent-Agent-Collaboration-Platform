@@ -24,6 +24,50 @@ export interface Agent {
   last_heartbeat?: string;
 }
 
+/** 托管进程运行态（GET /agents/{id}/runtime） */
+export interface AgentRuntimeInfo {
+  running: boolean;
+  /** 后端是否支持进程托管；不支持时 reason 给出原因 */
+  supported?: boolean;
+  reason?: string;
+  pid?: number;
+  endpoint?: string;
+  started_at?: string;
+  exit_code?: number | null;
+}
+
+/** 审计哈希链校验结论（GET /audit-logs/chain/verify） */
+export interface AuditChainVerifyResult {
+  valid: boolean;
+  checked: number;
+  /** 断裂位置（日志 id），无断裂为空串 */
+  broken_at: string;
+  reason: string;
+  /** 主链之外的历史盖章行数量（purge 边界前的存量段） */
+  orphans?: number;
+}
+
+export interface AuditLogItem {
+  id: string;
+  actor_id: string;
+  actor_name: string;
+  actor_role: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  detail: Record<string, unknown> | string | null;
+  status_code?: number;
+  ip?: string;
+  created_at: string;
+}
+
+export interface AuditLogPage {
+  total: number;
+  page: number;
+  page_size: number;
+  items: AuditLogItem[];
+}
+
 export interface SemanticContext {
   domain: string;
   terms: Record<string, string>;
@@ -108,6 +152,9 @@ export interface KnowledgeStats {
   persist_dir: string;
 }
 
+/** 知识条目可见性：私有 / 项目 / 团队 / 公开（默认私有，需所有者显式开放） */
+export type KnowledgeVisibility = 'private' | 'project' | 'team' | 'public';
+
 export interface KnowledgeArticle {
   id: string;
   title: string;
@@ -118,8 +165,39 @@ export interface KnowledgeArticle {
   evidence_ids: string[];
   concept_ids: string[];
   source_count: number;
+  visibility: KnowledgeVisibility;
+  project_id?: string | null;
+  team_id?: string | null;
+  /** 服务端算好的可管理标记：只有条目所有者与管理员为 true */
+  can_manage?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export type KnowledgeIssueType =
+  'empty_content' | 'too_short' | 'duplicate' | 'suspicious_instruction' | 'possible_secret';
+
+export interface KnowledgeQualityReport {
+  /** 可见范围内条目总数 */
+  total: number;
+  /** 本次实际扫描条数 */
+  scanned: number;
+  /** 单次扫描上限 */
+  scan_limit: number;
+  /** 命中任一问题的条目数（扫描窗口内） */
+  flagged: number;
+  issue_counts: Record<KnowledgeIssueType, number>;
+  duplicates: { content_hash: string; count: number; article_ids: string[] }[];
+  samples: { id: string; title: string; issues: KnowledgeIssueType[] }[];
+  generated_at: string;
+}
+
+export interface Team {
+  id: string;
+  name: string;
+  description: string;
+  member_count: number;
+  created_at?: string;
 }
 
 export interface OntologyConcept {
@@ -143,6 +221,76 @@ export interface KnowledgeQueryResult {
   concepts: { id: string; name: string; definition: string; domain: string }[];
   articles: KnowledgeArticle[];
   evidence: KnowledgeEvidence[];
+}
+
+/** Neo4j 图节点：labels 与属性由后端原样透传（属性值可能是数字/数组） */
+export interface GraphNode {
+  labels: string[];
+  properties: Record<string, unknown>;
+}
+
+/** 两个概念之间的关联路径（GET /knowledge/graph/related） */
+export interface GraphRelatedResult {
+  enabled: boolean;
+  paths: { nodes: GraphNode[]; length: number }[];
+  error?: string;
+}
+
+/** 文件影响面（GET /knowledge/graph/files/impact） */
+export interface GraphFileImpactItem {
+  task_id: string;
+  task_status: string;
+  subtask_id: string;
+  node_id: string;
+  agent_type: string;
+}
+
+export interface GraphFileImpactResult {
+  enabled: boolean;
+  tasks: GraphFileImpactItem[];
+  error?: string;
+}
+
+/** 概念多跳追溯（GET /knowledge/graph/concepts/{id}） */
+export interface GraphTraceResult {
+  enabled: boolean;
+  concept_id?: string;
+  nodes: GraphNode[];
+  relationships: { type: string; start: string; end: string }[];
+  error?: string;
+}
+
+/** 项目涉及的概念及知识来源（GET /knowledge/graph/projects/{id}） */
+export interface GraphProjectResult {
+  enabled: boolean;
+  concepts: { concept_id: string; name: string; articles: string[] }[];
+  error?: string;
+}
+
+/** 任务执行血缘（GET /knowledge/graph/tasks/{id}） */
+export interface GraphTaskResult {
+  enabled: boolean;
+  task: Record<string, unknown> | null;
+  subtasks: Record<string, unknown>[];
+  agents: Record<string, unknown>[];
+  files: Record<string, unknown>[];
+  error?: string;
+}
+
+/** 全量重建图投影（POST /knowledge/graph/rebuild，仅管理员） */
+export interface GraphRebuildResult {
+  enabled: boolean;
+  reason?: string;
+  error?: string;
+  concepts?: number;
+  articles?: number;
+  evidence?: number;
+  described_by?: number;
+  supported_by?: number;
+  tasks?: number;
+  subtasks?: number;
+  agents?: number;
+  files?: number;
 }
 
 export interface Message {
@@ -293,4 +441,13 @@ export interface Project {
   status?: string;
   status_detail?: ProjectStatusDetail;
   verify?: ProjectVerify;
+}
+
+/** 项目资源级 ACL（read < write < manage，支持带过期时间的临时授权） */
+export interface ProjectAclItem {
+  id: string;
+  grantee_type: 'user' | 'role';
+  grantee_id: string;
+  perm: 'read' | 'write' | 'manage' | string;
+  expires_at: string;
 }

@@ -132,11 +132,11 @@ describe('消息日志页', () => {
 
     const input = screen.getByPlaceholderText('按 Session ID 过滤...');
     await user.type(input, 'sess-xyz{enter}');
-    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith('sess-xyz'));
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith('sess-xyz', 1, 200));
 
     await user.clear(input);
     await user.click(screen.getByRole('button', { name: /过\s*滤/ }));
-    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith(undefined));
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith(undefined, 1, 200));
   });
 
   it('点击行展开详情，可复制内容并按会话过滤', async () => {
@@ -155,7 +155,7 @@ describe('消息日志页', () => {
     await user.click(screen.getByText('sess-1234567890a...'));
     const input = screen.getByPlaceholderText('按 Session ID 过滤...') as HTMLInputElement;
     expect(input.value).toBe('sess-1234567890abcdef');
-    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith('sess-1234567890abcdef'));
+    await waitFor(() => expect(listMock).toHaveBeenLastCalledWith('sess-1234567890abcdef', 1, 200));
   });
 
   it('再次点击同一行收起展开内容', async () => {

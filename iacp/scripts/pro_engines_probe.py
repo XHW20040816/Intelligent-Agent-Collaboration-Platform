@@ -176,9 +176,9 @@ async def probe_langgraph() -> dict:
     且终态、``state_version`` 都是图节点写回 Checkpoint 的结果；
     节点级执行由 ``tests/test_dual_profile.py`` 的合成子任务用例覆盖。
     """
-    from app.pro import checkpoint as checkpoint_store
     from app.db import async_session
     from app.models.task import Task as TaskModel
+    from app.pro import checkpoint as checkpoint_store
     from app.pro.graph import (
         PHASE_NODES,
         _build_langgraph,

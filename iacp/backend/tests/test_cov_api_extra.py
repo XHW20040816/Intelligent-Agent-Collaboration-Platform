@@ -343,6 +343,7 @@ async def test_race_conflict_list_and_resolve(admin_client):
         listed = await admin_client.get("/api/v1/admin/race-conflicts")
         assert listed.status_code == 200
         assert any(item["id"] == row.id for item in listed.json()["items"])
+        assert listed.json()["total"] >= 1
         assert (
             await admin_client.get("/api/v1/admin/race-conflicts?status=all")
         ).status_code == 200

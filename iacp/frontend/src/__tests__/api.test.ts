@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { webcrypto } from 'node:crypto';
-
 // mock axios：api.ts 模块加载时通过 axios.create 拿到私有实例，
 // 同时用 axios.post 直连 /auth/refresh（不走实例）。这里同时打桩两者，
 // 并把实例做成可调用函数，以便覆盖拦截器里的 api(config) 重试路径。
@@ -33,20 +31,26 @@ import {
   LONG_RUNNING_TIMEOUT,
   UPLOAD_CHUNK_SIZE,
   agentApi,
+  auditApi,
   authApi,
   configApi,
+  conflictApi,
   createStatusWebSocket,
   executionApi,
+  fetchAllPages,
   healthApi,
   intentApi,
   knowledgeApi,
   messageApi,
+  opsApi,
   permissionAdminApi,
+  proApi,
   projectApi,
   skillApi,
+  storageAdminApi,
   taskApi,
+  teamApi,
   tokenStore,
-  uploadApi,
   userApi,
 } from '../api';
 
@@ -92,30 +96,6 @@ describe('导出的运行期常量', () => {
     expect(LONG_RUNNING_TIMEOUT).toBe(600000);
     expect(UPLOAD_CHUNK_SIZE).toBe(8 * MB);
     expect(CHUNKED_UPLOAD_THRESHOLD).toBe(20 * MB);
-  });
-});
-
-describe('tokenStore', () => {
-  it('getUser 解析本地用户快照', () => {
-    localStorage.setItem('iacp_user', JSON.stringify({ id: 'u1', username: 'admin' }));
-    expect(tokenStore.getUser()).toEqual({ id: 'u1', username: 'admin' });
-  });
-
-  it('快照损坏时返回 null 而不是抛异常', () => {
-    localStorage.setItem('iacp_user', '{oops');
-    expect(tokenStore.getUser()).toBeNull();
-  });
-
-  it('set 无用户时不写快照，但会记录刷新时间', () => {
-    tokenStore.set('a', 'r');
-    expect(localStorage.getItem('iacp_user')).toBeNull();
-  });
-
-  it('setUser 单独写快照，clear 只清快照', () => {
-    tokenStore.setUser({ id: 'u2' });
-    expect(tokenStore.getUser()).toEqual({ id: 'u2' });
-    tokenStore.clear();
-    expect(tokenStore.getUser()).toBeNull();
   });
 });
 
@@ -701,269 +681,6 @@ describe('permissionAdminApi', () => {
   });
 });
 
-describe('uploadApi.status / abort', () => {
-  it('查询与中止上传会话', async () => {
-    http.get.mockResolvedValueOnce({ data: { status: 'uploading' } });
-    expect(await uploadApi.status('s1')).toEqual({ status: 'uploading' });
-    expect(http.get).toHaveBeenLastCalledWith('/uploads/s1');
-
-    http.post.mockResolvedValueOnce({ data: { ok: true } });
-    expect(await uploadApi.abort('s1')).toEqual({ ok: true });
-    expect(http.post).toHaveBeenLastCalledWith('/uploads/s1/abort');
-  });
-});
-
-describe('uploadApi.chunkedUpload（分片上传/断点续传）', () => {
-  function makeFile(sizeMb: number, name = 'big-app.zip'): File {
-    const bytes = new Uint8Array(sizeMb * MB);
-    bytes[0] = 0x50;
-    return new File([bytes], name, { type: 'application/zip', lastModified: 1700000000000 });
-  }
-
-  function storeSession(file: File, id: string, totalSize = file.size) {
-    localStorage.setItem(
-      'iacp_chunk_upload_sessions',
-      JSON.stringify({
-        [`${file.name}:${file.size}:${file.lastModified}`]: {
-          id,
-          fingerprint: `${file.name}:${file.size}:${file.lastModified}`,
-          filename: file.name,
-          totalSize,
-          chunkSize: 8 * MB,
-          savedAt: Date.now(),
-        },
-      }),
-    );
-  }
-
-  function mockBackend(sessionId: string, initExtra: Record<string, unknown> = {}) {
-    http.post.mockImplementation((url: string) => {
-      if (url === '/uploads/init') {
-        return Promise.resolve({
-          data: { id: sessionId, received_chunks: [], ...initExtra },
-        });
-      }
-      if (url.endsWith('/complete')) {
-        return Promise.resolve({
-          data: {
-            session: { id: sessionId, filename: 'big-app.zip', status: 'completed' },
-            project_id: 'proj-9',
-          },
-        });
-      }
-      return Promise.resolve({ data: {} });
-    });
-    http.put.mockResolvedValue({ data: {} });
-  }
-
-  async function sha256Hex(buf: ArrayBuffer): Promise<string> {
-    const digest = await webcrypto.subtle.digest('SHA-256', buf);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-  }
-
-  beforeEach(() => {
-    vi.useRealTimers();
-    // jsdom 的 crypto 没有 subtle，用 Node webcrypto 提供真实 SHA-256
-    vi.stubGlobal('crypto', webcrypto);
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('按 8MB 分片上传，init 声明整文件 sha256，完成后清理本地断点', async () => {
-    const file = makeFile(17); // 17MB -> 3 片
-    mockBackend('sess-1');
-    const res = await uploadApi.chunkedUpload(file);
-
-    expect(http.post).toHaveBeenCalledWith(
-      '/uploads/init',
-      expect.objectContaining({
-        filename: 'big-app.zip',
-        total_size: 17 * MB,
-        total_chunks: 3,
-        chunk_size: 8 * MB,
-      }),
-    );
-    const initPayload = http.post.mock.calls.find((c) => c[0] === '/uploads/init')?.[1] as {
-      sha256?: string;
-    };
-    expect(initPayload.sha256).toBe(await sha256Hex(await file.arrayBuffer()));
-    expect(http.put).toHaveBeenCalledTimes(3);
-    expect(http.post).toHaveBeenCalledWith('/uploads/sess-1/complete', {}, { signal: undefined });
-    expect(res).toMatchObject({ project_id: 'proj-9', resumed: false, received_before: 0 });
-    expect(localStorage.getItem('iacp_chunk_upload_sessions') || '{}').not.toContain('sess-1');
-  });
-
-  it('单片携带 sha256 头与 Content-Type，透传 signal', async () => {
-    const file = makeFile(9);
-    mockBackend('sess-2');
-    const controller = new AbortController();
-    await uploadApi.chunkedUpload(file, { signal: controller.signal });
-
-    const [url, body, config] = http.put.mock.calls[0] as [
-      string,
-      ArrayBuffer,
-      { headers: Record<string, string>; signal: AbortSignal },
-    ];
-    expect(url).toBe('/uploads/sess-2/chunks/0');
-    expect(body).toBeInstanceOf(ArrayBuffer);
-    expect(body.byteLength).toBe(8 * MB);
-    expect(config.headers['Content-Type']).toBe('application/octet-stream');
-    expect(config.headers['X-Chunk-Sha256']).toBe(await sha256Hex(body));
-    expect(config.signal).toBe(controller.signal);
-  });
-
-  it('断点续传：服务端已收分片被跳过并上报进度', async () => {
-    const file = makeFile(17);
-    storeSession(file, 'sess-keep');
-    http.get.mockResolvedValueOnce({
-      data: {
-        id: 'sess-keep',
-        status: 'uploading',
-        total_size: file.size,
-        received_chunks: [0],
-      },
-    });
-    mockBackend('sess-keep');
-
-    const progress: Array<[number, number]> = [];
-    const res = await uploadApi.chunkedUpload(file, {
-      onProgress: (received, total) => progress.push([received, total]),
-    });
-
-    expect(res).toMatchObject({ resumed: true, received_before: 1 });
-    expect(http.post).not.toHaveBeenCalledWith('/uploads/init', expect.anything());
-    expect(http.put).toHaveBeenCalledTimes(2);
-    expect(progress[0]).toEqual([1, 3]);
-    expect(progress[progress.length - 1]).toEqual([3, 3]);
-  });
-
-  it('服务端会话状态非 uploading 时重新 init', async () => {
-    const file = makeFile(9);
-    storeSession(file, 'sess-old');
-    http.get.mockResolvedValueOnce({
-      data: { id: 'sess-old', status: 'completed', total_size: file.size },
-    });
-    mockBackend('sess-new');
-
-    const res = await uploadApi.chunkedUpload(file);
-    expect(http.post).toHaveBeenCalledWith(
-      '/uploads/init',
-      expect.objectContaining({ filename: file.name }),
-    );
-    expect(res).toMatchObject({ resumed: false, received_before: 0 });
-    expect(http.put).toHaveBeenCalledTimes(2);
-  });
-
-  it('服务端会话大小不一致时重新 init', async () => {
-    const file = makeFile(9);
-    storeSession(file, 'sess-old');
-    http.get.mockResolvedValueOnce({
-      data: { id: 'sess-old', status: 'uploading', total_size: file.size + 1 },
-    });
-    mockBackend('sess-new');
-
-    await uploadApi.chunkedUpload(file);
-    expect(http.post).toHaveBeenCalledWith('/uploads/init', expect.anything());
-  });
-
-  it('查询会话失败（已过期）时重新 init', async () => {
-    const file = makeFile(9);
-    storeSession(file, 'sess-dead');
-    http.get.mockRejectedValueOnce(new Error('404'));
-    mockBackend('sess-new');
-
-    const res = await uploadApi.chunkedUpload(file);
-    expect(res.resumed).toBe(false);
-    expect(http.post).toHaveBeenCalledWith('/uploads/init', expect.anything());
-  });
-
-  it('本地记录文件大小不符时不查询服务端', async () => {
-    const file = makeFile(9);
-    storeSession(file, 'sess-other', file.size + 5);
-    mockBackend('sess-new');
-    await uploadApi.chunkedUpload(file);
-    expect(http.get).not.toHaveBeenCalled();
-  });
-
-  it('本地记录损坏时视为无记录', async () => {
-    localStorage.setItem('iacp_chunk_upload_sessions', '{bad');
-    mockBackend('sess-new');
-    const res = await uploadApi.chunkedUpload(makeFile(1));
-    expect(res.project_id).toBe('proj-9');
-  });
-
-  it('init 未返回 received_chunks 时按空数组处理', async () => {
-    mockBackend('sess-nochunks');
-    http.post.mockImplementationOnce(() => Promise.resolve({ data: { id: 'sess-nochunks' } }));
-    const res = await uploadApi.chunkedUpload(makeFile(1));
-    expect(res.received_before).toBe(0);
-    expect(http.put).toHaveBeenCalledTimes(1);
-  });
-
-  it('续传会话未返回 received_chunks 时从零开始补片', async () => {
-    const file = makeFile(9);
-    storeSession(file, 'sess-keep');
-    http.get.mockResolvedValueOnce({
-      data: { id: 'sess-keep', status: 'uploading', total_size: file.size },
-    });
-    mockBackend('sess-keep');
-    const res = await uploadApi.chunkedUpload(file);
-    expect(res).toMatchObject({ resumed: false, received_before: 0 });
-    expect(http.put).toHaveBeenCalledTimes(2);
-  });
-
-  it('清理 7 天前的本地会话记录，保留近期记录', async () => {
-    localStorage.setItem(
-      'iacp_chunk_upload_sessions',
-      JSON.stringify({
-        'old:1:1': {
-          id: 'old',
-          fingerprint: 'old:1:1',
-          filename: 'old',
-          totalSize: 1,
-          chunkSize: 8 * MB,
-          savedAt: Date.now() - 8 * 24 * 3600 * 1000,
-        },
-        'recent:1:1': {
-          id: 'recent',
-          fingerprint: 'recent:1:1',
-          filename: 'recent',
-          totalSize: 1,
-          chunkSize: 8 * MB,
-          savedAt: Date.now() - 24 * 3600 * 1000,
-        },
-      }),
-    );
-    mockBackend('sess-p');
-    await uploadApi.chunkedUpload(makeFile(1));
-    const stored = JSON.parse(localStorage.getItem('iacp_chunk_upload_sessions') || '{}') as Record<
-      string,
-      unknown
-    >;
-    expect(stored['old:1:1']).toBeUndefined();
-    expect(stored['recent:1:1']).toBeDefined();
-  });
-
-  it('signal 已中止时不发分片，保留断点记录', async () => {
-    const file = makeFile(9);
-    mockBackend('sess-abort');
-    const controller = new AbortController();
-    controller.abort();
-
-    await expect(
-      uploadApi.chunkedUpload(file, { signal: controller.signal }),
-    ).rejects.toMatchObject({
-      name: 'AbortError',
-    });
-    expect(http.put).not.toHaveBeenCalled();
-    expect(localStorage.getItem('iacp_chunk_upload_sessions')).toContain(file.name);
-  });
-});
-
 describe('createStatusWebSocket', () => {
   class FakeWebSocket {
     url: string;
@@ -1361,5 +1078,237 @@ describe('ensureFreshAccessToken 与跨标签页刷新锁', () => {
 
     await expect(tokenStore.ensureFreshAccessToken()).resolves.toBe(true);
     expect(storage.getItem('iacp_refresh_lock')).not.toBeNull();
+  });
+});
+
+describe('fetchAllPages', () => {
+  it('逐页拉取直到不足一页，返回完整数据', async () => {
+    const fetchPage = vi
+      .fn()
+      .mockResolvedValueOnce(Array.from({ length: 200 }, (_, i) => i))
+      .mockResolvedValueOnce([200, 201]);
+
+    const all = await fetchAllPages<number>(fetchPage);
+
+    expect(all).toHaveLength(202);
+    expect(fetchPage).toHaveBeenNthCalledWith(1, 1, 200);
+    expect(fetchPage).toHaveBeenNthCalledWith(2, 2, 200);
+  });
+
+  it('空页立即停止，不产生额外请求', async () => {
+    const fetchPage = vi.fn().mockResolvedValueOnce([]);
+
+    await expect(fetchAllPages(fetchPage)).resolves.toEqual([]);
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('新增接口契约（恢复码 / 运维 / Pro）', () => {
+  it('恢复码生成、余量查询与恢复登录', async () => {
+    http.post.mockResolvedValueOnce({ data: { codes: ['c1'], count: 1 } });
+    await expect(authApi.generateRecoveryCodes()).resolves.toEqual({ codes: ['c1'], count: 1 });
+    expect(http.post).toHaveBeenCalledWith('/auth/recovery-codes');
+
+    http.get.mockResolvedValueOnce({ data: { remaining: 3 } });
+    await expect(authApi.recoveryCodesStatus()).resolves.toEqual({ remaining: 3 });
+    expect(http.get).toHaveBeenCalledWith('/auth/recovery-codes/status');
+
+    http.post.mockResolvedValueOnce({
+      data: { access_token: 'a', refresh_token: 'r', user: { id: 'u9' } },
+    });
+    await authApi.recoveryLogin('u', 'p', 'code');
+    const args = lastArgs(http.post) as [
+      string,
+      Record<string, unknown>,
+      { headers: Record<string, string> },
+    ];
+    expect(args[0]).toBe('/auth/totp/recovery');
+    expect(args[1]).toEqual({ username: 'u', password: 'p', recovery_code: 'code' });
+    expect(args[2].headers['X-Device-Id']).toBeTruthy();
+    expect(tokenStore.getUser()?.id).toBe('u9');
+  });
+
+  it('管理员注册全局智能体并单条审批', async () => {
+    const payload = {
+      name: 'global',
+      type: 'assistant',
+      model: 'gpt',
+      api_format: 'openai',
+      api_key: 'k',
+    };
+    await agentApi.createGlobal(payload);
+    expect(http.post).toHaveBeenCalledWith('/agents', payload);
+
+    await agentApi.approve('a1');
+    expect(http.post).toHaveBeenCalledWith('/agents/a1/approve');
+  });
+
+  it('托管进程查询、启动与停止', async () => {
+    await agentApi.runtime('a1');
+    expect(http.get).toHaveBeenCalledWith('/agents/a1/runtime');
+
+    await agentApi.startRuntime('a1');
+    expect(http.post).toHaveBeenCalledWith('/agents/a1/runtime/start', null, {
+      timeout: LONG_RUNNING_TIMEOUT,
+    });
+
+    await agentApi.stopRuntime('a1');
+    expect(http.post).toHaveBeenCalledWith('/agents/a1/runtime/stop');
+  });
+
+  it('审计列表、链校验与按保留期清理', async () => {
+    await auditApi.list({ page: 2, page_size: 10, action: 'agent.start', actor_id: 'u1' });
+    expect(http.get).toHaveBeenCalledWith('/audit-logs', {
+      params: { page: 2, page_size: 10, action: 'agent.start', actor_id: 'u1' },
+    });
+
+    await auditApi.verifyChain(2000);
+    expect(http.get).toHaveBeenCalledWith('/audit-logs/chain/verify', {
+      params: { limit: 2000 },
+      timeout: LONG_RUNNING_TIMEOUT,
+    });
+
+    await auditApi.purge(180);
+    expect(http.post).toHaveBeenCalledWith('/audit-logs/purge', null, {
+      params: { days: 180 },
+    });
+  });
+
+  it('知识图谱追溯、关联、文件影响与重建', async () => {
+    await knowledgeApi.graphTrace('a b', 2);
+    expect(http.get).toHaveBeenCalledWith('/knowledge/graph/concepts/a%20b', {
+      params: { depth: 2 },
+    });
+
+    await knowledgeApi.graphProject('p1');
+    expect(http.get).toHaveBeenCalledWith('/knowledge/graph/projects/p1');
+
+    await knowledgeApi.graphTask('t1');
+    expect(http.get).toHaveBeenCalledWith('/knowledge/graph/tasks/t1');
+
+    await knowledgeApi.graphRebuild();
+    expect(http.post).toHaveBeenCalledWith('/knowledge/graph/rebuild', undefined, {
+      timeout: LONG_RUNNING_TIMEOUT,
+    });
+
+    await knowledgeApi.graphRelated('a', 'b');
+    expect(http.get).toHaveBeenCalledWith('/knowledge/graph/related', {
+      params: { concept_a: 'a', concept_b: 'b', depth: 4 },
+    });
+
+    await knowledgeApi.graphFileImpact('src/a.ts');
+    expect(http.get).toHaveBeenCalledWith('/knowledge/graph/files/impact', {
+      params: { path: 'src/a.ts' },
+    });
+  });
+
+  it('文章可见性更新与质量报告', async () => {
+    const patch = vi.fn().mockResolvedValue({ data: { id: 'k1', visibility: 'team' } });
+    (http as unknown as { patch: typeof patch }).patch = patch;
+
+    await knowledgeApi.articleVisibility('k1', { visibility: 'team', team_id: 't1' });
+    expect(patch).toHaveBeenCalledWith('/knowledge/articles/k1', {
+      visibility: 'team',
+      team_id: 't1',
+    });
+
+    await knowledgeApi.quality(800);
+    expect(http.get).toHaveBeenCalledWith('/knowledge/quality', { params: { limit: 800 } });
+  });
+
+  it('项目 ACL 读取、授权、撤销与所有权转交', async () => {
+    await projectApi.acl('p1');
+    expect(http.get).toHaveBeenCalledWith('/projects/p1/acl');
+
+    const grant = { grantee_type: 'user' as const, grantee_id: 'u2', perm: 'write' };
+    await projectApi.grantAcl('p1', grant);
+    expect(http.post).toHaveBeenCalledWith('/projects/p1/acl', grant);
+
+    await projectApi.revokeAcl('p1', 'acl1');
+    expect(http.delete).toHaveBeenCalledWith('/projects/p1/acl/acl1');
+
+    await projectApi.transfer('p1', 'u2');
+    expect(http.post).toHaveBeenCalledWith('/projects/p1/transfer', { new_owner_id: 'u2' });
+  });
+
+  it('用户团队分配与自定义角色编辑', async () => {
+    await userApi.updateTeam('u1', null);
+    expect(http.put).toHaveBeenCalledWith('/users/u1/team', { team_id: null });
+
+    await userApi.updateRoleDef('auditor', '审计员', ['audit:read']);
+    expect(http.put).toHaveBeenCalledWith('/roles/auditor', {
+      name: 'auditor',
+      label: '审计员',
+      permissions: ['audit:read'],
+    });
+  });
+
+  it('团队列表、创建与删除', async () => {
+    await teamApi.list();
+    expect(http.get).toHaveBeenCalledWith('/teams');
+
+    await teamApi.create('研发部', '负责研发');
+    expect(http.post).toHaveBeenCalledWith('/teams', { name: '研发部', description: '负责研发' });
+
+    await teamApi.remove('t1');
+    expect(http.delete).toHaveBeenCalledWith('/teams/t1');
+  });
+
+  it('存储运维六端点', async () => {
+    await storageAdminApi.trash();
+    expect(http.get).toHaveBeenCalledWith('/admin/storage/trash');
+
+    await storageAdminApi.trashObject('a/b.txt');
+    expect(http.post).toHaveBeenCalledWith('/admin/storage/trash', { key: 'a/b.txt' });
+
+    await storageAdminApi.restore('a/b.txt');
+    expect(http.post).toHaveBeenCalledWith('/admin/storage/restore', { key: 'a/b.txt' });
+
+    await storageAdminApi.purge();
+    expect(http.post).toHaveBeenCalledWith('/admin/storage/purge');
+
+    await storageAdminApi.lifecycle(30);
+    expect(http.post).toHaveBeenCalledWith('/admin/storage/lifecycle', { days: 30 });
+
+    await storageAdminApi.health();
+    expect(http.get).toHaveBeenCalledWith('/admin/storage/health');
+  });
+
+  it('竞速冲突列表与裁决', async () => {
+    await conflictApi.list('pending', 2, 10);
+    expect(http.get).toHaveBeenCalledWith('/admin/race-conflicts', {
+      params: { status: 'pending', page: 2, page_size: 10 },
+    });
+
+    await conflictApi.resolve('c1', 'winner');
+    expect(http.post).toHaveBeenCalledWith('/admin/race-conflicts/c1/resolve', {
+      resolution: 'winner',
+    });
+  });
+
+  it('Pro 多轮规划与文档生成', async () => {
+    await proApi.draftPlan('主题', '背景', 5);
+    expect(http.post).toHaveBeenCalledWith(
+      '/pro/plans/draft',
+      { topic: '主题', context: '背景', max_rounds: 5 },
+      { timeout: LONG_RUNNING_TIMEOUT },
+    );
+
+    await proApi.generateDocument('需求', '背景', 'a.docx');
+    expect(http.post).toHaveBeenCalledWith(
+      '/pro/documents/generate',
+      { description: '需求', context: '背景', filename: 'a.docx' },
+      { timeout: LONG_RUNNING_TIMEOUT },
+    );
+
+    // 未指定文件名时不发送 filename 字段
+    await proApi.generateDocument('需求');
+    const args = lastArgs(http.post) as [string, Record<string, unknown>];
+    expect(args[1]).toEqual({ description: '需求', context: '' });
+  });
+
+  it('运行指标', async () => {
+    await opsApi.metrics();
+    expect(http.get).toHaveBeenCalledWith('/ops/metrics');
   });
 });

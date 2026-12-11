@@ -1,5 +1,22 @@
 import axios, { type AxiosRequestConfig } from 'axios';
 
+import type {
+  AgentRuntimeInfo,
+  AuditChainVerifyResult,
+  AuditLogPage,
+  GraphFileImpactResult,
+  GraphProjectResult,
+  GraphRebuildResult,
+  GraphRelatedResult,
+  GraphTaskResult,
+  GraphTraceResult,
+  KnowledgeArticle,
+  KnowledgeQualityReport,
+  KnowledgeVisibility,
+  ProjectAclItem,
+  Team,
+} from './types';
+
 interface RetryConfig extends AxiosRequestConfig {
   _retry?: boolean;
   _networkRetry?: number;
@@ -12,6 +29,24 @@ interface RetryConfig extends AxiosRequestConfig {
 const USER_KEY = 'iacp_user';
 const REFRESH_COOLDOWN_MS = 10 * 60 * 1000;
 let lastRefreshAt = 0;
+
+/**
+ * 列表接口只返回数组、没有 total：按页拉取直到不足一页，避免固定上限丢失旧数据。
+ * maxPages 作为兜底，防止异常后端始终返回满页导致无限请求。
+ */
+export async function fetchAllPages<T>(
+  fetchPage: (page: number, pageSize: number) => Promise<T[]>,
+  pageSize = 200,
+  maxPages = 20,
+): Promise<T[]> {
+  const all: T[] = [];
+  for (let page = 1; page <= maxPages; page += 1) {
+    const items = await fetchPage(page, pageSize);
+    all.push(...items);
+    if (items.length < pageSize) break;
+  }
+  return all;
+}
 
 export const tokenStore = {
   getUser: () => {
@@ -246,6 +281,23 @@ export const authApi = {
         new_password: newPassword,
       })
       .then((r) => r.data),
+  // TOTP 恢复码：明文只在生成响应里出现一次，再生成会作废全部旧码
+  generateRecoveryCodes: () =>
+    api.post('/auth/recovery-codes').then((r) => r.data as { codes: string[]; count: number }),
+  recoveryCodesStatus: () =>
+    api.get('/auth/recovery-codes/status').then((r) => r.data as { remaining: number }),
+  // 验证器丢失时的备用登录：用户名 + 密码 + 一次性恢复码
+  recoveryLogin: (username: string, password: string, recoveryCode: string) =>
+    api
+      .post(
+        '/auth/totp/recovery',
+        { username, password, recovery_code: recoveryCode },
+        { headers: { 'X-Device-Id': getDeviceId() } },
+      )
+      .then((r) => {
+        tokenStore.set(r.data.access_token, r.data.refresh_token, r.data.user);
+        return r.data;
+      }),
   register: (
     username: string,
     password: string,
@@ -290,6 +342,20 @@ export const agentApi = {
     capabilities?: unknown[];
     endpoint?: string;
   }) => api.post('/agents/mine', data).then((r) => r.data),
+  // 管理员注册全局智能体（POST /agents）：非管理员走 /agents/mine
+  createGlobal: (data: {
+    name: string;
+    type: string;
+    model: string;
+    api_format: string;
+    base_url?: string;
+    api_key: string;
+    description?: string;
+    capabilities?: unknown[];
+    endpoint?: string;
+  }) => api.post('/agents', data).then((r) => r.data),
+  // 管理员单条审批自注册 Agent（pending → online）
+  approve: (id: string) => api.post(`/agents/${id}/approve`).then((r) => r.data),
   update: (
     id: string,
     data: {
@@ -305,6 +371,39 @@ export const agentApi = {
     },
   ) => api.put(`/agents/${id}`, data).then((r) => r.data),
   delete: (id: string) => api.delete(`/agents/${id}`).then((r) => r.data),
+  // 托管进程三件套：启动/停止是同步等子进程自检的请求，给足超时
+  runtime: (id: string) => api.get(`/agents/${id}/runtime`).then((r) => r.data as AgentRuntimeInfo),
+  startRuntime: (id: string) =>
+    api
+      .post(`/agents/${id}/runtime/start`, null, { timeout: LONG_RUNNING_TIMEOUT })
+      .then((r) => r.data as { managed: boolean; runtime: AgentRuntimeInfo }),
+  stopRuntime: (id: string) =>
+    api.post(`/agents/${id}/runtime/stop`).then((r) => r.data as { stopped: boolean }),
+};
+
+// ─── 审计日志 ───────────────────────────────────────────────────────
+
+// 需要 audit:read 权限（管理员/运维）；普通用户调用会 403，页面按无权限展示。
+export const auditApi = {
+  list: (
+    params: {
+      page?: number;
+      page_size?: number;
+      action?: string;
+      target_type?: string;
+      actor_id?: string;
+    } = {},
+  ) => api.get('/audit-logs', { params }).then((r) => r.data as AuditLogPage),
+  // 全链重放可能扫上万行，别用默认超时
+  verifyChain: (limit = 1000) =>
+    api
+      .get('/audit-logs/chain/verify', { params: { limit }, timeout: LONG_RUNNING_TIMEOUT })
+      .then((r) => r.data as AuditChainVerifyResult),
+  // 按保留期截断审计链：不可逆，后端要求独立的 audit:purge 权限
+  purge: (days: number) =>
+    api
+      .post('/audit-logs/purge', null, { params: { days } })
+      .then((r) => r.data as { deleted: number; anchor?: string }),
 };
 
 // ─── Intents ────────────────────────────────────────────────────────
@@ -405,6 +504,16 @@ export const knowledgeApi = {
     api.get('/knowledge/articles', { params: { offset, limit } }).then((r) => r.data),
   articleGet: (id: string) => api.get(`/knowledge/articles/${id}`).then((r) => r.data),
   articleDelete: (id: string) => api.delete(`/knowledge/articles/${id}`).then((r) => r.data),
+  // 可见性：private / project / team / public（仅条目所有者与管理员可改）
+  articleVisibility: (
+    id: string,
+    data: { visibility: KnowledgeVisibility; project_id?: string | null; team_id?: string | null },
+  ) => api.patch(`/knowledge/articles/${id}`, data).then((r) => r.data as KnowledgeArticle),
+  // 质量报告：默认只扫描最近 500 条，limit 可调（1–5000）
+  quality: (limit = 500) =>
+    api
+      .get('/knowledge/quality', { params: { limit } })
+      .then((r) => r.data as KnowledgeQualityReport),
   ontology: () => api.get('/knowledge/ontology').then((r) => r.data),
   ontologyCreate: (data: {
     name: string;
@@ -413,6 +522,34 @@ export const knowledgeApi = {
     domain?: string;
     parent_id?: string | null;
   }) => api.post('/knowledge/ontology', data).then((r) => r.data),
+  // Neo4j 图投影是派生索引：未启用或查询失败时后端返回 enabled=false，不阻断主链路
+  graphTrace: (conceptId: string, depth = 3) =>
+    api
+      .get(`/knowledge/graph/concepts/${encodeURIComponent(conceptId)}`, { params: { depth } })
+      .then((r) => r.data as GraphTraceResult),
+  graphProject: (projectId: string) =>
+    api
+      .get(`/knowledge/graph/projects/${encodeURIComponent(projectId)}`)
+      .then((r) => r.data as GraphProjectResult),
+  graphTask: (taskId: string) =>
+    api
+      .get(`/knowledge/graph/tasks/${encodeURIComponent(taskId)}`)
+      .then((r) => r.data as GraphTaskResult),
+  // 管理员维护：从 PostgreSQL 全量重建（可能较慢，用长耗时超时）
+  graphRebuild: () =>
+    api
+      .post('/knowledge/graph/rebuild', undefined, { timeout: LONG_RUNNING_TIMEOUT })
+      .then((r) => r.data as GraphRebuildResult),
+  graphRelated: (conceptA: string, conceptB: string, depth = 4) =>
+    api
+      .get('/knowledge/graph/related', {
+        params: { concept_a: conceptA, concept_b: conceptB, depth },
+      })
+      .then((r) => r.data as GraphRelatedResult),
+  graphFileImpact: (path: string) =>
+    api
+      .get('/knowledge/graph/files/impact', { params: { path } })
+      .then((r) => r.data as GraphFileImpactResult),
   query: (q: string, topK = 5) =>
     api.get('/knowledge/query', { params: { q, top_k: topK } }).then((r) => r.data),
 };
@@ -518,6 +655,26 @@ export const projectApi = {
   // 手动重新验证：改完文件后刷新编译结论，不必重跑整个任务
   verify: (id: string) => api.post(`/projects/${id}/verify`).then((r) => r.data),
   delete: (id: string) => api.delete(`/projects/${id}`).then((r) => r.data),
+  // 资源级 ACL：owner/管理员/被授予 manage 的成员可查看（其他人 403）
+  acl: (id: string) =>
+    api.get(`/projects/${id}/acl`).then((r) => r.data as { items: ProjectAclItem[] }),
+  // 授权写入：仅 owner/管理员，grantee 会做存在性校验，perm 为 read/write/manage
+  grantAcl: (
+    id: string,
+    data: {
+      grantee_type: 'user' | 'role';
+      grantee_id: string;
+      perm: string;
+      expires_at?: string | null;
+    },
+  ) => api.post(`/projects/${id}/acl`, data).then((r) => r.data as ProjectAclItem),
+  revokeAcl: (id: string, aclId: string) =>
+    api.delete(`/projects/${id}/acl/${aclId}`).then((r) => r.data as { deleted: string }),
+  // 转交所有权：有在途任务时后端返回 409，需先完成或取消
+  transfer: (id: string, newOwnerId: string) =>
+    api
+      .post(`/projects/${id}/transfer`, { new_owner_id: newOwnerId })
+      .then((r) => r.data as { project_id: string; owner_id: string }),
 };
 
 // ─── Users（管理员）─────────────────────────────────────────────────
@@ -528,6 +685,8 @@ export interface PlatformUser {
   nickname: string;
   email?: string | null;
   role: string;
+  /** 所属团队：知识条目 visibility=team 时按此判定可见范围 */
+  team_id?: string | null;
   status: string;
   permissions?: string[];
   created_at?: string | null;
@@ -543,13 +702,20 @@ export interface UserPage {
 
 export const userApi = {
   me: () => api.get('/users/me').then((r) => r.data as PlatformUser),
-  list: (page = 1, pageSize = 20) =>
-    api.get('/users', { params: { page, page_size: pageSize } }).then((r) => r.data as UserPage),
+  list: (page = 1, pageSize = 20, q = '') =>
+    api
+      .get('/users', { params: { page, page_size: pageSize, ...(q ? { q } : {}) } })
+      .then((r) => r.data as UserPage),
   get: (id: string) => api.get(`/users/${id}`).then((r) => r.data as PlatformUser),
   updateStatus: (id: string, status: 'active' | 'disabled') =>
     api.put(`/users/${id}/status`, { status }).then((r) => r.data),
   updateRole: (id: string, role: string) =>
     api.put(`/users/${id}/role`, { role }).then((r) => r.data),
+  // 分配/移出团队（team_id 为 null 表示移出）
+  updateTeam: (id: string, teamId: string | null) =>
+    api
+      .put(`/users/${id}/team`, { team_id: teamId })
+      .then((r) => r.data as { id: string; team_id: string | null }),
   resetPassword: (id: string) =>
     api
       .post(`/users/${id}/reset-password`)
@@ -569,6 +735,9 @@ export const userApi = {
   createRole: (name: string, label: string, permissions: string[]) =>
     api.post('/roles', { name, label, permissions }).then((r) => r.data),
   deleteRole: (name: string) => api.delete(`/roles/${name}`).then((r) => r.data),
+  // 编辑自定义角色的显示名与权限点（内置角色后端拒绝）
+  updateRoleDef: (name: string, label: string, permissions: string[]) =>
+    api.put(`/roles/${name}`, { name, label, permissions }).then((r) => r.data),
 };
 
 export interface PermissionPoint {
@@ -576,7 +745,6 @@ export interface PermissionPoint {
   label: string;
   resource: string;
 }
-
 export interface PathRuleItem {
   id: string;
   prefix: string;
@@ -584,6 +752,20 @@ export interface PathRuleItem {
   permission: string;
   enabled: boolean;
 }
+
+// ─── Teams（团队/部门，知识共享的判定主体）─────────────────────────
+
+export const teamApi = {
+  list: () => api.get('/teams').then((r) => r.data as { items: Team[] }),
+  create: (name: string, description = '') =>
+    api.post('/teams', { name, description }).then((r) => r.data as Team),
+  remove: (id: string) =>
+    api
+      .delete(`/teams/${id}`)
+      .then(
+        (r) => r.data as { deleted: string; members_detached: number; articles_demoted: number },
+      ),
+};
 
 export const permissionAdminApi = {
   listPoints: () =>
@@ -596,6 +778,116 @@ export const permissionAdminApi = {
   upsertPathRule: (data: Partial<PathRuleItem>) =>
     api.post('/admin/path-rules', data).then((r) => r.data as PathRuleItem),
   deletePathRule: (id: string) => api.delete(`/admin/path-rules/${id}`).then((r) => r.data),
+};
+
+// ─── 存储运维（管理员，config:manage） ───────────────────────────────
+
+export interface StorageTrashItem {
+  key: string;
+  trash_key?: string;
+  size?: number;
+  /** 本地后端为 epoch 秒，OSS 后端可能为 null */
+  deleted_at?: number | string | null;
+  purge_at?: number | string | null;
+}
+
+export const storageAdminApi = {
+  trash: () => api.get('/admin/storage/trash').then((r) => r.data as { items: StorageTrashItem[] }),
+  // 把指定对象移入回收站（软删除）
+  trashObject: (key: string) =>
+    api
+      .post('/admin/storage/trash', { key })
+      .then((r) => r.data as { key: string; trash_key: string; purge_at: number }),
+  restore: (key: string) =>
+    api
+      .post('/admin/storage/restore', { key })
+      .then((r) => r.data as { key: string; restored: boolean }),
+  // 物理删除超过保留期的对象：不可逆
+  purge: () => api.post('/admin/storage/purge').then((r) => r.data as { purged: string[] }),
+  lifecycle: (days: number) =>
+    api
+      .post('/admin/storage/lifecycle', { days })
+      .then((r) => r.data as { ok?: boolean; rule?: string; detail?: string }),
+  health: () =>
+    api.get('/admin/storage/health').then(
+      (r) =>
+        r.data as {
+          backend?: string;
+          bucket?: string;
+          writable?: boolean;
+          ok?: boolean;
+          detail?: string;
+        },
+    ),
+};
+
+// ─── 竞速冲突裁决（管理员，agent:manage） ────────────────────────────
+
+export interface RaceConflictItem {
+  id: string;
+  task_id: string;
+  subtask_id?: string | null;
+  agent_type?: string | null;
+  path: string;
+  winner_agent_id?: string | null;
+  other_agent_id?: string | null;
+  resolution?: string | null;
+  status: string;
+  detail?: unknown;
+}
+
+export const conflictApi = {
+  list: (status = 'pending', page = 1, pageSize = 20) =>
+    api
+      .get('/admin/race-conflicts', { params: { status, page, page_size: pageSize } })
+      .then((r) => r.data as { items: RaceConflictItem[]; total?: number }),
+  resolve: (id: string, resolution: 'winner' | 'loser' | 'manual') =>
+    api
+      .post(`/admin/race-conflicts/${id}/resolve`, { resolution })
+      .then((r) => r.data as { id: string; resolution: string; status: string }),
+};
+
+// ─── Pro 扩展能力（登录即可用，结果不落任务） ────────────────────────
+
+export const proApi = {
+  draftPlan: (topic: string, context = '', maxRounds = 3) =>
+    api
+      .post(
+        '/pro/plans/draft',
+        { topic, context, max_rounds: maxRounds },
+        { timeout: LONG_RUNNING_TIMEOUT },
+      )
+      .then((r) => r.data as Record<string, unknown>),
+  generateDocument: (description: string, context = '', filename?: string) =>
+    api
+      .post(
+        '/pro/documents/generate',
+        { description, context, ...(filename ? { filename } : {}) },
+        { timeout: LONG_RUNNING_TIMEOUT },
+      )
+      .then((r) => r.data as Record<string, unknown>),
+};
+
+// ─── 运行指标（管理员） ──────────────────────────────────────────────
+
+export interface OpsMetrics {
+  generated_at?: string;
+  tasks_by_profile: Record<
+    string,
+    { total: number; by_status: Record<string, number>; success_rate: number }
+  >;
+  outbox: {
+    by_status: Record<string, number>;
+    publish_latency: { samples: number; avg_seconds: number | null; max_seconds: number | null };
+  };
+  idempotency_records: number;
+  cross_profile_violations: number;
+  neo4j_sync: { at: string; lag_seconds: number } | null;
+  swallowed_exceptions: Record<string, number>;
+}
+
+export const opsApi = {
+  metrics: () => api.get('/ops/metrics').then((r) => r.data as OpsMetrics),
 };
 
 // ─── 大文件分片上传（断点续传） ──────────────────────────────────────
@@ -640,6 +932,19 @@ function dropSession(fingerprint: string) {
   localStorage.setItem(UPLOAD_SESSIONS_KEY, JSON.stringify(all));
 }
 
+/** 服务端会话被放弃后，把本地同 sessionId 的断点记录一并清掉，避免下次误续传 */
+function dropSessionById(sessionId: string) {
+  const all = loadStoredSessions();
+  let changed = false;
+  for (const key of Object.keys(all)) {
+    if (all[key].id === sessionId) {
+      delete all[key];
+      changed = true;
+    }
+  }
+  if (changed) localStorage.setItem(UPLOAD_SESSIONS_KEY, JSON.stringify(all));
+}
+
 async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', buf);
   return Array.from(new Uint8Array(digest))
@@ -649,7 +954,12 @@ async function sha256Hex(buf: ArrayBuffer): Promise<string> {
 
 export const uploadApi = {
   status: (sessionId: string) => api.get(`/uploads/${sessionId}`).then((r) => r.data),
-  abort: (sessionId: string) => api.post(`/uploads/${sessionId}/abort`).then((r) => r.data),
+  // 放弃上传：删除服务端会话与临时分片，并清掉本地断点记录
+  abort: async (sessionId: string) => {
+    const result = await api.post(`/uploads/${sessionId}/abort`);
+    dropSessionById(sessionId);
+    return result.data;
+  },
 
   /**
    * 单文件分片上传，支持断点续传：
@@ -661,6 +971,8 @@ export const uploadApi = {
     opts: {
       onProgress?: (received: number, total: number) => void;
       signal?: AbortSignal;
+      /** 会话建立后回调，调用方可用于「放弃并清理」时服务端 abort */
+      onSession?: (sessionId: string) => void;
     } = {},
   ): Promise<{
     session?: { id: string; filename: string; status: string; project_id?: string };
@@ -705,6 +1017,7 @@ export const uploadApi = {
       sessionId = init.id;
       received = new Set<number>(init.received_chunks || []);
     }
+    opts.onSession?.(sessionId);
     const receivedBefore = received.size;
     persistSession({
       id: sessionId,

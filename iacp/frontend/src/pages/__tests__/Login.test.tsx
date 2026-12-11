@@ -10,13 +10,19 @@ const mocks = vi.hoisted(() => ({
   login: vi.fn(),
   register: vi.fn(),
   captcha: vi.fn(),
+  recoveryLogin: vi.fn(),
 }));
 
 vi.mock('../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api')>();
   return {
     ...actual,
-    authApi: { login: mocks.login, register: mocks.register, captcha: mocks.captcha },
+    authApi: {
+      login: mocks.login,
+      register: mocks.register,
+      captcha: mocks.captcha,
+      recoveryLogin: mocks.recoveryLogin,
+    },
   };
 });
 
@@ -44,6 +50,7 @@ describe('登录/注册页', () => {
     mocks.login.mockReset();
     mocks.register.mockReset();
     mocks.captcha.mockReset();
+    mocks.recoveryLogin.mockReset();
   });
 
   it('默认进入登录模式，展示用户名、密码与登录按钮', () => {
@@ -206,6 +213,60 @@ describe('登录/注册页', () => {
     await user.click(screen.getByRole('button', { name: /登\s*录/ }));
     expect(await screen.findByText('登录成功')).toBeInTheDocument();
     expect(mocks.login).toHaveBeenLastCalledWith('admin', 'secret123', undefined, '123456');
+  });
+
+  it('恢复码登录触发图形验证码时自动切回密码登录', async () => {
+    mocks.recoveryLogin.mockRejectedValue({
+      response: { data: { detail: { code: 'captcha_required' } } },
+    });
+    mocks.captcha.mockResolvedValue({
+      captcha_id: 'c-2',
+      image: 'data:image/png;base64,xx',
+      expires_in: 60,
+    });
+    renderLogin();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByText('验证器丢失？使用恢复码'));
+    await user.type(screen.getByLabelText('用户名'), 'admin');
+    await user.type(screen.getByLabelText('密码'), 'secret123');
+    await user.type(screen.getByLabelText('恢复码'), 'abcd-1234');
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(
+      await screen.findByText('恢复码登录触发风控，请改用密码 + 图形验证码登录'),
+    ).toBeInTheDocument();
+    // 已自动退出恢复码模式：验证码可见、恢复码输入框消失
+    expect(await screen.findByAltText('图形验证码')).toBeInTheDocument();
+    expect(screen.queryByLabelText('恢复码')).toBeNull();
+  });
+
+  it('验证器丢失时可用恢复码完成登录', async () => {
+    mocks.recoveryLogin.mockResolvedValue({});
+    renderLogin();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByText('验证器丢失？使用恢复码'));
+    await user.type(screen.getByLabelText('用户名'), 'admin');
+    await user.type(screen.getByLabelText('密码'), 'secret123');
+    await user.type(screen.getByLabelText('恢复码'), 'abcd-1234');
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(await screen.findByText('登录成功')).toBeInTheDocument();
+    expect(mocks.recoveryLogin).toHaveBeenCalledWith('admin', 'secret123', 'abcd-1234');
+  });
+
+  it('恢复码为空时拦截提交', async () => {
+    renderLogin();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByText('验证器丢失？使用恢复码'));
+    await user.type(screen.getByLabelText('用户名'), 'admin');
+    await user.type(screen.getByLabelText('密码'), 'secret123');
+    await user.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    expect(await screen.findByText('请输入恢复码')).toBeInTheDocument();
+    expect(mocks.recoveryLogin).not.toHaveBeenCalled();
   });
 
   it('注册模式提交昵称、邮箱与引导令牌', async () => {

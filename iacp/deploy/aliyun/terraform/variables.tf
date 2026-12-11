@@ -55,7 +55,7 @@ variable "rds_account" {
   default = "iacp"
 }
 
-variable "redis_instance_type" {
+variable "redis_instance_class" {
   type        = string
   description = "Tair / Redis 规格（如 redis.m-g6.2xlarge），以 DescribeInstanceClasses 为准"
 }
@@ -73,4 +73,16 @@ variable "nas_storage_gb" {
 variable "nas_zone_id" {
   type        = string
   description = "NAS 挂载点所在可用区，通常与 ECS 同可用区"
+}
+
+variable "environment" {
+  type        = string
+  description = "环境标识，写进所有计费资源的 tags，便于成本归属与清理"
+  default     = "demo"
+}
+
+variable "expire_at" {
+  type        = string
+  description = "资源计划销毁日期（YYYY-MM-DD）；演练集群必须填，防止忘记 destroy 产生费用"
+  default     = ""
 }

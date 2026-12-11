@@ -290,6 +290,23 @@ def _enforce_project_plan(parsed: dict) -> None:
         )
 
 
+async def _knowledge_scope(db: AsyncSession, owner_id: str | None):
+    """按意图创建者解析知识可见范围；解析失败返回 None（退回严格归属隔离）。"""
+    if not owner_id:
+        return None
+    try:
+        from app.core.knowledge_acl import build_scope
+        from app.models.user import User
+
+        user = await db.get(User, owner_id)
+        if user is None:
+            return None
+        return await build_scope(db, {"id": user.id, "role": user.role})
+    except Exception as exc:  # noqa: BLE001 - 只影响共享知识的可见范围
+        logger.warning(f"[IntentParser] 知识可见范围解析失败（退回本人知识）: {exc}")
+        return None
+
+
 async def parse_intent(
     user_input: str, db: AsyncSession, owner_id: str | None = None,
     runtime_profile: str = "flash",
@@ -300,13 +317,16 @@ async def parse_intent(
 
     # 从知识库检索四层上下文（Ontology → LLMWiki → RAG → Neo4j 图关联），增强意图解析。
     # owner_id 用于把检索范围限定在发起者自己的证据，避免把其他用户任务的代码/凭据
-    # 拼进本次 LLM 提示词。
+    # 拼进本次 LLM 提示词；知识条目则按 ACL 放开项目/团队共享（见 knowledge_acl）。
     #
     # 这里再包一层 try：知识库是增强项，它出问题（模型下载失败、向量库锁住）
     # 不该让用户连需求都提交不了。knowledge_base.query 内部已按层降级，
     # 这一层兜的是意料之外的异常。
     try:
-        rag_context = await get_context_for_intent(task_text, db, owner_id=owner_id)
+        scope = await _knowledge_scope(db, owner_id)
+        rag_context = await get_context_for_intent(
+            task_text, db, owner_id=owner_id, scope=scope
+        )
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[IntentParser] 知识库上下文检索失败（按无上下文解析）: {exc}")
         rag_context = ""

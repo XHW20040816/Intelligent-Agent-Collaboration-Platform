@@ -14,6 +14,13 @@ const renameMock = vi.fn();
 const verifyMock = vi.fn();
 const resumeMock = vi.fn();
 const chunkedUploadMock = vi.fn();
+const uploadAbortMock = vi.fn();
+const aclMock = vi.fn();
+const aclGrantMock = vi.fn();
+const aclRevokeMock = vi.fn();
+const transferMock = vi.fn();
+const userListMock = vi.fn();
+const rolesMock = vi.fn();
 
 vi.mock('../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api')>();
@@ -26,6 +33,10 @@ vi.mock('../../api', async (importOriginal) => {
       delete: (...args: unknown[]) => deleteMock(...args),
       rename: (...args: unknown[]) => renameMock(...args),
       verify: (...args: unknown[]) => verifyMock(...args),
+      acl: (...args: unknown[]) => aclMock(...args),
+      grantAcl: (...args: unknown[]) => aclGrantMock(...args),
+      revokeAcl: (...args: unknown[]) => aclRevokeMock(...args),
+      transfer: (...args: unknown[]) => transferMock(...args),
     },
     executionApi: {
       ...actual.executionApi,
@@ -34,6 +45,12 @@ vi.mock('../../api', async (importOriginal) => {
     uploadApi: {
       ...actual.uploadApi,
       chunkedUpload: (...args: unknown[]) => chunkedUploadMock(...args),
+      abort: (...args: unknown[]) => uploadAbortMock(...args),
+    },
+    userApi: {
+      ...actual.userApi,
+      list: (...args: unknown[]) => userListMock(...args),
+      roles: (...args: unknown[]) => rolesMock(...args),
     },
   };
 });
@@ -94,12 +111,32 @@ describe('项目列表页', () => {
     verifyMock.mockReset();
     resumeMock.mockReset();
     chunkedUploadMock.mockReset();
+    uploadAbortMock.mockReset();
+    uploadAbortMock.mockResolvedValue({ aborted: true });
+    aclMock.mockReset();
+    aclGrantMock.mockReset();
+    aclRevokeMock.mockReset();
+    transferMock.mockReset();
+    userListMock.mockReset();
+    rolesMock.mockReset();
     listMock.mockResolvedValue([baseProject()]);
     uploadMock.mockResolvedValue({ name: 'demo', file_count: 1 });
     deleteMock.mockResolvedValue(undefined);
     renameMock.mockResolvedValue(undefined);
     verifyMock.mockResolvedValue(baseProject());
     resumeMock.mockResolvedValue({ resumed_nodes: [] });
+    aclMock.mockResolvedValue({ items: [] });
+    aclGrantMock.mockResolvedValue({
+      id: 'acl9',
+      grantee_type: 'user',
+      grantee_id: 'u9',
+      perm: 'read',
+      expires_at: '',
+    });
+    aclRevokeMock.mockResolvedValue({ deleted: 'acl1' });
+    transferMock.mockResolvedValue({ project_id: 'p1', owner_id: 'u2' });
+    userListMock.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 100 });
+    rolesMock.mockResolvedValue({ items: [], assignable: [] });
   });
 
   it('加载项目列表并格式化大小、状态与文件信息', async () => {
@@ -283,6 +320,44 @@ describe('项目列表页', () => {
     expect(
       await screen.findByText('分片上传已取消，重新选择同一文件可从断点续传'),
     ).toBeInTheDocument();
+    expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('放弃并清理会中断本地请求并删除服务端分片会话', async () => {
+    const user = userEvent.setup();
+    chunkedUploadMock.mockImplementation(
+      (
+        _file: File,
+        opts: {
+          signal?: AbortSignal;
+          onProgress?: (r: number, t: number) => void;
+          onSession?: (id: string) => void;
+        },
+      ) => {
+        opts.onSession?.('sess-1');
+        opts.onProgress?.(1, 2);
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      },
+    );
+    const { container } = renderProjects();
+    await screen.findByText('演示项目');
+    fireEvent.change(container.querySelectorAll('input[type="file"]')[0] as HTMLInputElement, {
+      target: { files: [makeFile('big.zip', 21 * 1024 * 1024)] },
+    });
+    await screen.findByText(/已选择/);
+    await user.click(screen.getByRole('button', { name: /确认上传/ }));
+    await waitFor(() => expect(chunkedUploadMock).toHaveBeenCalled());
+
+    await user.click(await screen.findByRole('button', { name: /放弃并清理/ }));
+
+    await waitFor(() => expect(uploadAbortMock).toHaveBeenCalledWith('sess-1'));
+    expect(await screen.findByText('已放弃本次上传并清理服务端分片')).toBeInTheDocument();
     expect(uploadMock).not.toHaveBeenCalled();
   });
 
@@ -585,5 +660,388 @@ describe('项目列表页', () => {
     const row = await rowOf('演示项目');
     await user.click(within(row).getByRole('button', { name: /IDE/ }));
     expect(await screen.findByText('IDE 页面')).toBeInTheDocument();
+  });
+
+  it('详情里按需加载项目 ACL，并展示被授权方与权限', async () => {
+    aclMock.mockResolvedValue({
+      items: [
+        {
+          id: 'acl1',
+          grantee_type: 'user',
+          grantee_id: 'u2',
+          perm: 'write',
+          expires_at: '2027-01-01T00:00:00Z',
+        },
+        {
+          id: 'acl2',
+          grantee_type: 'role',
+          grantee_id: 'reviewer',
+          perm: 'manage',
+          expires_at: '',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+
+    expect(await screen.findByText('项目访问授权 (ACL)')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /加载授权列表/ }));
+
+    expect(await screen.findByText('u2')).toBeInTheDocument();
+    expect(screen.getByText('reviewer')).toBeInTheDocument();
+    expect(screen.getByText('write')).toBeInTheDocument();
+    expect(screen.getByText('manage')).toBeInTheDocument();
+    expect(screen.getByText('长期有效')).toBeInTheDocument();
+    expect(aclMock).toHaveBeenCalledWith('p1');
+  });
+
+  it('加载 ACL 无权限时提示权限边界', async () => {
+    aclMock.mockRejectedValue({ response: { status: 403 } });
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /加载授权列表/ }));
+
+    expect(
+      await screen.findByText('仅所有者、管理员或被授予 manage 权限的成员可查看授权'),
+    ).toBeInTheDocument();
+  });
+
+  it('转交项目：非管理员手填用户 ID，成功后关闭详情并刷新', async () => {
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /转\s*交/ }));
+    expect(await screen.findByText('转交后你将失去该项目的管理权')).toBeInTheDocument();
+
+    // 空输入不提交
+    await user.click(screen.getByRole('button', { name: /确认转交/ }));
+    expect(await screen.findByText('请选择或填写目标用户')).toBeInTheDocument();
+    expect(transferMock).not.toHaveBeenCalled();
+
+    await user.type(screen.getByPlaceholderText('填写目标用户 ID'), 'u2');
+    await user.click(screen.getByRole('button', { name: /确认转交/ }));
+    await waitFor(() => expect(transferMock).toHaveBeenCalledWith('p1', 'u2'));
+    expect(await screen.findByText('项目已转交，所有权已移交给目标用户')).toBeInTheDocument();
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it('管理员转交时用用户下拉选择，失败展示后端 detail', async () => {
+    localStorage.setItem('iacp_user', JSON.stringify({ username: 'root', role: 'admin' }));
+    userListMock.mockResolvedValue({
+      items: [
+        { id: 'u2', username: 'bob', nickname: '鲍勃', role: 'user', status: 'active' },
+        { id: 'u3', username: 'off', nickname: '', role: 'user', status: 'disabled' },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 100,
+    });
+    transferMock.mockRejectedValueOnce({
+      response: { data: { detail: '项目有排队或执行中的任务' } },
+    });
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /转\s*交/ }));
+
+    // 只列出启用用户（下拉展开后才渲染选项）
+    await user.click(screen.getByRole('combobox'));
+    expect(await screen.findByText('鲍勃（bob）')).toBeInTheDocument();
+    await user.click(screen.getByText('鲍勃（bob）'));
+    await user.click(screen.getByRole('button', { name: /确认转交/ }));
+
+    expect(await screen.findByText('项目有排队或执行中的任务')).toBeInTheDocument();
+    expect(transferMock).toHaveBeenCalledWith('p1', 'u2');
+    localStorage.clear();
+  });
+
+  it('新增授权：非管理员手填用户 ID 并选择权限', async () => {
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /新增授权/ }));
+
+    const dialogs = screen.getAllByRole('dialog');
+    const grantDialog = dialogs[dialogs.length - 1];
+    await user.type(within(grantDialog).getByPlaceholderText('目标用户 ID'), 'u9');
+    await user.click(within(grantDialog).getAllByRole('combobox')[1]);
+    await user.click(await screen.findByText('write · 读写'));
+    await user.click(within(grantDialog).getByRole('button', { name: /授\s*权/ }));
+
+    await waitFor(() =>
+      expect(aclGrantMock).toHaveBeenCalledWith('p1', {
+        grantee_type: 'user',
+        grantee_id: 'u9',
+        perm: 'write',
+        expires_at: null,
+      }),
+    );
+    expect((await screen.findAllByText('授权已添加')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(aclMock).toHaveBeenCalledWith('p1'));
+  });
+
+  it('新增授权失败时展示后端 detail', async () => {
+    aclGrantMock.mockRejectedValueOnce({ response: { data: { detail: '被授权用户不存在' } } });
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /新增授权/ }));
+
+    const dialogs = screen.getAllByRole('dialog');
+    const grantDialog = dialogs[dialogs.length - 1];
+    await user.type(within(grantDialog).getByPlaceholderText('目标用户 ID'), 'ghost');
+    await user.click(within(grantDialog).getByRole('button', { name: /授\s*权/ }));
+
+    expect(await screen.findByText('被授权用户不存在')).toBeInTheDocument();
+  });
+
+  it('撤销授权：确认后删除并刷新列表', async () => {
+    aclMock.mockResolvedValue({
+      items: [
+        {
+          id: 'acl1',
+          grantee_type: 'user',
+          grantee_id: 'u2',
+          perm: 'write',
+          expires_at: '',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /加载授权列表/ }));
+    await screen.findByText('u2');
+
+    await user.click(screen.getByRole('button', { name: /撤\s*销/ }));
+    await user.click(await screen.findByRole('button', { name: /确\s*认/ }));
+
+    await waitFor(() => expect(aclRevokeMock).toHaveBeenCalledWith('p1', 'acl1'));
+    expect((await screen.findAllByText('授权已撤销')).length).toBeGreaterThan(0);
+  });
+
+  it('ACL 接口缺省 items 时展示空态，通用错误回退默认文案', async () => {
+    aclMock.mockResolvedValueOnce({});
+    aclMock.mockRejectedValueOnce({ response: { data: {} } });
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+
+    await user.click(screen.getByRole('button', { name: /加载授权列表/ }));
+    expect(
+      await screen.findByText('暂无额外授权：owner 与管理员始终可访问该项目'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /刷新授权列表/ }));
+    expect(await screen.findByText('加载授权列表失败')).toBeInTheDocument();
+  });
+
+  it('授权 read 权限标签、撤销通用失败与新增授权校验/失败提示', async () => {
+    aclMock.mockResolvedValue({
+      items: [{ id: 'acl1', grantee_type: 'user', grantee_id: 'u2', perm: 'read', expires_at: '' }],
+    });
+    aclRevokeMock.mockRejectedValueOnce({ response: { data: { detail: '' } } });
+    aclGrantMock.mockRejectedValue(new Error());
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+
+    await user.click(screen.getByRole('button', { name: /加载授权列表/ }));
+    expect(await screen.findByText('read')).toBeInTheDocument();
+    expect(screen.getByText('长期有效')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /撤\s*销/ }));
+    await user.click(await screen.findByRole('button', { name: /确\s*认/ }));
+    expect(await screen.findByText('撤销授权失败')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /新增授权/ }));
+    const dialogs = screen.getAllByRole('dialog');
+    const grantDialog = dialogs[dialogs.length - 1];
+
+    await user.click(within(grantDialog).getByRole('button', { name: /授\s*权/ }));
+    expect(await screen.findByText('请选择或填写被授权方')).toBeInTheDocument();
+    expect(aclGrantMock).not.toHaveBeenCalled();
+
+    await user.type(within(grantDialog).getByPlaceholderText('目标用户 ID'), 'u9');
+    await user.click(within(grantDialog).getByRole('button', { name: /授\s*权/ }));
+    expect(await screen.findByText('添加授权失败')).toBeInTheDocument();
+  });
+
+  it('管理员新增授权可切换角色下拉并携带过期时间提交', async () => {
+    localStorage.setItem('iacp_user', JSON.stringify({ username: 'root', role: 'admin' }));
+    userListMock.mockResolvedValue({
+      items: [
+        { id: 'u2', username: 'bob', nickname: '鲍勃', role: 'user', status: 'active' },
+        { id: 'u3', username: 'off', nickname: '', role: 'user', status: 'disabled' },
+        { id: 'u6', username: 'carol', nickname: '', role: 'user', status: 'active' },
+      ],
+      total: 3,
+      page: 1,
+      page_size: 100,
+    });
+    rolesMock.mockResolvedValue({
+      items: [
+        { name: 'reviewer', label: '评审员', permissions: [], builtin: false },
+        { name: 'auditor', label: '', permissions: [], builtin: true },
+      ],
+      assignable: ['reviewer', 'auditor'],
+    });
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /新增授权/ }));
+
+    const dialogs = screen.getAllByRole('dialog');
+    const grantDialog = dialogs[dialogs.length - 1];
+    // 管理员可下拉选择启用用户；昵称缺失时用用户名兜底
+    expect(await within(grantDialog).findByText('选择用户')).toBeInTheDocument();
+    await user.click(within(grantDialog).getAllByRole('combobox')[1]);
+    expect(await screen.findByText('carol（carol）')).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+
+    await user.click(within(grantDialog).getAllByRole('combobox')[0]);
+    await user.click(await screen.findByText('角色'));
+    expect(await within(grantDialog).findByText('选择角色')).toBeInTheDocument();
+
+    await user.click(within(grantDialog).getAllByRole('combobox')[1]);
+    // 角色显示名缺失时用角色标识兜底
+    expect(await screen.findByText('auditor（auditor）')).toBeInTheDocument();
+    await user.click(await screen.findByText('评审员（reviewer）'));
+
+    const expiresInput = grantDialog.querySelector(
+      'input[type="datetime-local"]',
+    ) as HTMLInputElement;
+    fireEvent.change(expiresInput, { target: { value: '2027-01-01T10:00' } });
+    await user.click(within(grantDialog).getByRole('button', { name: /授\s*权/ }));
+
+    await waitFor(() =>
+      expect(aclGrantMock).toHaveBeenCalledWith('p1', {
+        grantee_type: 'role',
+        grantee_id: 'reviewer',
+        perm: 'read',
+        expires_at: new Date('2027-01-01T10:00').toISOString(),
+      }),
+    );
+    expect(await screen.findByText('授权已添加')).toBeInTheDocument();
+  });
+
+  it('管理员新增授权时用户与角色列表为空则回退手填并提示', async () => {
+    localStorage.setItem('iacp_user', JSON.stringify({ username: 'root', role: 'admin' }));
+    userListMock.mockResolvedValue({});
+    rolesMock.mockResolvedValue({});
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+    await user.click(screen.getByRole('button', { name: /新增授权/ }));
+
+    const dialogs = screen.getAllByRole('dialog');
+    const grantDialog = dialogs[dialogs.length - 1];
+    expect(await within(grantDialog).findByPlaceholderText('目标用户 ID')).toBeInTheDocument();
+    expect(within(grantDialog).getByText(/非管理员无法列出全部用户\/角色/)).toBeInTheDocument();
+
+    await user.click(within(grantDialog).getAllByRole('combobox')[0]);
+    await user.click(await screen.findByText('角色'));
+    expect(
+      await within(grantDialog).findByPlaceholderText('角色标识，如 reviewer'),
+    ).toBeInTheDocument();
+    expect(within(grantDialog).getByText(/非管理员无法列出全部用户\/角色/)).toBeInTheDocument();
+  });
+
+  it('管理员转交时用户列表为空则回退手填输入框', async () => {
+    localStorage.setItem('iacp_user', JSON.stringify({ username: 'root', role: 'admin' }));
+    userListMock.mockResolvedValueOnce({});
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+
+    await user.click(screen.getByRole('button', { name: /转\s*交/ }));
+    expect(await screen.findByPlaceholderText('填写目标用户 ID')).toBeInTheDocument();
+    expect(screen.getByText(/非管理员无法列出全部用户/)).toBeInTheDocument();
+    localStorage.clear();
+  });
+
+  it('管理员转交：昵称缺失用用户名，通用失败提示', async () => {
+    localStorage.setItem('iacp_user', JSON.stringify({ username: 'root', role: 'admin' }));
+    userListMock.mockResolvedValueOnce({
+      items: [{ id: 'u5', username: 'bob', nickname: '', role: 'user', status: 'active' }],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+    transferMock.mockRejectedValueOnce(new Error());
+    const user = userEvent.setup();
+    renderProjects();
+    const row = await rowOf('演示项目');
+    await user.click(within(row).getByRole('button', { name: /详情/ }));
+
+    await user.click(screen.getByRole('button', { name: /转\s*交/ }));
+    await user.click(await screen.findByRole('combobox'));
+    await user.click(await screen.findByText('bob（bob）'));
+    await user.click(screen.getByRole('button', { name: /确认转交/ }));
+
+    await waitFor(() => expect(transferMock).toHaveBeenCalledWith('p1', 'u5'));
+    expect(await screen.findByText('转交失败')).toBeInTheDocument();
+    localStorage.clear();
+  });
+
+  it('放弃分片上传：无会话直接取消，服务端清理失败仅提示', async () => {
+    chunkedUploadMock.mockImplementation(
+      (
+        file: File,
+        opts: {
+          signal?: AbortSignal;
+          onProgress?: (r: number, t: number) => void;
+          onSession?: (id: string) => void;
+        },
+      ) => {
+        if (file.name === 'with-session.zip') opts.onSession?.('sess-2');
+        opts.onProgress?.(1, 3);
+        return new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      },
+    );
+    uploadAbortMock.mockRejectedValueOnce(new Error('boom'));
+    const user = userEvent.setup();
+    const { container } = renderProjects();
+    await screen.findByText('演示项目');
+
+    fireEvent.change(container.querySelectorAll('input[type="file"]')[0] as HTMLInputElement, {
+      target: { files: [makeFile('no-session.zip', 21 * 1024 * 1024)] },
+    });
+    await screen.findByText(/已选择/);
+    await user.click(screen.getByRole('button', { name: /确认上传/ }));
+    await user.click(await screen.findByRole('button', { name: /放弃并清理/ }));
+    expect(await screen.findByText('已放弃本次上传并清理服务端分片')).toBeInTheDocument();
+    expect(uploadAbortMock).not.toHaveBeenCalled();
+
+    fireEvent.change(container.querySelectorAll('input[type="file"]')[0] as HTMLInputElement, {
+      target: { files: [makeFile('with-session.zip', 21 * 1024 * 1024)] },
+    });
+    await screen.findByText(/已选择/);
+    await user.click(screen.getByRole('button', { name: /确认上传/ }));
+    await user.click(await screen.findByRole('button', { name: /放弃并清理/ }));
+    await waitFor(() => expect(uploadAbortMock).toHaveBeenCalledWith('sess-2'));
+    expect(
+      await screen.findByText('服务端分片清理失败，会话将在过期后自动回收'),
+    ).toBeInTheDocument();
   });
 });

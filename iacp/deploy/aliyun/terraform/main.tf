@@ -51,7 +51,9 @@ resource "alicloud_instance" "iacp" {
   key_name                   = var.ssh_key_name
   instance_charge_type       = "PostPaid"
   tags = {
-    project = "iacp"
+    project     = "iacp"
+    Environment = var.environment
+    expire_at   = var.expire_at
   }
 
   # 首次开机：装 Docker、挂 NAS、建目录（不含任何密钥）
@@ -79,6 +81,11 @@ resource "alicloud_db_instance" "iacp" {
   vswitch_id               = alicloud_vswitch.iacp.id
   # 只允许 ECS 私网 IP 直连，公网一律拒绝
   security_ips = [alicloud_instance.iacp.private_ip]
+  tags = {
+    project     = "iacp"
+    Environment = var.environment
+    expire_at   = var.expire_at
+  }
 }
 
 resource "alicloud_db_database" "iacp" {
@@ -110,12 +117,20 @@ resource "random_password" "tair" {
 
 resource "alicloud_kvstore_instance" "iacp" {
   db_instance_name = "iacp-tair"
-  instance_type    = var.redis_instance_type
-  engine_version   = "5.0"
-  vswitch_id       = alicloud_vswitch.iacp.id
-  security_ips     = [alicloud_instance.iacp.private_ip]
-  payment_type     = "PostPaid"
-  password         = random_password.tair.result
+  # instance_type 是产品类型（Redis / Memcache），规格在 instance_class；
+  # 把规格写进 instance_type 会被 provider 在 plan 阶段直接拒绝。
+  instance_type  = "Redis"
+  instance_class = var.redis_instance_class
+  engine_version = "5.0"
+  vswitch_id     = alicloud_vswitch.iacp.id
+  security_ips   = [alicloud_instance.iacp.private_ip]
+  payment_type   = "PostPaid"
+  password       = random_password.tair.result
+  tags = {
+    project     = "iacp"
+    Environment = var.environment
+    expire_at   = var.expire_at
+  }
 }
 
 # ── 对象存储：OSS ────────────────────────────────────────────────────
@@ -128,6 +143,12 @@ resource "alicloud_oss_bucket" "artifacts" {
 
   versioning {
     status = "Enabled"
+  }
+
+  tags = {
+    project     = "iacp"
+    Environment = var.environment
+    expire_at   = var.expire_at
   }
 }
 

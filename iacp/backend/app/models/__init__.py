@@ -22,6 +22,7 @@ from app.models.refresh_token import RefreshToken
 from app.models.role import Role
 from app.models.skill import SkillConfig
 from app.models.task import SubTask, Task
+from app.models.team import Team
 from app.models.upload_session import UploadSession
 from app.models.user import User
 
@@ -40,6 +41,7 @@ __all__ = [
     "User",
     "RefreshToken",
     "Role",
+    "Team",
     "KnowledgeArticle",
     "OntologyConcept",
     "AuditLog",

@@ -201,6 +201,25 @@ describe('App 路由与鉴权壳', () => {
     expect(await screen.findByText('dashboard-page')).toBeInTheDocument();
   });
 
+  it('缺少 agent:manage / intent:manage 时直链访问对应页面回退仪表盘', async () => {
+    setUser({ id: 'u6', username: 'frank', role: 'user', permissions: [] });
+    const { unmount } = renderApp('/skills');
+    expect(await screen.findByText('dashboard-page')).toBeInTheDocument();
+    unmount();
+
+    renderApp('/intent-manage');
+    expect(await screen.findByText('dashboard-page')).toBeInTheDocument();
+  });
+
+  it('管理员可通过直链进入技能配置与意图管理', async () => {
+    const { unmount } = renderApp('/skills');
+    expect(await screen.findByText('skills-page')).toBeInTheDocument();
+    unmount();
+
+    renderApp('/intent-manage');
+    expect(await screen.findByText('intent-manage-page')).toBeInTheDocument();
+  });
+
   it('懒加载路由在解析前后都能渲染（含 Suspense fallback）', async () => {
     renderApp('/ide');
     expect(await screen.findByText('ide-page')).toBeInTheDocument();

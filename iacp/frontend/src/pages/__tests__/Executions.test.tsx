@@ -230,6 +230,41 @@ describe('执行监控页', () => {
     expect(listMock.mock.calls.length).toBeGreaterThan(1);
   });
 
+  it('失败子任务缺少错误信息时日志仍输出失败行', async () => {
+    const { tick } = mockPolling();
+    listMock.mockResolvedValue([makeTask({ status: 'pending' })]);
+    renderExecutions();
+    await screen.findByText('task-abcde...');
+
+    getMock.mockResolvedValue(makeTask({ status: 'running', subtasks: [makeSub('s1', 'failed')] }));
+    clickButton(/执\s*行/);
+    await waitFor(() => expect(tick()).toBeDefined());
+
+    await act(async () => {
+      await tick()?.();
+    });
+    expect(screen.getByText(/失败:\s*$/)).toBeInTheDocument();
+  });
+
+  it('对第二个任务启动执行时重置上一次的轮询', async () => {
+    const { tick } = mockPolling();
+    listMock.mockResolvedValue([
+      makeTask({ id: 'task-aaaa1111', status: 'pending' }),
+      makeTask({ id: 'task-bbbb2222', status: 'pending' }),
+    ]);
+    renderExecutions();
+    await screen.findByText(/task-aaaa1/);
+
+    const buttons = screen.getAllByRole('button', { name: /执\s*行/ });
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(startMock).toHaveBeenCalledTimes(1));
+
+    fireEvent.click(buttons[1]);
+    await waitFor(() => expect(startMock).toHaveBeenCalledTimes(2));
+    // 第二个任务接替轮询，旧的 interval 已清理
+    expect(tick()).toBeDefined();
+  });
+
   it('子任务全部取消时最终状态记为 cancelled', async () => {
     const { tick } = mockPolling();
 

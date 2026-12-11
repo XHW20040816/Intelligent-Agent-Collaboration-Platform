@@ -3,7 +3,7 @@
 权限要求：agent:manage。
 """
 from fastapi import APIRouter, Body, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_permission
@@ -22,12 +22,16 @@ async def list_race_conflicts(
 ):
     """列出竞速文件冲突（默认待裁决）。"""
     stmt = select(RaceConflict).order_by(RaceConflict.created_at.desc())
+    count_stmt = select(func.count()).select_from(RaceConflict)
     if status and status != "all":
         stmt = stmt.where(RaceConflict.status == status)
+        count_stmt = count_stmt.where(RaceConflict.status == status)
     rows = (
         await db.execute(stmt.offset((page - 1) * page_size).limit(page_size))
     ).scalars().all()
+    total = int((await db.execute(count_stmt)).scalar() or 0)
     return {
+        "total": total,
         "items": [
             {
                 "id": r.id,

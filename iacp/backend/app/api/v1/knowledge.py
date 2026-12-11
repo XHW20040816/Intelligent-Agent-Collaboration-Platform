@@ -4,12 +4,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_user
-from app.core import knowledge_base, llm_wiki, ontology
+from app.core import knowledge_acl, knowledge_base, knowledge_quality, llm_wiki, ontology
 from app.core.audit import record
 from app.core.rag import clear_knowledge_base, get_knowledge_stats, list_documents, search_knowledge
 from app.core.submit_limits import check_submit_quota
 from app.core.time_utils import iso_utc
-from app.schemas.knowledge import ConceptCreate, OrganizeRequest
+from app.schemas.knowledge import ArticleVisibilityUpdate, ConceptCreate, OrganizeRequest
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
@@ -125,7 +125,20 @@ def _owner_scope(request: Request) -> str | None:
     return None if user.get("role") == "admin" else user.get("id")
 
 
-def _article_to_dict(a) -> dict:
+async def _visibility_scope(request: Request, db: AsyncSession):
+    """知识条目的可见范围（项目/团队/公开共享）；管理员为全量。"""
+    user = require_user(request)
+    return await knowledge_acl.build_scope(db, user)
+
+
+def _article_to_dict(a, user: dict | None = None) -> dict:
+    """知识条目序列化。
+
+    ``can_manage`` 由服务端直接算好给前端用：列表里混有别人共享的条目，
+    前端若自己猜"是不是我的"只能靠 owner_id，而用户 id 不该下发给普通用户。
+    """
+    is_admin = bool(user and user.get("role") == "admin")
+    owner_id = getattr(a, "owner_id", None)
     return {
         "id": a.id,
         "title": a.title,
@@ -136,6 +149,10 @@ def _article_to_dict(a) -> dict:
         "evidence_ids": a.evidence_ids or [],
         "concept_ids": a.concept_ids or [],
         "source_count": a.source_count,
+        "visibility": getattr(a, "visibility", "private") or "private",
+        "project_id": getattr(a, "project_id", None),
+        "team_id": getattr(a, "team_id", None),
+        "can_manage": is_admin or bool(user and owner_id and owner_id == user.get("id")),
         "created_at": iso_utc(a.created_at),
         "updated_at": iso_utc(a.updated_at),
     }
@@ -250,7 +267,7 @@ async def knowledge_organize(
     )
     return {
         "created": len(articles),
-        "articles": [_article_to_dict(a) for a in articles],
+        "articles": [_article_to_dict(a, user) for a in articles],
     }
 
 
@@ -261,22 +278,75 @@ async def knowledge_articles(
     limit: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
 ):
-    """列出知识条目（按归属过滤）。"""
+    """列出知识条目（自己的 + 项目共享 + 同团队 + 公开）。"""
+    user = require_user(request)
+    scope = await knowledge_acl.build_scope(db, user)
     data = await llm_wiki.list_articles(
-        db, offset=offset, limit=limit, owner_id=_owner_scope(request)
+        db, offset=offset, limit=limit, scope=scope
     )
-    return {"total": data["total"], "items": [_article_to_dict(a) for a in data["items"]]}
+    return {
+        "total": data["total"],
+        "items": [_article_to_dict(a, user) for a in data["items"]],
+    }
 
 
 @router.get("/articles/{article_id}")
 async def knowledge_article_get(
     article_id: str, request: Request, db: AsyncSession = Depends(get_db)
 ):
-    """获取知识条目详情（越权访问返回 404）。"""
-    article = await llm_wiki.get_article(db, article_id, owner_id=_owner_scope(request))
+    """获取知识条目详情（不可见与不存在统一返回 404）。"""
+    user = require_user(request)
+    scope = await knowledge_acl.build_scope(db, user)
+    article = await llm_wiki.get_article(db, article_id, scope=scope)
     if not article:
         raise HTTPException(status_code=404, detail="知识条目不存在")
-    return _article_to_dict(article)
+    return _article_to_dict(article, user)
+
+
+@router.patch("/articles/{article_id}")
+async def knowledge_article_visibility(
+    article_id: str,
+    body: ArticleVisibilityUpdate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """调整知识条目可见性（仅条目所有者与管理员）。
+
+    project 维度按项目所有权 + project_acls 判定成员；team 维度按独立
+    team_id 判定，普通用户只能共享给本人所属团队。
+    """
+    user = require_user(request)
+    scope = await knowledge_acl.build_scope(db, user)
+    article = await llm_wiki.get_article(db, article_id, scope=scope)
+    if not article:
+        raise HTTPException(status_code=404, detail="知识条目不存在")
+    if not await knowledge_acl.can_manage(db, article, user):
+        raise HTTPException(status_code=403, detail="仅条目所有者可修改可见范围")
+    try:
+        updated = await knowledge_acl.set_visibility(
+            db, article, user, body.visibility, body.project_id, body.team_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    await record(
+        db,
+        **_audit_kwargs(user),
+        action="PATCH knowledge.article.visibility",
+        target_type="knowledge",
+        target_id=article_id,
+        detail={
+            "visibility": updated.visibility,
+            "project_id": updated.project_id or "",
+            "team_id": updated.team_id or "",
+        },
+        ip=request.client.host if request.client else "",
+        request_id=request.headers.get("x-request-id", ""),
+    )
+    return _article_to_dict(updated, user)
 
 
 @router.delete("/articles/{article_id}")
@@ -285,9 +355,12 @@ async def knowledge_article_delete(
 ):
     """删除知识条目（仅限自己的条目）。"""
     user = require_user(request)
-    article = await llm_wiki.get_article(db, article_id, owner_id=_owner_scope(request))
-    ok = await llm_wiki.delete_article(db, article_id, owner_id=_owner_scope(request))
+    scope = await _visibility_scope(request, db)
+    # 先读一次：审计日志要记标题，而 delete_article 之后再查就没了。
+    article = await llm_wiki.get_article(db, article_id, scope=scope)
+    ok = await llm_wiki.delete_article(db, article_id, scope=scope)
     if not ok:
+        # 存在但不可删除（共享条目）与不存在统一 404，不泄露资源存在性
         raise HTTPException(status_code=404, detail="知识条目不存在")
     await record(
         db,
@@ -300,6 +373,22 @@ async def knowledge_article_delete(
         request_id=request.headers.get("x-request-id", ""),
     )
     return {"deleted": article_id}
+
+
+@router.get("/quality")
+async def knowledge_quality_report(
+    request: Request,
+    limit: int = Query(500, ge=1, le=5000),
+    db: AsyncSession = Depends(get_db),
+):
+    """知识质量报告：重复、空壳、超短、可疑指令与疑似密钥。
+
+    只读统计，不自动删除用户数据；普通用户只看到自己可见范围内的条目。
+    ``limit`` 是单次扫描条目上限（按创建时间倒序），报告里的 ``scanned``
+    给出实际扫描数，避免一次请求把整张表读进内存。
+    """
+    scope = await _visibility_scope(request, db)
+    return await knowledge_quality.quality_report(db, scope, limit=limit)
 
 
 # ─── Ontology 业务本体层（对齐业务）─────────────────────────────────
@@ -355,13 +444,18 @@ async def knowledge_query(
 ):
     """事实知识查询：Ontology 对齐 → LLMWiki 取知识 → RAG 找依据（按归属过滤）。
 
+    知识条目按 ACL（项目/团队/公开）取；证据层仍只取本人数据。
     只返回前三层事实知识；第四层 Neo4j 图关联由意图解析
     （knowledge_base.get_context_for_intent）自动叠加，不在本接口返回。
     """
-    result = await knowledge_base.query(q, db, top_k=top_k, owner_id=_owner_scope(request))
+    user = require_user(request)
+    scope = await knowledge_acl.build_scope(db, user)
+    result = await knowledge_base.query(
+        q, db, top_k=top_k, owner_id=_owner_scope(request), scope=scope
+    )
     return {
         "query": q,
         "concepts": result["concepts"],
-        "articles": [_article_to_dict(a) for a in result["articles"]],
+        "articles": [_article_to_dict(a, user) for a in result["articles"]],
         "evidence": result["evidence"],
     }

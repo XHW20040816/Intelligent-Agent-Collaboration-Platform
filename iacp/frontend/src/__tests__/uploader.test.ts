@@ -33,7 +33,23 @@ function makeFile(sizeMb: number, name = 'big-app.zip'): File {
   return new File([bytes], name, { type: 'application/zip', lastModified: 1700000000000 });
 }
 
-function mockBackend(sessionId = 'sess-1') {
+function storeSession(file: File, id: string, totalSize = file.size) {
+  localStorage.setItem(
+    'iacp_chunk_upload_sessions',
+    JSON.stringify({
+      [`${file.name}:${file.size}:${file.lastModified}`]: {
+        id,
+        fingerprint: `${file.name}:${file.size}:${file.lastModified}`,
+        filename: file.name,
+        totalSize,
+        chunkSize: 8 * MB,
+        savedAt: Date.now(),
+      },
+    }),
+  );
+}
+
+function mockBackend(sessionId = 'sess-1', initExtra: Record<string, unknown> = {}) {
   httpInstance.post.mockImplementation((url: string) => {
     if (url === '/uploads/init') {
       return Promise.resolve({
@@ -43,6 +59,7 @@ function mockBackend(sessionId = 'sess-1') {
           total_chunks: 3,
           chunk_size: 8 * MB,
           status: 'uploading',
+          ...initExtra,
         },
       });
     }
@@ -98,7 +115,7 @@ describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
     expect(httpInstance.post).toHaveBeenCalledWith(
       '/uploads/sess-1/complete',
       {},
-      expect.anything(),
+      { signal: undefined },
     );
     expect(result.project_id).toBe('proj-9');
     expect(result.resumed).toBe(false);
@@ -107,52 +124,43 @@ describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
     expect(localStorage.getItem('iacp_chunk_upload_sessions') || '{}').not.toContain('sess-1');
   });
 
-  it('单片携带 sha256 头且与内容一致（弱网坏片可被发现）', async () => {
-    const file = makeFile(20);
-    mockBackend();
-    await uploadApi.chunkedUpload(file);
+  it('单片携带 sha256 头与 Content-Type，并透传 signal', async () => {
+    const file = makeFile(9); // 9MB -> 2 片
+    mockBackend('sess-2');
+    const controller = new AbortController();
+    await uploadApi.chunkedUpload(file, { signal: controller.signal });
 
-    const firstCall = httpInstance.put.mock.calls[0];
-    const [url, body, config] = firstCall;
-    expect(url).toBe('/uploads/sess-1/chunks/0');
+    const [url, body, config] = httpInstance.put.mock.calls[0] as [
+      string,
+      ArrayBuffer,
+      { headers: Record<string, string>; signal: AbortSignal },
+    ];
+    expect(url).toBe('/uploads/sess-2/chunks/0');
     expect(body).toBeInstanceOf(ArrayBuffer);
-    expect((body as ArrayBuffer).byteLength).toBe(8 * MB);
-    const expected = await webcrypto.subtle.digest('SHA-256', body as ArrayBuffer);
-    const expectedHex = Array.from(new Uint8Array(expected))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
-    expect(config.headers['X-Chunk-Sha256']).toBe(expectedHex);
+    expect(body.byteLength).toBe(8 * MB);
     expect(config.headers['Content-Type']).toBe('application/octet-stream');
+    expect(config.headers['X-Chunk-Sha256']).toBe(await digestHex(body));
+    expect(config.signal).toBe(controller.signal);
   });
 
-  it('断点续传：服务端已收的分片被跳过，只补缺片', async () => {
-    const file = makeFile(20);
-    // 先留一条本地会话记录（fingerprint = 名字:大小:修改时间）
-    localStorage.setItem(
-      'iacp_chunk_upload_sessions',
-      JSON.stringify({
-        [`${file.name}:${file.size}:${file.lastModified}`]: {
-          id: 'sess-keep',
-          fingerprint: `${file.name}:${file.size}:${file.lastModified}`,
-          filename: file.name,
-          totalSize: file.size,
-          chunkSize: 8 * MB,
-          savedAt: Date.now(),
-        },
-      }),
-    );
-    httpInstance.get.mockResolvedValue({
+  it('断点续传：服务端已收的分片被跳过并上报进度', async () => {
+    const file = makeFile(17); // 17MB -> 3 片
+    storeSession(file, 'sess-keep');
+    httpInstance.get.mockResolvedValueOnce({
       data: {
         id: 'sess-keep',
         status: 'uploading',
         total_size: file.size,
-        chunk_size: 8 * MB,
         received_chunks: [0],
       },
     });
     mockBackend('sess-keep');
 
-    const result = await uploadApi.chunkedUpload(file);
+    const progress: Array<[number, number]> = [];
+    const result = await uploadApi.chunkedUpload(file, {
+      onProgress: (r, t) => progress.push([r, t]),
+    });
+
     expect(result.resumed).toBe(true);
     expect(result.received_before).toBe(1);
     // 不应再调用 init（复用已有会话），只补第 1、2 片
@@ -173,23 +181,43 @@ describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
       {},
       expect.anything(),
     );
+    expect(progress[0]).toEqual([1, 3]);
+    expect(progress.at(-1)).toEqual([3, 3]);
+  });
+
+  it('服务端会话状态非 uploading 时重新 init', async () => {
+    const file = makeFile(9);
+    storeSession(file, 'sess-old');
+    httpInstance.get.mockResolvedValueOnce({
+      data: { id: 'sess-old', status: 'completed', total_size: file.size },
+    });
+    mockBackend('sess-new');
+
+    const result = await uploadApi.chunkedUpload(file);
+    expect(httpInstance.post).toHaveBeenCalledWith(
+      '/uploads/init',
+      expect.objectContaining({ filename: file.name }),
+    );
+    expect(result.resumed).toBe(false);
+    expect(result.received_before).toBe(0);
+    expect(httpInstance.put).toHaveBeenCalledTimes(2);
+  });
+
+  it('服务端会话大小不一致时重新 init', async () => {
+    const file = makeFile(9);
+    storeSession(file, 'sess-old');
+    httpInstance.get.mockResolvedValueOnce({
+      data: { id: 'sess-old', status: 'uploading', total_size: file.size + 1 },
+    });
+    mockBackend('sess-new');
+
+    await uploadApi.chunkedUpload(file);
+    expect(httpInstance.post).toHaveBeenCalledWith('/uploads/init', expect.anything());
   });
 
   it('本地记录的会话在服务端已失效时重新走 init', async () => {
     const file = makeFile(20);
-    localStorage.setItem(
-      'iacp_chunk_upload_sessions',
-      JSON.stringify({
-        [`${file.name}:${file.size}:${file.lastModified}`]: {
-          id: 'sess-dead',
-          fingerprint: `${file.name}:${file.size}:${file.lastModified}`,
-          filename: file.name,
-          totalSize: file.size,
-          chunkSize: 8 * MB,
-          savedAt: Date.now(),
-        },
-      }),
-    );
+    storeSession(file, 'sess-dead');
     httpInstance.get.mockRejectedValue(new Error('404'));
     mockBackend('sess-new');
 
@@ -200,6 +228,82 @@ describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
     );
     expect(result.resumed).toBe(false);
     expect(httpInstance.put).toHaveBeenCalledTimes(3);
+  });
+
+  it('本地记录文件大小不符时不查询服务端', async () => {
+    const file = makeFile(9);
+    storeSession(file, 'sess-other', file.size + 5);
+    mockBackend('sess-new');
+
+    await uploadApi.chunkedUpload(file);
+    expect(httpInstance.get).not.toHaveBeenCalled();
+  });
+
+  it('本地记录损坏时视为无记录', async () => {
+    localStorage.setItem('iacp_chunk_upload_sessions', '{bad');
+    mockBackend('sess-new');
+
+    const result = await uploadApi.chunkedUpload(makeFile(1));
+    expect(result.project_id).toBe('proj-9');
+    expect(httpInstance.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('init 未返回 received_chunks 时按空数组处理', async () => {
+    mockBackend('sess-nochunks');
+    httpInstance.post.mockImplementationOnce(() =>
+      Promise.resolve({ data: { id: 'sess-nochunks' } }),
+    );
+
+    const result = await uploadApi.chunkedUpload(makeFile(1));
+    expect(result.received_before).toBe(0);
+    expect(httpInstance.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('续传会话未返回 received_chunks 时从零开始补片', async () => {
+    const file = makeFile(9);
+    storeSession(file, 'sess-keep');
+    httpInstance.get.mockResolvedValueOnce({
+      data: { id: 'sess-keep', status: 'uploading', total_size: file.size },
+    });
+    mockBackend('sess-keep');
+
+    const result = await uploadApi.chunkedUpload(file);
+    expect(result.resumed).toBe(false);
+    expect(result.received_before).toBe(0);
+    expect(httpInstance.put).toHaveBeenCalledTimes(2);
+  });
+
+  it('清理 7 天前的本地会话记录，保留近期记录', async () => {
+    localStorage.setItem(
+      'iacp_chunk_upload_sessions',
+      JSON.stringify({
+        'old:1:1': {
+          id: 'old',
+          fingerprint: 'old:1:1',
+          filename: 'old',
+          totalSize: 1,
+          chunkSize: 8 * MB,
+          savedAt: Date.now() - 8 * 24 * 3600 * 1000,
+        },
+        'recent:1:1': {
+          id: 'recent',
+          fingerprint: 'recent:1:1',
+          filename: 'recent',
+          totalSize: 1,
+          chunkSize: 8 * MB,
+          savedAt: Date.now() - 24 * 3600 * 1000,
+        },
+      }),
+    );
+    mockBackend('sess-p');
+
+    await uploadApi.chunkedUpload(makeFile(1));
+    const stored = JSON.parse(localStorage.getItem('iacp_chunk_upload_sessions') || '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(stored['old:1:1']).toBeUndefined();
+    expect(stored['recent:1:1']).toBeDefined();
   });
 
   it('signal 已中止时不再上传分片，本地断点记录保留供续传', async () => {
@@ -215,5 +319,22 @@ describe('uploadApi.chunkedUpload（大文件分片上传）', () => {
     expect(httpInstance.put).not.toHaveBeenCalled();
     // 本地断点记录保留：重新选择同一文件可续传
     expect(localStorage.getItem('iacp_chunk_upload_sessions')).toContain(file.name);
+  });
+});
+
+describe('uploadApi.status / abort', () => {
+  beforeEach(() => {
+    httpInstance.get.mockReset();
+    httpInstance.post.mockReset();
+  });
+
+  it('查询与中止上传会话', async () => {
+    httpInstance.get.mockResolvedValueOnce({ data: { id: 'sess-1', status: 'uploading' } });
+    httpInstance.post.mockResolvedValueOnce({ data: { aborted: true } });
+
+    await uploadApi.status('sess-1');
+    expect(httpInstance.get).toHaveBeenCalledWith('/uploads/sess-1');
+    await uploadApi.abort('sess-1');
+    expect(httpInstance.post).toHaveBeenCalledWith('/uploads/sess-1/abort');
   });
 });

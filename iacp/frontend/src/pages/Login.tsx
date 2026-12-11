@@ -19,6 +19,9 @@ export default function Login() {
   const [captchaAnswer, setCaptchaAnswer] = useState('');
   const [mfaRequired, setMfaRequired] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
+  // 验证器丢失时的备用通道：用户名 + 密码 + 一次性恢复码
+  const [useRecovery, setUseRecovery] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState('');
 
   // 登录卡片固定不动：原先这里用 mousemove + rAF 写入 --mx/--my 驱动卡片
   // 3D 俯仰，鼠标一动整块表单跟着晃、字还会发虚。已整体移除，卡片保持正对。
@@ -59,20 +62,28 @@ export default function Login() {
     setLoading(true);
     try {
       if (mode === 'login') {
-        if (captcha && !captchaAnswer.trim()) {
-          message.error('请先填写验证码');
-          return;
+        if (useRecovery) {
+          if (!recoveryCode.trim()) {
+            message.error('请输入恢复码');
+            return;
+          }
+          await authApi.recoveryLogin(values.username, values.password, recoveryCode.trim());
+        } else {
+          if (captcha && !captchaAnswer.trim()) {
+            message.error('请先填写验证码');
+            return;
+          }
+          if (mfaRequired && !mfaCode.trim()) {
+            message.error('请输入动态验证码');
+            return;
+          }
+          await authApi.login(
+            values.username,
+            values.password,
+            captcha ? { captcha_id: captcha.id, captcha_answer: captchaAnswer.trim() } : undefined,
+            mfaRequired ? mfaCode.trim() : undefined,
+          );
         }
-        if (mfaRequired && !mfaCode.trim()) {
-          message.error('请输入动态验证码');
-          return;
-        }
-        await authApi.login(
-          values.username,
-          values.password,
-          captcha ? { captcha_id: captcha.id, captcha_answer: captchaAnswer.trim() } : undefined,
-          mfaRequired ? mfaCode.trim() : undefined,
-        );
       } else {
         await authApi.register(
           values.username,
@@ -90,8 +101,18 @@ export default function Login() {
       )?.response?.data?.detail;
       if (mode === 'login') {
         if (detail && typeof detail === 'object' && detail.code === 'captcha_required') {
+          // 恢复码登录同样受风控约束，但恢复码请求不携带图形验证码：
+          // 必须切回密码登录，否则验证码区块被隐藏、用户无路可走。
+          if (useRecovery) {
+            setUseRecovery(false);
+            setRecoveryCode('');
+          }
           if (!captcha) await loadCaptcha();
-          message.error('连续登录失败，请输入验证码后重试');
+          message.error(
+            useRecovery
+              ? '恢复码登录触发风控，请改用密码 + 图形验证码登录'
+              : '连续登录失败，请输入验证码后重试',
+          );
           return;
         }
         if (detail && typeof detail === 'object' && detail.code === 'mfa_required') {
@@ -251,7 +272,20 @@ export default function Login() {
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               />
             </Form.Item>
-            {mode === 'login' && captcha && (
+            {mode === 'login' && (
+              <div style={{ marginTop: -8, marginBottom: 14, textAlign: 'right' }}>
+                <Typography.Link
+                  onClick={() => {
+                    setUseRecovery((v) => !v);
+                    setMfaRequired(false);
+                    setRecoveryCode('');
+                  }}
+                >
+                  {useRecovery ? '改用密码 + 动态验证码' : '验证器丢失？使用恢复码'}
+                </Typography.Link>
+              </div>
+            )}
+            {mode === 'login' && captcha && !useRecovery && (
               <div style={{ marginBottom: 18 }}>
                 <div style={{ marginBottom: 6, fontSize: 13 }}>安全验证</div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -274,7 +308,7 @@ export default function Login() {
                 </div>
               </div>
             )}
-            {mode === 'login' && mfaRequired && (
+            {mode === 'login' && mfaRequired && !useRecovery && (
               <Form.Item label="动态验证码" extra="打开身份验证器 App，输入当前 6 位动态码">
                 <Input
                   value={mfaCode}
@@ -282,6 +316,20 @@ export default function Login() {
                   placeholder="000000"
                   inputMode="numeric"
                   aria-label="动态验证码"
+                  autoComplete="one-time-code"
+                />
+              </Form.Item>
+            )}
+            {mode === 'login' && useRecovery && (
+              <Form.Item
+                label="恢复码"
+                extra="输入安全设置中生成的一次性恢复码（格式 xxxx-xxxx），使用后立即作废"
+              >
+                <Input
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value)}
+                  placeholder="xxxx-xxxx"
+                  aria-label="恢复码"
                   autoComplete="one-time-code"
                 />
               </Form.Item>

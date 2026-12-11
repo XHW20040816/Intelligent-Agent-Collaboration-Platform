@@ -23,6 +23,26 @@ vi.mock('../../api', async (importOriginal) => {
   };
 });
 
+// jsdom 里 ReactFlow 量不出节点尺寸，MiniMap 不会真正渲染节点，
+// 这里用桩替换 MiniMap，显式把各状态的 className 喂给 nodeColor，
+// 保证「小地图配色」这段映射逻辑本身被覆盖。
+vi.mock('@xyflow/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@xyflow/react')>();
+  const STATUSES = ['completed', 'running', 'failed', 'cancelled', 'unknown'];
+  return {
+    ...actual,
+    MiniMap: (props: { nodeColor?: (node: { className?: string }) => string }) => (
+      <div data-testid="minimap-probe">
+        {[
+          ...STATUSES.map((s) => props.nodeColor?.({ className: `react-flow__node-dagNode ${s}` })),
+          // 没有 className 的节点走兜底色
+          props.nodeColor?.({}),
+        ].join('|')}
+      </div>
+    ),
+  };
+});
+
 function renderTasks() {
   return render(
     <I18nProvider>
@@ -241,6 +261,11 @@ describe('任务编排页', () => {
     expect(await screen.findByText('任务 DAG 可视化')).toBeInTheDocument();
     expect(screen.getAllByText('task-1234567890').length).toBeGreaterThan(0);
 
+    // MiniMap 配色：completed/running/failed/cancelled/未知/无 className 各一色
+    expect(screen.getByTestId('minimap-probe')).toHaveTextContent(
+      '#7d8f69|#a9825f|#a5574a|#b08a45|#d8d0bc|#d8d0bc',
+    );
+
     await user.click(screen.getByText('子任务列表'));
     expect(screen.getByText('console.log(1)')).toBeInTheDocument();
     expect(screen.getByText('expect(1).toBe(1)')).toBeInTheDocument();
@@ -308,5 +333,62 @@ describe('任务编排页', () => {
     await screen.findByText(/task-12345/);
     await user.click(screen.getByRole('button', { name: /刷新/ }));
     await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
+  });
+
+  it('未知状态回退默认配色，缺失 id/描述的子任务也能画出节点', async () => {
+    listMock.mockResolvedValue([
+      {
+        id: 'task-unknown-0001',
+        status: 'queued',
+        created_at: '2026-11-01T02:00:00Z',
+        subtasks: [{ id: 's1', status: 'strange', description: '状态未知' }, { status: 'pending' }],
+      },
+    ]);
+    const user = userEvent.setup();
+    renderTasks();
+
+    expect(await screen.findByText('queued')).toBeInTheDocument();
+    expect(screen.getByText('状态未知...')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /DAG/ }));
+    expect(await screen.findByText('任务 DAG 可视化')).toBeInTheDocument();
+    expect(screen.getByTestId('minimap-probe')).toBeInTheDocument();
+  });
+
+  it('DAG 节点缺 agent_type/描述时用兜底文案，长文件名省略中间部分', async () => {
+    listMock.mockResolvedValue([
+      task({
+        status: 'running',
+        dag: {
+          nodes: [{ node_id: 'n1', files: ['src/very/long/path/to/file.ts', 'b.ts', 'c.ts'] }],
+        },
+        subtasks: [{ id: 's1', description: '', status: 'weird', dependencies: [] }],
+      }),
+    ]);
+    const user = userEvent.setup();
+    renderTasks();
+
+    await user.click(await screen.findByRole('button', { name: /DAG/ }));
+    expect(await screen.findByText('任务 DAG 可视化')).toBeInTheDocument();
+    // 超过 22 字符的文件名只保留后 20 位
+    expect(screen.getByText(/…long\/path\/to\/file\.ts/)).toBeInTheDocument();
+    // 只展示前 2 个文件，其余折叠成计数
+    expect(screen.getByText('+1 个文件')).toBeInTheDocument();
+    expect(screen.getByText(/📄 b\.ts/)).toBeInTheDocument();
+  });
+
+  it('续跑返回空数组时统计为 0 个节点', async () => {
+    listMock.mockResolvedValue([task({ status: 'failed' })]);
+    resumeMock.mockResolvedValueOnce({});
+    const user = userEvent.setup();
+    renderTasks();
+
+    const row = await rowOf(/task-12345/);
+    await user.click(within(row).getByRole('button', { name: /续\s*跑/ }));
+    await user.click(await screen.findByRole('button', { name: '开始续跑' }));
+
+    expect(
+      await screen.findByText('已续跑：重跑 0 个节点，保留 0 个已完成节点'),
+    ).toBeInTheDocument();
   });
 });

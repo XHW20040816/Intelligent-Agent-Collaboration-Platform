@@ -15,6 +15,18 @@ const clearMock = vi.fn();
 const organizeMock = vi.fn();
 const articleDeleteMock = vi.fn();
 const ontologyCreateMock = vi.fn();
+const articleVisibilityMock = vi.fn();
+const qualityMock = vi.fn();
+const graphRelatedMock = vi.fn();
+const graphImpactMock = vi.fn();
+const graphTraceMock = vi.fn();
+const graphProjectMock = vi.fn();
+const graphTaskMock = vi.fn();
+const graphRebuildMock = vi.fn();
+const articleGetMock = vi.fn();
+const meMock = vi.fn();
+const teamListMock = vi.fn();
+const projectListMock = vi.fn();
 
 vi.mock('../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api')>();
@@ -30,8 +42,20 @@ vi.mock('../../api', async (importOriginal) => {
       clear: (...a: unknown[]) => clearMock(...a),
       organize: (...a: unknown[]) => organizeMock(...a),
       articleDelete: (...a: unknown[]) => articleDeleteMock(...a),
+      articleVisibility: (...a: unknown[]) => articleVisibilityMock(...a),
+      quality: (...a: unknown[]) => qualityMock(...a),
       ontologyCreate: (...a: unknown[]) => ontologyCreateMock(...a),
+      graphRelated: (...a: unknown[]) => graphRelatedMock(...a),
+      graphFileImpact: (...a: unknown[]) => graphImpactMock(...a),
+      graphTrace: (...a: unknown[]) => graphTraceMock(...a),
+      graphProject: (...a: unknown[]) => graphProjectMock(...a),
+      graphTask: (...a: unknown[]) => graphTaskMock(...a),
+      graphRebuild: (...a: unknown[]) => graphRebuildMock(...a),
+      articleGet: (...a: unknown[]) => articleGetMock(...a),
     },
+    userApi: { ...actual.userApi, me: (...a: unknown[]) => meMock(...a) },
+    teamApi: { ...actual.teamApi, list: (...a: unknown[]) => teamListMock(...a) },
+    projectApi: { ...actual.projectApi, list: (...a: unknown[]) => projectListMock(...a) },
   };
 });
 
@@ -56,6 +80,29 @@ const ARTICLE_ITEM = {
   source_count: 3,
   created_at: '2026-11-02T03:04:05Z',
   content: '知识条目正文内容',
+  visibility: 'private',
+  // 服务端下发的可管理标记（所有者/管理员为 true）
+  can_manage: true,
+};
+
+const QUALITY_REPORT = {
+  total: 3,
+  scanned: 3,
+  scan_limit: 500,
+  flagged: 2,
+  issue_counts: {
+    empty_content: 1,
+    too_short: 0,
+    duplicate: 2,
+    suspicious_instruction: 0,
+    possible_secret: 0,
+  },
+  duplicates: [{ content_hash: 'abcdef1234567890', count: 2, article_ids: ['a1', 'a2'] }],
+  samples: [
+    { id: 'a1', title: 'JWT 认证经验', issues: ['duplicate'] },
+    { id: 'a2', title: '空壳条目', issues: ['empty_content'] },
+  ],
+  generated_at: '2026-12-11T02:00:00Z',
 };
 
 const CONCEPT_ITEM = {
@@ -93,6 +140,19 @@ describe('知识库页', () => {
     organizeMock.mockReset();
     articleDeleteMock.mockReset();
     ontologyCreateMock.mockReset();
+    articleVisibilityMock.mockReset();
+    qualityMock.mockReset();
+    graphRelatedMock.mockReset();
+    graphImpactMock.mockReset();
+    graphTraceMock.mockReset();
+    graphProjectMock.mockReset();
+    graphTaskMock.mockReset();
+    graphRebuildMock.mockReset();
+    articleGetMock.mockReset();
+    articleGetMock.mockResolvedValue(ARTICLE_ITEM);
+    meMock.mockReset();
+    teamListMock.mockReset();
+    projectListMock.mockReset();
     localStorage.clear();
     statsMock.mockResolvedValue({
       total_documents: 3,
@@ -106,6 +166,14 @@ describe('知识库页', () => {
     organizeMock.mockResolvedValue({ created: 5 });
     articleDeleteMock.mockResolvedValue({});
     ontologyCreateMock.mockResolvedValue({});
+    articleVisibilityMock.mockResolvedValue({ ...ARTICLE_ITEM, visibility: 'team' });
+    qualityMock.mockResolvedValue(QUALITY_REPORT);
+    // 共享弹窗依赖：当前用户 / 可选团队 / 可选项目
+    meMock.mockResolvedValue({ id: 'u1', role: 'admin', team_id: 't1' });
+    teamListMock.mockResolvedValue({
+      items: [{ id: 't1', name: '研发部', description: '', member_count: 3 }],
+    });
+    projectListMock.mockResolvedValue({ items: [], total: 0 });
   });
 
   it('渲染四层知识视图与统计数字', async () => {
@@ -161,7 +229,11 @@ describe('知识库页', () => {
   });
 
   it('普通用户看不到管理员操作入口', async () => {
-    articlesMock.mockResolvedValue({ items: [ARTICLE_ITEM], total: 1 });
+    // 非管理员且非条目所有者：服务端下发 can_manage=false，不显示共享/删除
+    articlesMock.mockResolvedValue({
+      items: [{ ...ARTICLE_ITEM, can_manage: false }],
+      total: 1,
+    });
     const user = userEvent.setup();
     renderKnowledge();
 
@@ -288,10 +360,114 @@ describe('知识库页', () => {
     await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
     await user.click(await screen.findByRole('button', { name: /删\s*除/ }));
     await user.click(await screen.findByRole('button', { name: /确\s*认/ }));
-    expect(await screen.findByText('删除失败')).toBeInTheDocument();
+    expect(await screen.findByText('删除失败：只有条目所有者可以删除')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /整理知识/ }));
     expect(await screen.findByText('知识整理失败（需已注册可用模型 Agent）')).toBeInTheDocument();
+  });
+
+  it('共享弹窗可把条目设为团队可见', async () => {
+    const user = userEvent.setup();
+    articlesMock.mockResolvedValue({ items: [ARTICLE_ITEM], total: 1 });
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    await user.click(await screen.findByRole('button', { name: /共\s*享/ }));
+    expect(await screen.findByText('共享知识条目')).toBeInTheDocument();
+
+    // 切换可见范围为团队，并选择本人团队
+    await user.click(screen.getByText('私有：仅自己可见'));
+    await user.click(await screen.findByText('团队可见：同团队成员可读'));
+    expect(await screen.findByText(/只能共享给本人所属团队/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }));
+    await waitFor(() =>
+      expect(articleVisibilityMock).toHaveBeenCalledWith('a1', {
+        visibility: 'team',
+        project_id: null,
+        team_id: 't1',
+      }),
+    );
+    expect(await screen.findByText('可见范围已更新')).toBeInTheDocument();
+    expect(articlesMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('共享失败时展示后端给出的原因', async () => {
+    const user = userEvent.setup();
+    articlesMock.mockResolvedValue({ items: [ARTICLE_ITEM], total: 1 });
+    articleVisibilityMock.mockRejectedValue({
+      response: { data: { detail: '只能共享给本人所属的团队' } },
+    });
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    await user.click(await screen.findByRole('button', { name: /共\s*享/ }));
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }));
+
+    expect(await screen.findByText('只能共享给本人所属的团队')).toBeInTheDocument();
+  });
+
+  it('质量检测 Tab 按需加载并展示问题分布', async () => {
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    // 进页面不扫描，切到质量检测才发请求
+    expect(qualityMock).not.toHaveBeenCalled();
+    await user.click(await screen.findByText('质量检测'));
+
+    expect(await screen.findByText('可见条目总数')).toBeInTheDocument();
+    expect(qualityMock).toHaveBeenCalledWith(500);
+    expect(screen.getByText('命中问题条目')).toBeInTheDocument();
+    expect(await screen.findByText('空壳条目')).toBeInTheDocument();
+    expect(screen.getByText('重复内容分组（同指纹视为重复）')).toBeInTheDocument();
+  });
+
+  it('没有 can_manage 的共享条目不显示共享与删除', async () => {
+    const user = userEvent.setup();
+    articlesMock.mockResolvedValue({
+      items: [{ ...ARTICLE_ITEM, can_manage: false, visibility: 'public' }],
+      total: 1,
+    });
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    expect(await screen.findByText('JWT 认证经验')).toBeInTheDocument();
+    expect(screen.getByText('公开')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /删\s*除/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /共\s*享/ })).not.toBeInTheDocument();
+  });
+
+  it('条目超过单页上限时可继续加载', async () => {
+    const user = userEvent.setup();
+    articlesMock.mockResolvedValueOnce({ items: [ARTICLE_ITEM], total: 3 }).mockResolvedValueOnce({
+      items: [
+        { ...ARTICLE_ITEM, id: 'a2', title: '第二条知识' },
+        { ...ARTICLE_ITEM, id: 'a3', title: '第三条知识' },
+      ],
+      total: 3,
+    });
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (3)'));
+    expect(await screen.findByText('JWT 认证经验')).toBeInTheDocument();
+    // 只拉到 1 条但有 3 条：出现"加载更多"
+    await user.click(screen.getByRole('button', { name: /加载更多/ }));
+
+    expect(await screen.findByText('第二条知识')).toBeInTheDocument();
+    expect(screen.getByText('第三条知识')).toBeInTheDocument();
+    expect(articlesMock).toHaveBeenLastCalledWith(1, 200);
+    // 全部加载完就不再显示
+    expect(screen.queryByRole('button', { name: /加载更多/ })).not.toBeInTheDocument();
+  });
+
+  it('条目未超过单页上限时不显示加载更多', async () => {
+    const user = userEvent.setup();
+    articlesMock.mockResolvedValue({ items: [ARTICLE_ITEM], total: 1 });
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    expect(await screen.findByText('JWT 认证经验')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /加载更多/ })).not.toBeInTheDocument();
   });
 
   it('业务本体展示概念层级与同义词', async () => {
@@ -444,5 +620,561 @@ describe('知识库页', () => {
     renderKnowledge();
 
     expect(await screen.findByText(/backend\/chroma_db\//)).toBeInTheDocument();
+  });
+
+  it('关系图谱：查询两个概念的关联路径并渲染节点链', async () => {
+    graphRelatedMock.mockResolvedValue({
+      enabled: true,
+      paths: [
+        {
+          length: 2,
+          nodes: [
+            { labels: ['Concept'], properties: { concept_id: 'c1', name: 'JWT 认证' } },
+            { labels: ['KnowledgeArticle'], properties: { title: '令牌经验' } },
+            { labels: ['Concept'], properties: { concept_id: 'c2', name: '会话安全' } },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+    expect(screen.getByText('填写两个概念的 ID 后查询它们在图上的关联路径')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /查询路径/ }));
+    expect(graphRelatedMock).not.toHaveBeenCalled();
+
+    await user.type(screen.getByPlaceholderText('概念 A 的 concept_id'), 'c1');
+    await user.type(screen.getByPlaceholderText('概念 B 的 concept_id'), 'c2');
+    await user.click(screen.getByRole('button', { name: /查询路径/ }));
+
+    expect(await screen.findByText('JWT 认证')).toBeInTheDocument();
+    expect(screen.getByText('令牌经验')).toBeInTheDocument();
+    expect(screen.getByText('会话安全')).toBeInTheDocument();
+    expect(screen.getByText('路径 1 · 2 跳')).toBeInTheDocument();
+    expect(graphRelatedMock).toHaveBeenCalledWith('c1', 'c2');
+  });
+
+  it('关系图谱：图投影未启用时展示降级说明', async () => {
+    graphRelatedMock.mockResolvedValue({ enabled: false, paths: [] });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+    await user.type(screen.getByPlaceholderText('概念 A 的 concept_id'), 'c1');
+    await user.type(screen.getByPlaceholderText('概念 B 的 concept_id'), 'c2');
+    await user.click(screen.getByRole('button', { name: /查询路径/ }));
+
+    expect(await screen.findByText('图投影未启用或查询失败')).toBeInTheDocument();
+  });
+
+  it('关系图谱：文件影响面展示任务与节点，查询失败时提示', async () => {
+    graphImpactMock.mockResolvedValue({
+      enabled: true,
+      tasks: [
+        {
+          task_id: 'task-abcdef123456',
+          task_status: 'completed',
+          subtask_id: 's1',
+          node_id: 'n1',
+          agent_type: 'CodeAgent',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+    await user.type(screen.getByPlaceholderText('项目内相对路径，如 src/main.py'), 'src/main.py');
+    await user.click(screen.getByRole('button', { name: /查询影响面/ }));
+
+    expect(await screen.findByText('n1')).toBeInTheDocument();
+    expect(screen.getByText('completed')).toBeInTheDocument();
+    expect(graphImpactMock).toHaveBeenCalledWith('src/main.py');
+
+    graphImpactMock.mockRejectedValueOnce({ response: { data: { detail: '图库不可用' } } });
+    await user.click(screen.getByRole('button', { name: /查询影响面/ }));
+    expect(await screen.findByText('图库不可用')).toBeInTheDocument();
+  });
+
+  it('查看详情时拉取最新条目，失败则回退列表数据', async () => {
+    asAdmin();
+    const user = userEvent.setup();
+    articlesMock.mockResolvedValue({ items: [ARTICLE_ITEM], total: 1 });
+    articleGetMock.mockResolvedValueOnce({ ...ARTICLE_ITEM, content: '服务端最新正文' });
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    await screen.findByText('JWT 认证经验');
+    await user.click(screen.getByRole('button', { name: /查\s*看/ }));
+
+    expect(await screen.findByText('服务端最新正文')).toBeInTheDocument();
+    expect(articleGetMock).toHaveBeenCalledWith(ARTICLE_ITEM.id);
+
+    // 详情接口失败时继续展示列表里的正文，不打断阅读
+    articleGetMock.mockRejectedValueOnce(new Error('network'));
+    await user.click(screen.getByRole('button', { name: /查\s*看/ }));
+    expect(await screen.findByText('知识条目正文内容')).toBeInTheDocument();
+  });
+
+  it('关系图谱：概念多跳追溯展示节点、关系与降级说明', async () => {
+    graphTraceMock.mockResolvedValue({
+      enabled: true,
+      concept_id: 'c1',
+      nodes: [
+        { labels: ['Concept'], properties: { concept_id: 'c1', name: 'JWT 认证' } },
+        { labels: ['KnowledgeArticle'], properties: { article_id: 'a1', title: '令牌经验' } },
+      ],
+      relationships: [{ type: 'DESCRIBED_BY', start: 'c1', end: 'a1' }],
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+    // 非管理员看不到重建入口
+    expect(screen.queryByRole('button', { name: /重建图投影/ })).not.toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('concept_id'), 'c1');
+    await user.click(screen.getByRole('button', { name: /追\s*溯/ }));
+
+    expect(await screen.findByText('DESCRIBED_BY')).toBeInTheDocument();
+    expect(screen.getByText('JWT 认证')).toBeInTheDocument();
+    expect(graphTraceMock).toHaveBeenCalledWith('c1');
+
+    graphTraceMock.mockResolvedValueOnce({ enabled: false, nodes: [], relationships: [] });
+    await user.click(screen.getByRole('button', { name: /追\s*溯/ }));
+    expect((await screen.findAllByText('图投影未启用或查询失败')).length).toBeGreaterThan(0);
+  });
+
+  it('关系图谱：项目概念与任务执行血缘查询', async () => {
+    graphProjectMock.mockResolvedValue({
+      enabled: true,
+      concepts: [{ concept_id: 'c1', name: 'JWT 认证', articles: ['a1', 'a2', 'a3', 'a4'] }],
+    });
+    graphTaskMock.mockResolvedValue({
+      enabled: true,
+      task: { task_id: 't1', status: 'completed', runtime_profile: 'pro' },
+      subtasks: [{ subtask_id: 's1', node_id: 'n1', status: 'done', agent_type: 'CodeAgent' }],
+      agents: [{ agent_type: 'CodeAgent' }],
+      files: [{ path: 'src/a.py' }],
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+
+    await user.type(screen.getByPlaceholderText('项目 ID'), 'p1');
+    await user.click(screen.getByRole('button', { name: /查询项目概念/ }));
+    expect(await screen.findByText('c1')).toBeInTheDocument();
+    expect(screen.getByText('+1')).toBeInTheDocument();
+    expect(graphProjectMock).toHaveBeenCalledWith('p1');
+
+    await user.type(screen.getByPlaceholderText('任务 ID'), 't1');
+    await user.click(screen.getByRole('button', { name: /查询任务血缘/ }));
+    expect(await screen.findByText('src/a.py')).toBeInTheDocument();
+    expect(screen.getByText('done')).toBeInTheDocument();
+    expect(graphTaskMock).toHaveBeenCalledWith('t1');
+  });
+
+  it('关系图谱：管理员可重建图投影并展示计数', async () => {
+    asAdmin();
+    graphRebuildMock.mockResolvedValue({
+      enabled: true,
+      concepts: 3,
+      articles: 4,
+      evidence: 5,
+      tasks: 2,
+      subtasks: 6,
+      agents: 1,
+      files: 7,
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+
+    await user.click(screen.getByRole('button', { name: /重建图投影/ }));
+    await user.click(await screen.findByRole('button', { name: /开始重建/ }));
+
+    await waitFor(() => expect(graphRebuildMock).toHaveBeenCalled());
+    expect(await screen.findByText(/概念 3 · 文章 4 · 证据 5/)).toBeInTheDocument();
+  });
+
+  it('关系图谱：节点标签与关系值的空值、数组、数字兜底', async () => {
+    graphTraceMock.mockResolvedValue({
+      enabled: true,
+      nodes: [
+        { labels: [], properties: { path: '/src/a.py' } },
+        { labels: ['留白标签'], properties: { title: '   ' } },
+        { labels: [], properties: { project_id: 42 } },
+        { labels: [], properties: {} },
+        { labels: ['Concept'] },
+        { labels: [], properties: { article_id: 'a1', concept_id: 'c1' } },
+      ],
+      relationships: [{ type: 'REL', start: null, end: ['x', 'y'] }],
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+    await user.type(screen.getByPlaceholderText('concept_id'), 'c1');
+    await user.click(screen.getByRole('button', { name: /追\s*溯/ }));
+
+    expect(await screen.findByText('/src/a.py')).toBeInTheDocument();
+    expect(screen.getByText('留白标签')).toBeInTheDocument();
+    expect(screen.getByText('42')).toBeInTheDocument();
+    expect(screen.getAllByText('节点').length).toBeGreaterThan(0);
+    expect(screen.getByText('Concept')).toBeInTheDocument();
+    expect(screen.getByText('c1')).toBeInTheDocument();
+    // 关系表里 start=null 显示 '-'，end 为数组时用逗号拼接
+    expect(screen.getByText('-')).toBeInTheDocument();
+    expect(screen.getByText('x, y')).toBeInTheDocument();
+  });
+
+  it('关系图谱：空结果与未启用时展示各卡片空态', async () => {
+    graphTraceMock.mockResolvedValue({ enabled: true, nodes: [], relationships: [] });
+    graphRelatedMock.mockResolvedValue({ enabled: true, paths: [] });
+    graphProjectMock.mockResolvedValue({ enabled: false, concepts: [] });
+    graphTaskMock.mockResolvedValue({ enabled: true, task: null, subtasks: [], files: [] });
+    graphImpactMock.mockResolvedValue({ enabled: false, tasks: [] });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+
+    await user.type(screen.getByPlaceholderText('concept_id'), 'c1');
+    await user.click(screen.getByRole('button', { name: /追\s*溯/ }));
+    expect(
+      await screen.findByText('图中没有该概念（未投影或 concept_id 不正确）'),
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('概念 A 的 concept_id'), 'c1');
+    await user.type(screen.getByPlaceholderText('概念 B 的 concept_id'), 'c2');
+    await user.click(screen.getByRole('button', { name: /查询路径/ }));
+    expect(await screen.findByText('两个概念之间没有可达路径')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('项目 ID'), 'p1');
+    await user.click(screen.getByRole('button', { name: /查询项目概念/ }));
+    expect(await screen.findByText('图投影未启用或查询失败')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('任务 ID'), 't1');
+    await user.click(screen.getByRole('button', { name: /查询任务血缘/ }));
+    expect(
+      await screen.findByText('图中没有该任务（未投影、已被清理或不属于当前账号）'),
+    ).toBeInTheDocument();
+
+    // 任务存在但没有触及文件时展示"无"
+    graphTaskMock.mockResolvedValueOnce({
+      enabled: true,
+      task: { task_id: 't1', status: 'completed', runtime_profile: '' },
+      subtasks: [],
+      files: [],
+    });
+    await user.click(screen.getByRole('button', { name: /查询任务血缘/ }));
+    expect(await screen.findByText('触及文件：')).toBeInTheDocument();
+    expect(screen.getByText('无')).toBeInTheDocument();
+
+    // 图投影未启用时任务血缘卡片降级为提示
+    graphTaskMock.mockResolvedValueOnce({ enabled: false, task: null, subtasks: [], files: [] });
+    await user.click(screen.getByRole('button', { name: /查询任务血缘/ }));
+    await waitFor(() =>
+      expect(screen.getAllByText('图投影未启用或查询失败').length).toBeGreaterThanOrEqual(2),
+    );
+
+    await user.type(screen.getByPlaceholderText('项目内相对路径，如 src/main.py'), 'src/a.py');
+    await user.click(screen.getByRole('button', { name: /查询影响面/ }));
+    await waitFor(() =>
+      expect(screen.getAllByText('图投影未启用或查询失败').length).toBeGreaterThanOrEqual(3),
+    );
+  });
+
+  it('关系图谱：项目概念与文件影响面缺省字段兜底展示', async () => {
+    graphProjectMock.mockResolvedValue({
+      enabled: true,
+      concepts: [{ concept_id: 'c9', name: '', articles: undefined }],
+    });
+    graphImpactMock.mockResolvedValue({
+      enabled: true,
+      tasks: [
+        {
+          task_id: 'task-abcdef1234',
+          task_status: '',
+          subtask_id: 'subtask-abcdef',
+          node_id: '',
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+    await user.type(screen.getByPlaceholderText('项目 ID'), 'p1');
+    await user.click(screen.getByRole('button', { name: /查询项目概念/ }));
+
+    // 名称为空时退回 concept_id，知识来源缺省显示"无"
+    expect((await screen.findAllByText('c9')).length).toBeGreaterThan(0);
+    expect(screen.getByText('无')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('项目内相对路径，如 src/main.py'), 'src/a.py');
+    await user.click(screen.getByRole('button', { name: /查询影响面/ }));
+
+    expect(await screen.findByText('-')).toBeInTheDocument();
+    expect(screen.getByText('subtask-')).toBeInTheDocument();
+  });
+
+  it('关系图谱：必填校验与各查询失败时的兜底提示', async () => {
+    asAdmin();
+    graphTraceMock.mockRejectedValue(new Error('trace'));
+    graphRelatedMock.mockRejectedValue(new Error('related'));
+    graphProjectMock.mockRejectedValue(new Error('project'));
+    graphTaskMock.mockRejectedValue(new Error('task'));
+    graphImpactMock.mockRejectedValue(new Error('impact'));
+    graphRebuildMock.mockRejectedValue(new Error('rebuild'));
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+
+    await user.click(screen.getByRole('button', { name: /追\s*溯/ }));
+    expect(await screen.findByText('请填写 concept_id')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('concept_id'), 'c1');
+    await user.click(screen.getByRole('button', { name: /追\s*溯/ }));
+    expect(await screen.findByText('概念追溯失败')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /查询路径/ }));
+    expect(await screen.findByText('请填写两个概念的 ID')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('概念 A 的 concept_id'), 'c1');
+    await user.type(screen.getByPlaceholderText('概念 B 的 concept_id'), 'c2');
+    await user.click(screen.getByRole('button', { name: /查询路径/ }));
+    expect(await screen.findByText('关联路径查询失败')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /查询项目概念/ }));
+    expect(await screen.findByText('请填写项目 ID')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('项目 ID'), 'p1');
+    await user.click(screen.getByRole('button', { name: /查询项目概念/ }));
+    expect(await screen.findByText('项目概念查询失败')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /查询任务血缘/ }));
+    expect(await screen.findByText('请填写任务 ID')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('任务 ID'), 't1');
+    await user.click(screen.getByRole('button', { name: /查询任务血缘/ }));
+    expect(await screen.findByText('任务血缘查询失败')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /查询影响面/ }));
+    expect(await screen.findByText('请填写文件路径')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('项目内相对路径，如 src/main.py'), 'src/a.py');
+    await user.click(screen.getByRole('button', { name: /查询影响面/ }));
+    expect(await screen.findByText('文件影响面查询失败')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /重建图投影/ }));
+    await user.click(screen.getByRole('button', { name: /开始重建/ }));
+    expect(await screen.findByText('重建图投影失败')).toBeInTheDocument();
+  });
+
+  it('关系图谱重建：未启用与缺省计数分别降级展示', async () => {
+    asAdmin();
+    graphRebuildMock
+      .mockResolvedValueOnce({ enabled: false })
+      .mockResolvedValueOnce({ enabled: true });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('关系图谱 (Neo4j)'));
+
+    await user.click(screen.getByRole('button', { name: /重建图投影/ }));
+    await user.click(screen.getByRole('button', { name: /开始重建/ }));
+    expect((await screen.findAllByText('图投影未启用，未执行重建')).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole('button', { name: /重建图投影/ }));
+    await user.click(screen.getByRole('button', { name: /开始重建/ }));
+    expect(
+      await screen.findByText('图投影已重建：0 个概念 / 0 个任务 / 0 个文件'),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/重建完成：概念 0 · 文章 0 · 证据 0/)).toBeInTheDocument();
+  });
+
+  it('质量检测：扫描不完整时提示上限、空重复与空样例，并支持切换扫描条数', async () => {
+    qualityMock
+      .mockResolvedValueOnce({
+        total: 10,
+        scanned: 3,
+        scan_limit: 100,
+        flagged: 0,
+        issue_counts: {},
+        duplicates: [],
+        samples: [],
+        generated_at: '2026-12-11T02:00:00Z',
+      })
+      .mockResolvedValueOnce({
+        total: 3,
+        scanned: 3,
+        scan_limit: 100,
+        flagged: 1,
+        issue_counts: { duplicate: 1 },
+        duplicates: [{ content_hash: 'abcdef1234567890', count: 2, article_ids: ['a1'] }],
+        samples: [{ id: 'a1', title: '', issues: ['duplicate', 'unknown_issue'] }],
+        generated_at: '2026-12-11T02:00:00Z',
+      });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('质量检测'));
+    expect(await screen.findByText(/本次只统计了最近 3 条/)).toBeInTheDocument();
+    expect(screen.getByText('未发现重复内容')).toBeInTheDocument();
+    expect(screen.getByText('扫描范围内未发现问题')).toBeInTheDocument();
+    expect(qualityMock).toHaveBeenCalledWith(500);
+
+    await user.click(screen.getByRole('combobox'));
+    await user.click(await screen.findByText('扫描 100 条'));
+    await user.click(screen.getByRole('button', { name: /开始检测/ }));
+    await waitFor(() => expect(qualityMock).toHaveBeenLastCalledWith(100));
+
+    expect(await screen.findByText('abcdef123456...')).toBeInTheDocument();
+    expect(screen.getByText('(无标题)')).toBeInTheDocument();
+    expect(screen.getByText('unknown_issue')).toBeInTheDocument();
+    expect(screen.queryByText(/本次只统计了最近/)).not.toBeInTheDocument();
+  });
+
+  it('质量检测接口失败时提示', async () => {
+    qualityMock.mockRejectedValue(new Error('quality'));
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('质量检测'));
+    expect(await screen.findByText('获取知识质量报告失败')).toBeInTheDocument();
+  });
+
+  it('加载更多条目失败时提示且保留已加载条目', async () => {
+    articlesMock
+      .mockResolvedValueOnce({ items: [ARTICLE_ITEM], total: 3 })
+      .mockRejectedValueOnce(new Error('more'));
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (3)'));
+    await user.click(await screen.findByRole('button', { name: /加载更多/ }));
+
+    expect(await screen.findByText('加载更多知识条目失败')).toBeInTheDocument();
+    expect(screen.getByText('JWT 认证经验')).toBeInTheDocument();
+    expect(articlesMock).toHaveBeenLastCalledWith(1, 200);
+  });
+
+  it('加载更多返回缺省字段时使用空数组与 0 兜底', async () => {
+    articlesMock
+      .mockResolvedValueOnce({ items: [ARTICLE_ITEM], total: 3 })
+      .mockResolvedValueOnce({});
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (3)'));
+    await user.click(await screen.findByRole('button', { name: /加载更多/ }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /加载更多/ })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText('JWT 认证经验')).toBeInTheDocument();
+    expect(await screen.findByText(/整理知识 \(0\)/)).toBeInTheDocument();
+  });
+
+  it('共享：项目可见时按项目提交并回填缺省可见性', async () => {
+    // teams 缺省 items，projects 提供可选项；条目缺省 visibility / project_id
+    teamListMock.mockResolvedValue({});
+    projectListMock.mockResolvedValue({ items: [{ id: 'p9', name: '项目九' }], total: 1 });
+    articlesMock.mockResolvedValue({
+      items: [{ ...ARTICLE_ITEM, visibility: undefined, project_id: undefined, team_id: 't9' }],
+      total: 1,
+    });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    expect(await screen.findByText('JWT 认证经验')).toBeInTheDocument();
+    expect(screen.getByText('私有')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /共\s*享/ }));
+    await user.click(await screen.findByText('私有：仅自己可见'));
+    await user.click(await screen.findByText('项目可见：项目成员可读'));
+
+    const combos = screen.getAllByRole('combobox');
+    await user.click(combos[combos.length - 1]);
+    await user.click(await screen.findByText('项目九'));
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }));
+
+    await waitFor(() =>
+      expect(articleVisibilityMock).toHaveBeenCalledWith('a1', {
+        visibility: 'project',
+        project_id: 'p9',
+        team_id: null,
+      }),
+    );
+    expect(await screen.findByText('可见范围已更新')).toBeInTheDocument();
+  });
+
+  it('未加入团队时共享给团队被校验拦截并给出提示', async () => {
+    meMock.mockResolvedValue({ id: 'u1', role: 'user' });
+    // 项目列表缺省 items 字段，走空数组兜底
+    projectListMock.mockResolvedValue({});
+    teamListMock.mockResolvedValue({
+      items: [{ id: 't1', name: '研发部', description: '', member_count: 3 }],
+    });
+    articlesMock.mockResolvedValue({ items: [ARTICLE_ITEM], total: 1 });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    await user.click(await screen.findByRole('button', { name: /共\s*享/ }));
+    await user.click(await screen.findByText('私有：仅自己可见'));
+    await user.click(await screen.findByText('团队可见：同团队成员可读'));
+
+    expect(
+      await screen.findByText('你尚未加入任何团队，请联系管理员分配后再共享'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }));
+    expect(await screen.findByText('请选择团队')).toBeInTheDocument();
+    expect(articleVisibilityMock).not.toHaveBeenCalled();
+  });
+
+  it('共享依赖拉取失败时仍可保存，失败信息缺省时用兜底文案', async () => {
+    teamListMock.mockRejectedValue(new Error('team'));
+    projectListMock.mockRejectedValue(new Error('project'));
+    articleVisibilityMock.mockRejectedValue(new Error('visibility'));
+    articlesMock.mockResolvedValue({ items: [ARTICLE_ITEM], total: 1 });
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    await user.click(screen.getByRole('button', { name: /共\s*享/ }));
+    await user.click(screen.getByRole('button', { name: /保\s*存/ }));
+
+    expect(await screen.findByText('更新可见范围失败')).toBeInTheDocument();
+
+    // 项目列表为空时下拉给出空提示
+    await user.click(screen.getByText('私有：仅自己可见'));
+    await user.click(await screen.findByText('项目可见：项目成员可读'));
+    const combos = screen.getAllByRole('combobox');
+    await user.click(combos[combos.length - 1]);
+    expect(await screen.findByText('没有可用项目')).toBeInTheDocument();
+  });
+
+  it('条目与详情缺省可见性、领域与标签时按私有渲染', async () => {
+    const plainArticle = {
+      ...ARTICLE_ITEM,
+      visibility: undefined,
+      domain: undefined,
+      tags: undefined,
+      content: '缺省字段正文',
+    };
+    articlesMock.mockResolvedValue({ items: [plainArticle], total: 1 });
+    articleGetMock.mockResolvedValue(plainArticle);
+    const user = userEvent.setup();
+    renderKnowledge();
+
+    await user.click(await screen.findByText('知识库 (LLMWiki) · 整理知识 (1)'));
+    expect(await screen.findByText('JWT 认证经验')).toBeInTheDocument();
+    expect(screen.getByText('私有')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /查\s*看/ }));
+    expect(await screen.findByText('缺省字段正文')).toBeInTheDocument();
+    expect(screen.getAllByText('私有').length).toBeGreaterThan(1);
   });
 });

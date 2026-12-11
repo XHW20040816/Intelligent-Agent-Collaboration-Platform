@@ -8,7 +8,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import { messageApi } from '../api';
+import { fetchAllPages, messageApi } from '../api';
 import type { Message } from '../types';
 import GroupChat from '../components/GroupChat';
 
@@ -87,7 +87,10 @@ export default function MessagesPage() {
   const fetchMessages = async (sessionId?: string) => {
     setLoading(true);
     try {
-      const data = await messageApi.list(sessionId || undefined);
+      // 后端按页返回数组、没有 total：逐页拉全，避免只看得到最近 50 条
+      const data = await fetchAllPages<Message>((page, size) =>
+        messageApi.list(sessionId || undefined, page, size),
+      );
       setMessages(data);
     } catch {
       setMessages([]);

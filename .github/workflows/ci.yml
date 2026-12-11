@@ -54,7 +54,10 @@ jobs:
         working-directory: iacp/backend
         run: |
           pip install ruff==0.8.4
-          ruff check app scripts tests tests_ops
+          # ../scripts 是仓库级实验/运维脚本（意图评测、IaC 校验等），
+          # ../agents 是独立镜像（iacp-agents）的单进程智能体代码；
+          # 三层都过同一份 ruff.toml，避免 agents 成为静态检查的盲区。
+          ruff check app scripts tests tests_ops ../scripts ../agents
       - name: 安全扫描（bandit 中高危）
         working-directory: iacp/backend
         # 只拦住 MEDIUM 及以上：LOW（如 subprocess 用相对路径）在本项目里是
@@ -97,7 +100,7 @@ jobs:
       - name: 单元测试（含覆盖率门禁）
         working-directory: iacp/backend
         # --cov-branch：只统计行覆盖时，"if 分支只走过一半"完全不可见；
-        # 门槛 98 是实测 99%（195/4940 半分支）下沿留出的余量，只升不降。
+        # 门槛 98 是实测 99%（194/4960 半分支）下沿留出的余量，只升不降。
         run: >-
           python -m pytest tests --cov=app --cov-branch --cov-report=term
           --cov-report=xml:coverage.xml --cov-fail-under=${{ vars.COV_FAIL_UNDER || 98 }}
@@ -128,6 +131,11 @@ jobs:
       - name: ESLint
         working-directory: iacp/frontend
         run: npm run lint
+      - name: 测试代码类型检查
+        working-directory: iacp/frontend
+        # 主 tsconfig 排除了 *.test.tsx，测试代码此前没有任何类型门禁；
+        # tsconfig.test.json 把测试目录纳入（lib 放到 ES2022，types 含 vitest 全局）
+        run: npm run typecheck:test
       - name: 组件测试（含覆盖率门禁）
         working-directory: iacp/frontend
         run: npm run test:coverage

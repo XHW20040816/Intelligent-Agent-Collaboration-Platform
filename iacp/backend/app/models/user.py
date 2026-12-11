@@ -17,3 +17,6 @@ class User(Base, TimestampMixin):
     # 中间件比对不一致即 401。否则改密后旧 access token 仍能用满 15 分钟，
     # 与被禁用账号"立即失效"的行为不一致。
     token_version = Column(Integer, nullable=False, default=0, server_default="0")
+    # 所属团队：知识条目 visibility=team 时按此判定可见范围。
+    # 与 role 解耦——角色变更不应改变历史条目的共享范围。
+    team_id = Column(String, nullable=True, index=True)

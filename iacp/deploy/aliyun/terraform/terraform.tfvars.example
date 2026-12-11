@@ -12,8 +12,8 @@ rds_storage_gb    = 50
 rds_database      = "iacp"
 rds_account       = "iacp"
 
-# Tair 规格：以控制台/DescribeInstanceClasses 为准
-redis_instance_type = "redis.m-g6.2xlarge"
+# Tair 规格：以控制台/DescribeInstanceClasses 为准（产品类型固定为 Redis）
+redis_instance_class = "redis.m-g6.2xlarge"
 
 oss_bucket_name = "iacp-artifacts-<你的账号后缀>"
 nas_storage_gb  = 100

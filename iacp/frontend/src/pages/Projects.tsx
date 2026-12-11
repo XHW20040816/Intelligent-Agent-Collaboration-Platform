@@ -15,6 +15,9 @@ import {
   Col,
   Alert,
   Progress,
+  Divider,
+  Select,
+  Form,
 } from 'antd';
 import {
   ReloadOutlined,
@@ -28,13 +31,23 @@ import {
   CodeOutlined,
   ExperimentOutlined,
   ToolOutlined,
+  SwapOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import type { UploadProps } from 'antd';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router-dom';
-import { projectApi, executionApi, uploadApi, CHUNKED_UPLOAD_THRESHOLD } from '../api';
-import type { Project, FileInfo } from '../types';
+import {
+  projectApi,
+  executionApi,
+  uploadApi,
+  userApi,
+  tokenStore,
+  fetchAllPages,
+  CHUNKED_UPLOAD_THRESHOLD,
+} from '../api';
+import type { PlatformUser } from '../api';
+import type { Project, FileInfo, ProjectAclItem } from '../types';
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -104,12 +117,36 @@ export default function Projects() {
   const uploadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // 分片上传的中止控制器：取消按钮触发 abort，会话保留可续传
   const abortRef = useRef<AbortController | null>(null);
+  // 当前分片会话 id 与"放弃清理"标记：取消默认保留断点，放弃才删服务端会话
+  const activeSessionRef = useRef('');
+  const discardRef = useRef(false);
   const navigate = useNavigate();
   const { message } = App.useApp();
 
   const [editingName, setEditingName] = useState<{ id: string; name: string } | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [repairing, setRepairing] = useState(false);
+
+  // 项目资源级 ACL（只读）与所有权转交
+  const [aclItems, setAclItems] = useState<ProjectAclItem[] | null>(null);
+  const [aclLoading, setAclLoading] = useState(false);
+  const [aclError, setAclError] = useState('');
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferTarget, setTransferTarget] = useState('');
+  const [transferUsers, setTransferUsers] = useState<PlatformUser[]>([]);
+  const [transferLoading, setTransferLoading] = useState(false);
+
+  // ACL 写入：授权（用户/角色 + 可选过期时间）与撤销
+  const [aclGrantOpen, setAclGrantOpen] = useState(false);
+  const [aclGrantType, setAclGrantType] = useState<'user' | 'role'>('user');
+  const [aclGrantGrantee, setAclGrantGrantee] = useState('');
+  const [aclGrantPerm, setAclGrantPerm] = useState('read');
+  const [aclGrantExpires, setAclGrantExpires] = useState('');
+  const [aclGrantUsers, setAclGrantUsers] = useState<PlatformUser[]>([]);
+  const [aclGrantRoles, setAclGrantRoles] = useState<
+    { name: string; label: string; builtin: boolean }[]
+  >([]);
+  const [aclGrantLoading, setAclGrantLoading] = useState(false);
 
   // 修复编译未通过：只重跑产出坏文件的节点，不重跑已跑对的
   const handleRepairBroken = async (taskId?: string) => {
@@ -158,8 +195,7 @@ export default function Projects() {
 
   const fetchProjects = useCallback(() => {
     setLoading(true);
-    projectApi
-      .list(1, 200)
+    fetchAllPages<Project>((page, size) => projectApi.list(page, size))
       .then(setProjects)
       .catch(() => message.error('加载项目列表失败'))
       .finally(() => setLoading(false));
@@ -179,6 +215,7 @@ export default function Projects() {
     /* v8 ignore next 2 */
     if (pendingFiles.length === 0) return;
     setUploading(true);
+    discardRef.current = false;
     const name = projectName.trim() || undefined;
     try {
       // 超阈值的文件逐个走分片通道（顺序队列，每个文件有独立进度），
@@ -193,6 +230,10 @@ export default function Projects() {
           const result = await uploadApi.chunkedUpload(file, {
             onProgress: (received, total) => setChunkProgress({ received, total }),
             signal: controller.signal,
+            // 会话建立后记下 id：点「放弃并清理」时用它调服务端 abort
+            onSession: (sessionId) => {
+              activeSessionRef.current = sessionId;
+            },
           });
           setChunkProgress(null);
           const prefix = result.resumed ? '续传完成：' : '';
@@ -201,12 +242,16 @@ export default function Projects() {
           );
         } catch (err) {
           setChunkProgress(null);
-          // 用户主动取消：会话已留在服务端与 localStorage，重选同一文件可续传
+          // 用户主动取消：默认保留会话以便续传；「放弃并清理」则连服务端分片一起删
           const aborted =
             (err as { code?: string; name?: string })?.code === 'ERR_CANCELED' ||
             (err as { name?: string })?.name === 'AbortError';
           if (aborted) {
-            message.info('分片上传已取消，重新选择同一文件可从断点续传');
+            message.info(
+              discardRef.current
+                ? '已放弃本次上传并清理服务端分片'
+                : '分片上传已取消，重新选择同一文件可从断点续传',
+            );
             canceled = true;
             break;
           }
@@ -230,8 +275,23 @@ export default function Projects() {
     } catch {
       message.error('上传失败：大文件中断后重新选择同一文件可从断点续传');
     } finally {
+      activeSessionRef.current = '';
       setChunkProgress(null);
       setUploading(false);
+    }
+  };
+
+  /** 放弃本次分片上传：中断本地请求并删除服务端会话，本地断点记录由 api 层清理 */
+  const handleDiscardUpload = async () => {
+    const sessionId = activeSessionRef.current;
+    discardRef.current = true;
+    abortRef.current?.abort();
+    if (!sessionId) return;
+    try {
+      await uploadApi.abort(sessionId);
+    } catch {
+      // 服务端清理失败不阻塞本地取消：过期会话由后端定期回收
+      message.warning('服务端分片清理失败，会话将在过期后自动回收');
     }
   };
 
@@ -263,7 +323,126 @@ export default function Projects() {
 
   const showDetail = (project: Project) => {
     setSelected(project);
+    // 授权列表按需加载，避免每次看详情都多打一次可能 403 的请求
+    setAclItems(null);
+    setAclError('');
     setDetailOpen(true);
+  };
+
+  const loadAcl = async (id: string) => {
+    setAclLoading(true);
+    setAclError('');
+    try {
+      const data = await projectApi.acl(id);
+      setAclItems(data.items || []);
+    } catch (e: unknown) {
+      const status = (e as { response?: { status?: number } })?.response?.status;
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setAclItems(null);
+      setAclError(
+        status === 403
+          ? '仅所有者、管理员或被授予 manage 权限的成员可查看授权'
+          : detail || '加载授权列表失败',
+      );
+    } finally {
+      setAclLoading(false);
+    }
+  };
+
+  const openTransfer = (project: Project) => {
+    setSelected(project);
+    setTransferTarget('');
+    setTransferUsers([]);
+    setTransferOpen(true);
+    // 只有管理员能列出全部用户；普通所有者改为手填对方用户 ID
+    if (tokenStore.getUser()?.role === 'admin') {
+      userApi
+        .list(1, 100)
+        .then((data) => setTransferUsers((data.items || []).filter((u) => u.status === 'active')))
+        .catch(() => setTransferUsers([]));
+    }
+  };
+
+  const openAclGrant = (project: Project) => {
+    setSelected(project);
+    setAclGrantOpen(true);
+    setAclGrantType('user');
+    setAclGrantGrantee('');
+    setAclGrantPerm('read');
+    setAclGrantExpires('');
+    setAclGrantUsers([]);
+    setAclGrantRoles([]);
+    // 管理员可下拉选择用户/角色；普通所有者手填 ID（后端会校验存在性）
+    if (tokenStore.getUser()?.role === 'admin') {
+      userApi
+        .list(1, 100)
+        .then((data) => setAclGrantUsers((data.items || []).filter((u) => u.status === 'active')))
+        .catch(() => setAclGrantUsers([]));
+      userApi
+        .roles()
+        .then((data) => setAclGrantRoles(data.items || []))
+        .catch(() => setAclGrantRoles([]));
+    }
+  };
+
+  const handleGrantAcl = async () => {
+    if (!selected) return;
+    const grantee = aclGrantGrantee.trim();
+    if (!grantee) {
+      message.warning('请选择或填写被授权方');
+      return;
+    }
+    setAclGrantLoading(true);
+    try {
+      await projectApi.grantAcl(selected.id, {
+        grantee_type: aclGrantType,
+        grantee_id: grantee,
+        perm: aclGrantPerm,
+        expires_at: aclGrantExpires ? new Date(aclGrantExpires).toISOString() : null,
+      });
+      message.success('授权已添加');
+      setAclGrantOpen(false);
+      await loadAcl(selected.id);
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      message.error(detail || '添加授权失败');
+    } finally {
+      setAclGrantLoading(false);
+    }
+  };
+
+  const handleRevokeAcl = async (aclId: string) => {
+    if (!selected) return;
+    try {
+      await projectApi.revokeAcl(selected.id, aclId);
+      message.success('授权已撤销');
+      await loadAcl(selected.id);
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      message.error(detail || '撤销授权失败');
+    }
+  };
+
+  const handleTransfer = async () => {
+    if (!selected) return;
+    const target = transferTarget.trim();
+    if (!target) {
+      message.warning('请选择或填写目标用户');
+      return;
+    }
+    setTransferLoading(true);
+    try {
+      await projectApi.transfer(selected.id, target);
+      message.success('项目已转交，所有权已移交给目标用户');
+      setTransferOpen(false);
+      setDetailOpen(false);
+      fetchProjects();
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      message.error(detail || '转交失败');
+    } finally {
+      setTransferLoading(false);
+    }
   };
 
   const handleRename = async () => {
@@ -557,6 +736,9 @@ export default function Projects() {
               <Button size="small" danger onClick={() => abortRef.current?.abort()}>
                 取消上传
               </Button>
+              <Button size="small" onClick={handleDiscardUpload}>
+                放弃并清理
+              </Button>
             </Space>
           </div>
         )}
@@ -625,6 +807,14 @@ export default function Projects() {
                 onClick={() => handleVerify(selected.id)}
               >
                 重新验证
+              </Button>
+              <Button
+                size="small"
+                icon={<SwapOutlined />}
+                style={{ marginLeft: 8 }}
+                onClick={() => openTransfer(selected)}
+              >
+                转交
               </Button>
             </Typography.Paragraph>
 
@@ -728,8 +918,219 @@ export default function Projects() {
               pagination={false}
               style={{ marginTop: 8 }}
             />
+
+            {/* 资源级 ACL：只读展示，授权/撤销仍按 API 走 */}
+            <Divider plain style={{ margin: '16px 0 8px' }}>
+              项目访问授权 (ACL)
+            </Divider>
+            <Space wrap style={{ marginBottom: 8 }}>
+              <Button size="small" loading={aclLoading} onClick={() => loadAcl(selected.id)}>
+                {aclItems === null ? '加载授权列表' : '刷新授权列表'}
+              </Button>
+              <Button size="small" onClick={() => openAclGrant(selected)}>
+                新增授权
+              </Button>
+              {aclError && (
+                <Typography.Text type="danger" style={{ fontSize: 12 }}>
+                  {aclError}
+                </Typography.Text>
+              )}
+            </Space>
+            {aclItems !== null &&
+              (aclItems.length === 0 ? (
+                <Typography.Text type="secondary">
+                  暂无额外授权：owner 与管理员始终可访问该项目
+                </Typography.Text>
+              ) : (
+                <Table
+                  dataSource={aclItems}
+                  rowKey="id"
+                  size="small"
+                  pagination={false}
+                  columns={[
+                    {
+                      title: '类型',
+                      dataIndex: 'grantee_type',
+                      key: 'grantee_type',
+                      width: 80,
+                      render: (v: string) => (
+                        <Tag color={v === 'role' ? 'purple' : 'blue'}>
+                          {v === 'role' ? '角色' : '用户'}
+                        </Tag>
+                      ),
+                    },
+                    { title: '被授权方', dataIndex: 'grantee_id', key: 'grantee_id' },
+                    {
+                      title: '权限',
+                      dataIndex: 'perm',
+                      key: 'perm',
+                      width: 90,
+                      render: (v: string) => (
+                        <Tag color={v === 'manage' ? 'red' : v === 'write' ? 'orange' : 'green'}>
+                          {v}
+                        </Tag>
+                      ),
+                    },
+                    {
+                      title: '过期时间',
+                      dataIndex: 'expires_at',
+                      key: 'expires_at',
+                      width: 150,
+                      render: (v: string) => (v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '长期有效'),
+                    },
+                    {
+                      title: '操作',
+                      key: 'actions',
+                      width: 80,
+                      render: (_: unknown, row: ProjectAclItem) => (
+                        <Popconfirm
+                          title={`撤销 ${row.grantee_id} 的 ${row.perm} 授权？`}
+                          onConfirm={() => handleRevokeAcl(row.id)}
+                          okText="确认"
+                          cancelText="取消"
+                        >
+                          <Button type="link" size="small" danger>
+                            撤销
+                          </Button>
+                        </Popconfirm>
+                      ),
+                    },
+                  ]}
+                />
+              ))}
           </>
         )}
+      </Modal>
+
+      {/* 转交所有权：有排队/执行中的任务时后端 409，需先完成或取消 */}
+      <Modal
+        title="转交项目"
+        open={transferOpen}
+        onOk={handleTransfer}
+        confirmLoading={transferLoading}
+        onCancel={() => setTransferOpen(false)}
+        okText="确认转交"
+        cancelText="取消"
+        okButtonProps={{ danger: true }}
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message="转交后你将失去该项目的管理权"
+          description="目标用户需为启用状态；若项目有排队或执行中的任务，需先完成或取消后再转交。"
+        />
+        <Form layout="vertical">
+          <Form.Item label="目标用户" required>
+            {transferUsers.length > 0 ? (
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择目标用户"
+                value={transferTarget || undefined}
+                onChange={setTransferTarget}
+                options={transferUsers.map((u) => ({
+                  value: u.id,
+                  label: `${u.nickname || u.username}（${u.username}）`,
+                }))}
+              />
+            ) : (
+              <Input
+                placeholder="填写目标用户 ID"
+                value={transferTarget}
+                onChange={(e) => setTransferTarget(e.target.value)}
+              />
+            )}
+          </Form.Item>
+          {transferUsers.length === 0 && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              非管理员无法列出全部用户，请填写对方的用户 ID；管理员会直接看到用户下拉列表。
+            </Typography.Text>
+          )}
+        </Form>
+      </Modal>
+
+      {/* 新增授权：owner/管理员可写，后端会校验被授权用户或角色是否存在 */}
+      <Modal
+        title="新增项目授权"
+        open={aclGrantOpen}
+        onOk={handleGrantAcl}
+        confirmLoading={aclGrantLoading}
+        onCancel={() => setAclGrantOpen(false)}
+        okText="授权"
+        cancelText="取消"
+      >
+        <Form layout="vertical">
+          <Form.Item label="授权对象类型">
+            <Select
+              value={aclGrantType}
+              onChange={(value: 'user' | 'role') => {
+                setAclGrantType(value);
+                setAclGrantGrantee('');
+              }}
+              options={[
+                { value: 'user', label: '用户' },
+                { value: 'role', label: '角色' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label={aclGrantType === 'user' ? '用户' : '角色'} required>
+            {aclGrantType === 'user' && aclGrantUsers.length > 0 ? (
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择用户"
+                value={aclGrantGrantee || undefined}
+                onChange={setAclGrantGrantee}
+                options={aclGrantUsers.map((u) => ({
+                  value: u.id,
+                  label: `${u.nickname || u.username}（${u.username}）`,
+                }))}
+              />
+            ) : aclGrantType === 'role' && aclGrantRoles.length > 0 ? (
+              <Select
+                showSearch
+                optionFilterProp="label"
+                placeholder="选择角色"
+                value={aclGrantGrantee || undefined}
+                onChange={setAclGrantGrantee}
+                options={aclGrantRoles.map((r) => ({
+                  value: r.name,
+                  label: `${r.label || r.name}（${r.name}）`,
+                }))}
+              />
+            ) : (
+              <Input
+                placeholder={aclGrantType === 'user' ? '目标用户 ID' : '角色标识，如 reviewer'}
+                value={aclGrantGrantee}
+                onChange={(e) => setAclGrantGrantee(e.target.value)}
+              />
+            )}
+          </Form.Item>
+          <Form.Item label="权限">
+            <Select
+              value={aclGrantPerm}
+              onChange={setAclGrantPerm}
+              options={[
+                { value: 'read', label: 'read · 只读' },
+                { value: 'write', label: 'write · 读写' },
+                { value: 'manage', label: 'manage · 可管理授权' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label="过期时间（留空为长期）">
+            <Input
+              type="datetime-local"
+              value={aclGrantExpires}
+              onChange={(e) => setAclGrantExpires(e.target.value)}
+            />
+          </Form.Item>
+          {(aclGrantType === 'user' ? aclGrantUsers.length === 0 : aclGrantRoles.length === 0) && (
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              非管理员无法列出全部用户/角色，请填写用户 ID 或角色标识；后端会校验其是否存在。
+            </Typography.Text>
+          )}
+        </Form>
       </Modal>
     </>
   );

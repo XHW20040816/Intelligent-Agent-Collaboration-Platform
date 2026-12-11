@@ -164,7 +164,7 @@ async def test_neo4j_worker_dispatches_task_topic(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_intent_context_includes_graph_layer(monkeypatch):
-    async def fake_query(user_input, db, top_k=5, owner_id=None):
+    async def fake_query(user_input, db, top_k=5, owner_id=None, scope=None):
         return {
             "concepts": [{"id": "c-1", "name": "登录"}],
             "articles": [],

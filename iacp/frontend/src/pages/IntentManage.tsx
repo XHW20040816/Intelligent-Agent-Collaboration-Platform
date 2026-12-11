@@ -14,7 +14,7 @@ import {
 import { ReloadOutlined, DeleteOutlined, EyeOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import { intentApi } from '../api';
+import { fetchAllPages, intentApi } from '../api';
 import type { Intent } from '../types';
 
 const INTENT_TYPE_LABELS: Record<string, string> = {
@@ -34,8 +34,7 @@ export default function IntentManage() {
 
   const fetchIntents = useCallback(() => {
     setLoading(true);
-    intentApi
-      .list(1, 200)
+    fetchAllPages<Intent>((page, size) => intentApi.list(page, size))
       .then(setIntents)
       .catch(() => message.error('加载意图列表失败'))
       .finally(() => setLoading(false));

@@ -950,6 +950,11 @@ async def test_user_service_queries(db):
 
     user = await _make_user(db)
     try:
+        # q 同时匹配用户名/昵称/邮箱，且不影响原有分页
+        matched = await user_service.list_users(db, page=1, page_size=5, q=user.username)
+        assert any(item["id"] == user.id for item in matched["items"])
+        empty = await user_service.list_users(db, page=1, page_size=5, q="no-such-user-xyz")
+        assert empty["items"] == []
         detail = await user_service.get_user(db, user.id)
         assert detail["id"] == user.id
         with pytest.raises(HTTPException) as exc:

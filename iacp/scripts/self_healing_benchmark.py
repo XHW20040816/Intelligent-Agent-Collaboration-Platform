@@ -23,8 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 os.environ.setdefault("REDIS_URL", "redis://127.0.0.1:6380/15")
 
-from app.core.experiment_stats import mcnemar_exact, wilson_interval
-from app.core.self_healing import self_healing_execute
+# sys.path / 环境变量必须先就位，再导入 app.*（否则脱离 backend 目录直接跑会失败）
+from app.core.experiment_stats import mcnemar_exact, wilson_interval  # noqa: E402
+from app.core.self_healing import self_healing_execute  # noqa: E402
 
 
 async def run() -> dict:

@@ -1,0 +1,130 @@
+{
+  "ie-01": [
+    {
+      "intent_type": "code_generation",
+      "target_description": "实现带邮箱校验的用户注册接口",
+      "requirements": ["POST /api/v1/users 返回 201", "邮箱格式非法返回 422"],
+      "constraints": {"language": "python", "framework": "fastapi"},
+      "subtasks": [
+        {
+          "node_id": "1",
+          "agent_type": "code_agent",
+          "description": "实现用户注册接口与邮箱校验",
+          "dependencies": [],
+          "files": ["app/api/users.py"],
+          "priority": 5,
+          "acceptance": ["注册接口返回 201", "非法邮箱返回 422"]
+        }
+      ],
+      "project_spec": {
+        "file_tree": ["app/api/users.py"],
+        "entry_points": ["app/api/users.py"],
+        "subtasks": [
+          {
+            "id": "1",
+            "files": ["app/api/users.py"],
+            "acceptance": ["注册接口返回 201"],
+            "depends_on": []
+          }
+        ]
+      }
+    }
+  ],
+  "ie-03": [
+    {
+      "intent_type": "code_generation",
+      "target_description": "给任务查询加 Redis 缓存",
+      "requirements": ["缓存命中时不查库"],
+      "constraints": {"language": "python"},
+      "subtasks": [
+        {
+          "node_id": "1",
+          "agent_type": "code_agent",
+          "description": "实现缓存层并改造查询接口",
+          "dependencies": [],
+          "files": ["app/core/cache.py", "app/api/tasks.py"],
+          "priority": 4,
+          "acceptance": ["命中缓存时不再查询数据库"]
+        }
+      ]
+    }
+  ],
+  "ie-19": [
+    {
+      "intent_type": "doc_generation",
+      "target_description": "部署文档",
+      "requirements": [],
+      "subtasks": [
+        {
+          "node_id": "1",
+          "agent_type": "doc_agent",
+          "description": "",
+          "dependencies": ["9"],
+          "priority": 9,
+          "acceptance": []
+        }
+      ]
+    }
+  ],
+  "ie-23": [
+    {
+      "intent_type": "full_cycle",
+      "target_description": "从零实现待办事项应用",
+      "requirements": ["后端接口可用", "前端可创建待办", "有测试与部署文档"],
+      "constraints": {"language": "python", "framework": "fastapi"},
+      "subtasks": [
+        {
+          "node_id": "1",
+          "agent_type": "code_agent",
+          "description": "实现后端接口与前端页面",
+          "dependencies": [],
+          "files": ["app/api/todos.py", "web/todos.vue"],
+          "priority": 5,
+          "acceptance": ["创建待办返回 201"]
+        },
+        {
+          "node_id": "2",
+          "agent_type": "test_agent",
+          "description": "补充接口与页面测试",
+          "dependencies": ["1"],
+          "files": ["tests/test_todos.py"],
+          "priority": 3,
+          "acceptance": ["测试全部通过"]
+        },
+        {
+          "node_id": "3",
+          "agent_type": "doc_agent",
+          "description": "编写部署文档",
+          "dependencies": ["2"],
+          "files": ["docs/deploy.md"],
+          "priority": 2,
+          "acceptance": ["文档包含启动步骤"]
+        }
+      ],
+      "project_spec": {
+        "file_tree": ["app/api/todos.py", "web/todos.vue", "tests/test_todos.py", "docs/deploy.md"],
+        "entry_points": ["app/api/todos.py"],
+        "subtasks": [
+          {
+            "id": "1",
+            "files": ["app/api/todos.py", "web/todos.vue"],
+            "acceptance": ["创建待办返回 201"],
+            "depends_on": []
+          },
+          {
+            "id": "2",
+            "files": ["tests/test_todos.py"],
+            "acceptance": ["测试全部通过"],
+            "depends_on": ["1"]
+          },
+          {
+            "id": "3",
+            "files": ["docs/deploy.md"],
+            "acceptance": ["文档包含启动步骤"],
+            "depends_on": ["2"]
+          }
+        ]
+      }
+    }
+  ]
+}

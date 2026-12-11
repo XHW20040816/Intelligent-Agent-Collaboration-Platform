@@ -15,7 +15,7 @@ import {
   Switch,
 } from 'antd';
 import { ReloadOutlined, CaretRightOutlined, StopOutlined } from '@ant-design/icons';
-import { taskApi, executionApi, tokenStore, createStatusWebSocket } from '../api';
+import { taskApi, executionApi, tokenStore, createStatusWebSocket, fetchAllPages } from '../api';
 import type { Task, SubTask } from '../types';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -41,7 +41,9 @@ export default function Executions() {
   const { message } = App.useApp();
 
   const fetchTasks = useCallback(() => {
-    taskApi.list().then(setTasks).catch(console.error);
+    fetchAllPages<Task>((page, size) => taskApi.list(page, size))
+      .then(setTasks)
+      .catch(console.error);
   }, []);
 
   useEffect(() => {

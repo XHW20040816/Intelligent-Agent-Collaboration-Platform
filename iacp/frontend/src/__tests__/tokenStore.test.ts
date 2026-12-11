@@ -22,6 +22,18 @@ describe('tokenStore（Cookie 认证的登录态契约）', () => {
     expect(localStorage.getItem('iacp_device_id')).toBe('dev-1');
   });
 
+  it('set 无用户时不写快照', () => {
+    tokenStore.set('a', 'r');
+    expect(localStorage.getItem('iacp_user')).toBeNull();
+  });
+
+  it('setUser 单独写快照，clear 后清空', () => {
+    tokenStore.setUser({ id: 'u2' });
+    expect(tokenStore.getUser()).toEqual({ id: 'u2' });
+    tokenStore.clear();
+    expect(tokenStore.getUser()).toBeNull();
+  });
+
   it('损坏的用户信息不会抛异常', () => {
     localStorage.setItem('iacp_user', '{not-json');
     expect(() => tokenStore.getUser()).not.toThrow();

@@ -69,6 +69,8 @@ def test_consumer_health_describe_and_reset():
 
 
 def test_paths_fall_back_when_config_import_fails(monkeypatch):
+    # 正常路径：真实 settings 里未配置时为默认空串（生产由环境变量覆盖）
+    assert paths._from_settings("projects_root") == ""
     monkeypatch.setitem(sys.modules, "app.config", SimpleNamespace())
     assert paths._from_settings("projects_root") == ""
 

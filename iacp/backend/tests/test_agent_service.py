@@ -294,6 +294,19 @@ def test_schedule_without_running_loop_is_noop():
 
 
 @pytest.mark.asyncio
+async def test_rebuild_index_swallows_unexpected_error(monkeypatch):
+    """非预期异常（如 embedding 模型初始化失败）也只在索引旁路留痕，不外抛。"""
+
+    def boom(agent_dicts):
+        raise ValueError("bad embedding model")
+
+    monkeypatch.setattr("app.core.agent_discovery.build_index", boom)
+    async with async_session() as db:
+        await _make_agent(db, status="online", heartbeat_age_seconds=1)
+        await agent_service.rebuild_discovery_index(db)  # 不应抛出
+
+
+@pytest.mark.asyncio
 async def test_rebuild_index_swallows_runtime_error():
     """索引构建抛 RuntimeError 只记日志，不影响调用方（邮件式旁路容错）。"""
     # build_index 经 asyncio.to_thread 调用，必须是同步函数

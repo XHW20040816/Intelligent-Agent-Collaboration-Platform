@@ -9,6 +9,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import tempfile
 import warnings
 from pathlib import Path
 from urllib.parse import urlparse
@@ -31,6 +32,14 @@ if os.environ.get("TEST_REDIS_URL"):
 # SentenceTransformer 的元数据检查会无限挂起（模型已在本地 HF 缓存）。
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
 os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+# 测试产物隔离：项目文件与上传分片都落到系统临时目录，避免每次跑测试都往
+# backend/uploads/projects 里堆几百个 UUID 目录（真实演示数据也会被混在一起，
+# 事后分不清哪些是测试垃圾）。模块级 PROJECTS_DIR 在 import 时求值，因此必须
+# 在导入 app 之前设好；setdefault 保留外部显式指定的能力。
+_TEST_ARTIFACT_ROOT = tempfile.mkdtemp(prefix="iacp-test-artifacts-")
+os.environ.setdefault("IACP_PROJECTS_ROOT", str(Path(_TEST_ARTIFACT_ROOT) / "projects"))
+os.environ.setdefault("IACP_UPLOADS_ROOT", _TEST_ARTIFACT_ROOT)
 
 from app.config import settings
 

@@ -174,6 +174,9 @@ def _builtin_rule(path: str, method: str) -> tuple[bool, str | None]:
         return True, "agent:manage"
     if path.startswith("/api/v1/skills"):
         return True, "agent:manage"
+    # 团队（部门）是知识共享的判定主体，与用户管理同一管理线（admin/biz_admin）
+    if path.startswith("/api/v1/teams"):
+        return True, "user:manage"
     if path.startswith("/api/v1/knowledge/articles"):
         # 知识条目是"本人数据"：路由内部已按 owner 过滤（越权访问返回 404），
         # 这里再要求 knowledge:manage 会让普通用户连删自己的条目都 403，

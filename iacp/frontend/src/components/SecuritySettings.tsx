@@ -8,7 +8,7 @@ interface Props {
 }
 
 export default function SecuritySettings({ open, onClose }: Props) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [enabled, setEnabled] = useState(false);
   const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null);
   const [code, setCode] = useState('');
@@ -16,6 +16,10 @@ export default function SecuritySettings({ open, onClose }: Props) {
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
+  // TOTP 恢复码：余量常驻展示，明文只在生成后的一次响应里展示
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [recoveryRemaining, setRecoveryRemaining] = useState<number | null>(null);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
 
   const refresh = async () => {
     try {
@@ -26,15 +30,52 @@ export default function SecuritySettings({ open, onClose }: Props) {
     }
   };
 
+  const refreshRecovery = async () => {
+    try {
+      const status = await authApi.recoveryCodesStatus();
+      setRecoveryRemaining(status.remaining);
+    } catch {
+      // 未启用/接口不可用时余量未知，不阻塞其他安全设置
+      setRecoveryRemaining(null);
+    }
+  };
+
   useEffect(() => {
     if (open) {
       setSetup(null);
       setCode('');
+      setRecoveryCodes([]);
       void refresh();
+      void refreshRecovery();
     }
     // refresh 只读取状态，不参与渲染状态闭环
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const generateRecovery = () => {
+    modal.confirm({
+      title: '生成新的恢复码？',
+      content: '新恢复码生成后，之前未使用的恢复码会全部作废；明文仅展示这一次，请立即保存。',
+      okText: '生成',
+      cancelText: '取消',
+      onOk: async () => {
+        setRecoveryLoading(true);
+        try {
+          const data = await authApi.generateRecoveryCodes();
+          setRecoveryCodes(data.codes || []);
+          setRecoveryRemaining(data.count ?? (data.codes || []).length);
+          message.success(`已生成 ${data.count ?? (data.codes || []).length} 个恢复码`);
+        } catch (err) {
+          message.error(
+            (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
+              '生成恢复码失败',
+          );
+        } finally {
+          setRecoveryLoading(false);
+        }
+      },
+    });
+  };
 
   const startSetup = async () => {
     setLoading(true);
@@ -174,6 +215,62 @@ export default function SecuritySettings({ open, onClose }: Props) {
               关闭两步验证
             </Button>
           </>
+        )}
+        <Divider orientation="left">TOTP 恢复码</Divider>
+        {enabled ? (
+          <>
+            <Space size={12} wrap>
+              <span>
+                剩余可用：
+                {recoveryRemaining === null ? (
+                  <Tag>未知</Tag>
+                ) : (
+                  <Tag color={recoveryRemaining > 0 ? 'blue' : 'warning'}>
+                    {recoveryRemaining} 个
+                  </Tag>
+                )}
+              </span>
+              <Button onClick={generateRecovery} loading={recoveryLoading}>
+                生成 / 重置恢复码
+              </Button>
+            </Space>
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              验证器丢失时，可在登录页改用「用户名 + 密码 +
+              恢复码」完成登录；每个恢复码只能使用一次。
+            </Typography.Paragraph>
+            {recoveryCodes.length > 0 && (
+              <>
+                <Alert
+                  type="warning"
+                  showIcon
+                  message="请立即保存，关闭弹窗后将无法再次查看这组恢复码"
+                />
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {recoveryCodes.map((item) => (
+                    <Typography.Text key={item} code copyable>
+                      {item}
+                    </Typography.Text>
+                  ))}
+                </div>
+                <Button size="small" onClick={() => setRecoveryCodes([])}>
+                  我已保存，隐藏
+                </Button>
+              </>
+            )}
+          </>
+        ) : (
+          <Alert
+            type="info"
+            showIcon
+            message="先启用两步验证，再生成恢复码"
+            description="恢复码用于 TOTP 验证器丢失时登录；未启用两步验证时生成恢复码没有意义。"
+          />
         )}
         <Divider orientation="left">修改登录密码</Divider>
         <Input.Password

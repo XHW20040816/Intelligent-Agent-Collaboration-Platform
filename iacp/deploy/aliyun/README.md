@@ -79,7 +79,8 @@ docker compose -f docker-compose.prod.yml --env-file .env.production \
 1. `docker compose -f docker-compose.prod.yml config` —— 编排文件能被解析、变量能正确插值；
 2. `python scripts/preflight.py --offline` —— 变量、目录、脚本、compose 交叉校验；
 3. `pytest tests/test_storage_backend.py` —— 本地/OSS 两种后端的行为（含预签名、越界拒绝、只读降级）；
-4. 把 `PROJECTS_ROOT` 指到一个临时目录、`STORAGE_BACKEND=local`，跑一次 `/health`，`storage` 字段应显示 `writable: true` 与真实根路径。
+4. 把 `PROJECTS_ROOT` 指到一个临时目录、`STORAGE_BACKEND=local`，跑一次 `/health`，`storage` 字段应显示 `writable: true` 与真实根路径；
+5. `python ../../scripts/validate_iac.py` —— 6 项静态规则（必备资源 / 无硬编码 AK-SK / 公网入向仅 80-443 / RDS-Tair 只允许 ECS 私网 / OSS 加密+私有 ACL+版本化 / 成本标签）；本机装了 terraform（>=1.5）时会继续跑 `fmt -check`、`init -backend=false`、`validate` 与 `tests/deploy.tftest.hcl` 的 mock 计划断言（4 run / 14 assert），**不需要 AK/SK、不发云端请求、不产生费用**。这条路证明的是「配置会生成什么计划」，**不证明账号权限、配额与实建结果**——后者只能靠沙箱子账号 `apply` 一次。
 
 ## 五、实现与验证边界
 

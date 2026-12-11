@@ -23,10 +23,12 @@ import {
   PlusOutlined,
   KeyOutlined,
   EditOutlined,
+  PlayCircleOutlined,
+  PoweroffOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
-import { agentApi, configApi, tokenStore } from '../api';
-import type { Agent, AgentCapability } from '../types';
+import { agentApi, configApi, tokenStore, fetchAllPages } from '../api';
+import type { Agent, AgentCapability, AgentRuntimeInfo } from '../types';
 
 /** 心跳周期（秒），与后端 Settings.agent_heartbeat_interval 一致 */
 const HEARTBEAT_INTERVAL = 30;
@@ -47,6 +49,16 @@ const API_FORMAT_LABELS: Record<string, string> = {
   openai_chat: 'OpenAI Chat Completions',
   anthropic_messages: 'Anthropic Messages',
 };
+
+/** 从 axios 错误里取出后端 detail（托管启动失败会带明确原因，如未配置模型） */
+function errorDetail(err: unknown, fallback: string): string {
+  return (
+    (err as { response?: { data?: { detail?: string } }; message?: string })?.response?.data
+      ?.detail ||
+    (err as { message?: string })?.message ||
+    fallback
+  );
+}
 
 function HeartbeatTag({ lastHeartbeat, now }: { lastHeartbeat?: string; now: number }) {
   const timestamp = lastHeartbeat ? Date.parse(lastHeartbeat) : NaN;
@@ -74,6 +86,12 @@ export default function Agents() {
   const [regLoading, setRegLoading] = useState(false);
   const [regForm] = Form.useForm();
 
+  // 管理员注册全局智能体弹窗（POST /agents）
+  const [globalOpen, setGlobalOpen] = useState(false);
+  const [globalLoading, setGlobalLoading] = useState(false);
+  const [globalForm] = Form.useForm();
+  const [approveBusy, setApproveBusy] = useState('');
+
   // 编辑弹窗
   const [editOpen, setEditOpen] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
@@ -87,14 +105,41 @@ export default function Agents() {
   const { message } = App.useApp();
   const isAdmin = tokenStore.getUser()?.role === 'admin';
 
+  // 托管进程运行态：按 agent_id 缓存，未查询到的行显示"—"（内置智能体没有
+  // 托管权限，后端返回 404，不应弹错误打扰用户）
+  const [runtimes, setRuntimes] = useState<Record<string, AgentRuntimeInfo>>({});
+  const [runtimeBusy, setRuntimeBusy] = useState('');
+
+  const refreshRuntimes = useCallback(async (rows: Agent[]) => {
+    if (typeof agentApi.runtime !== 'function') return;
+    const entries = await Promise.all(
+      rows.map(async (a) => {
+        try {
+          return [a.id, await agentApi.runtime(a.id)] as const;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    setRuntimes((prev) => {
+      const next = { ...prev };
+      for (const entry of entries) {
+        if (entry) next[entry[0]] = entry[1];
+      }
+      return next;
+    });
+  }, []);
+
   const fetchAgents = useCallback(() => {
     setLoading(true);
-    agentApi
-      .list()
-      .then(setAgents)
+    fetchAllPages<Agent>((page, size) => agentApi.list(page, size))
+      .then((rows: Agent[]) => {
+        setAgents(rows);
+        void refreshRuntimes(rows);
+      })
       .catch(console.error)
       .finally(() => setLoading(false));
-  }, []);
+  }, [refreshRuntimes]);
 
   useEffect(() => {
     fetchAgents();
@@ -142,6 +187,58 @@ export default function Agents() {
       message.error(detail);
     } finally {
       setRegLoading(false);
+    }
+  };
+
+  const handleOpenGlobal = () => {
+    globalForm.resetFields();
+    globalForm.setFieldsValue({ api_format: 'openai_chat' });
+    setGlobalOpen(true);
+  };
+
+  const handleCreateGlobal = async () => {
+    setGlobalLoading(true);
+    try {
+      const values = await globalForm.validateFields();
+      const result = await agentApi.createGlobal({
+        name: values.name,
+        type: values.type,
+        model: values.model,
+        api_format: values.api_format,
+        base_url: values.base_url || '',
+        api_key: values.api_key,
+        description: values.description || '',
+        endpoint: values.endpoint || '',
+      });
+      if (result.api_key) {
+        setCreatedApiKey(result.api_key);
+        setCreatedName(result.name);
+      }
+      message.success(`已注册全局智能体 ${result.name}`);
+      setGlobalOpen(false);
+      fetchAgents();
+    } catch (err: unknown) {
+      const fields = (err as { errorFields?: { name: (string | number)[] }[] })?.errorFields;
+      if (Array.isArray(fields) && fields.length) {
+        message.error(`请检查表单必填项：${fields.map((f) => f.name.join('.')).join('、')}`);
+        return;
+      }
+      message.error(errorDetail(err, '注册全局智能体失败'));
+    } finally {
+      setGlobalLoading(false);
+    }
+  };
+
+  const handleApprove = async (agent: Agent) => {
+    setApproveBusy(agent.id);
+    try {
+      await agentApi.approve(agent.id);
+      message.success(`已审批 ${agent.name}`);
+      fetchAgents();
+    } catch (err: unknown) {
+      message.error(errorDetail(err, '审批失败'));
+    } finally {
+      setApproveBusy('');
     }
   };
 
@@ -255,6 +352,45 @@ export default function Agents() {
     }
   };
 
+  const handleStartRuntime = async (agent: Agent) => {
+    setRuntimeBusy(agent.id);
+    try {
+      const res = await agentApi.startRuntime(agent.id);
+      setRuntimes((prev) => ({
+        ...prev,
+        [agent.id]: { ...res.runtime, supported: true },
+      }));
+      message.success(`已启动 ${agent.name} 的托管服务`);
+      // 端点由后端起进程后回填，刷新一次列表才能看到新的 endpoint
+      fetchAgents();
+    } catch (err: unknown) {
+      console.error('[启动托管失败]', err);
+      message.error(errorDetail(err, '启动托管服务失败'));
+    } finally {
+      setRuntimeBusy('');
+    }
+  };
+
+  const handleStopRuntime = async (agent: Agent) => {
+    setRuntimeBusy(agent.id);
+    try {
+      const res = await agentApi.stopRuntime(agent.id);
+      setRuntimes((prev) => ({
+        ...prev,
+        [agent.id]: { ...(prev[agent.id] || { running: false }), running: false, supported: true },
+      }));
+      message.success(
+        res.stopped ? `已停止 ${agent.name} 的托管服务` : `${agent.name} 的托管服务当前未运行`,
+      );
+      fetchAgents();
+    } catch (err: unknown) {
+      console.error('[停止托管失败]', err);
+      message.error(errorDetail(err, '停止托管服务失败'));
+    } finally {
+      setRuntimeBusy('');
+    }
+  };
+
   const columns: ColumnsType<Agent> = [
     {
       title: '名称',
@@ -289,13 +425,42 @@ export default function Agents() {
       render: (_: unknown, r: Agent) => <HeartbeatTag lastHeartbeat={r.last_heartbeat} now={now} />,
     },
     {
+      title: '托管',
+      key: 'runtime',
+      width: 96,
+      render: (_: unknown, r: Agent) => {
+        const rt = runtimes[r.id];
+        if (!rt) return <Typography.Text type="secondary">—</Typography.Text>;
+        if (rt.supported === false) return <Tag>不支持</Tag>;
+        return rt.running ? <Tag color="success">运行中</Tag> : <Tag>未运行</Tag>;
+      },
+    },
+    {
       title: '操作',
       key: 'action',
-      width: 200,
+      width: 260,
       render: (_, r: Agent) => (
         <Space>
           <Button size="small" onClick={() => setSelected(r)}>
             详情
+          </Button>
+          {isAdmin && String(r.status) === 'pending' && (
+            <Button
+              size="small"
+              type="primary"
+              loading={approveBusy === r.id}
+              onClick={() => handleApprove(r)}
+            >
+              审批
+            </Button>
+          )}
+          <Button
+            size="small"
+            icon={runtimes[r.id]?.running ? <PoweroffOutlined /> : <PlayCircleOutlined />}
+            loading={runtimeBusy === r.id}
+            onClick={() => (runtimes[r.id]?.running ? handleStopRuntime(r) : handleStartRuntime(r))}
+          >
+            {runtimes[r.id]?.running ? '停止服务' : '启动服务'}
           </Button>
           {isAdmin && (
             <>
@@ -336,6 +501,7 @@ export default function Agents() {
             审批待上线
           </Button>
         )}
+        {isAdmin && <Button onClick={handleOpenGlobal}>注册全局智能体</Button>}
         <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenRegister}>
           新增我的智能体
         </Button>
@@ -477,6 +643,75 @@ export default function Agents() {
             <Input placeholder="https://api.openai.com/v1 或 https://api.anthropic.com" />
           </Form.Item>
 
+          <Form.Item name="description" label="描述">
+            <Input.TextArea rows={2} placeholder="智能体功能描述" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      {/* 管理员：注册全局智能体（对所有用户可见，由管理员维护模型配置） */}
+      <Modal
+        title="注册全局智能体"
+        open={globalOpen}
+        onOk={handleCreateGlobal}
+        onCancel={() => setGlobalOpen(false)}
+        confirmLoading={globalLoading}
+        okText="注册"
+        width={600}
+      >
+        <Alert
+          type="info"
+          showIcon
+          message="全局智能体归属系统（owner 为空），所有用户共享；模型密钥仅管理员可配置。"
+          style={{ marginBottom: 16 }}
+        />
+        <Form form={globalForm} layout="vertical">
+          <Form.Item
+            name="name"
+            label="智能体名称"
+            rules={[{ required: true, message: '请输入智能体名称' }]}
+          >
+            <Input placeholder="例如：GlobalCodeAgent" />
+          </Form.Item>
+          <Form.Item
+            name="type"
+            label="智能体类型"
+            rules={[{ required: true, message: '请输入智能体类型' }]}
+          >
+            <Input placeholder="code_agent / test_agent / doc_agent ..." />
+          </Form.Item>
+          <Form.Item
+            name="model"
+            label="LLM 模型"
+            rules={[{ required: true, message: '请输入模型名称' }]}
+          >
+            <Input placeholder="gpt-4o / claude-sonnet-4-5" />
+          </Form.Item>
+          <Form.Item name="api_format" label="API 格式" rules={[{ required: true }]}>
+            <Select
+              options={[
+                { value: 'openai_chat', label: 'OpenAI Chat Completions' },
+                { value: 'anthropic_messages', label: 'Anthropic Messages' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            name="api_key"
+            label="API 密钥"
+            rules={[{ required: true, message: '请输入 API 密钥' }]}
+          >
+            <Input.Password prefix={<KeyOutlined />} placeholder="sk-..." />
+          </Form.Item>
+          <Form.Item name="base_url" label="API 地址（Base URL）">
+            <Input placeholder="https://api.openai.com/v1 或 https://api.anthropic.com" />
+          </Form.Item>
+          <Form.Item
+            name="endpoint"
+            label="Agent 服务端点"
+            tooltip="留空表示注册后等待 Agent 进程自注册上报端点"
+          >
+            <Input placeholder="http://localhost:8001" />
+          </Form.Item>
           <Form.Item name="description" label="描述">
             <Input.TextArea rows={2} placeholder="智能体功能描述" />
           </Form.Item>

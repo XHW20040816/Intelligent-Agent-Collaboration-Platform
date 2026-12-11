@@ -19,8 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.core.experiment_stats import mcnemar_exact, wilson_interval
-from app.pro.plan_audit import audit_project_plan, repair_project_plan
+# 必须先插 sys.path 再导入 app.*，否则脚本在仓库根目录直接跑会 ModuleNotFoundError
+from app.core.experiment_stats import mcnemar_exact, wilson_interval  # noqa: E402
+from app.pro.plan_audit import audit_project_plan, repair_project_plan  # noqa: E402
 
 
 def base_spec() -> dict:

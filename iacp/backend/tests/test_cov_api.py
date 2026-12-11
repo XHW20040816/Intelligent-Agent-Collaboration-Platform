@@ -2761,7 +2761,7 @@ async def test_knowledge_rag_endpoints(demo_client, admin_client, seed_users, mo
         assert created.status_code == 200, created.text
         created.json()["id"]
 
-        async def _query(q, db, top_k=5, owner_id=None):
+        async def _query(q, db, top_k=5, owner_id=None, scope=None):
             return {"concepts": [], "articles": [own_article], "evidence": []}
 
         monkeypatch.setattr(knowledge_base, "query", _query)

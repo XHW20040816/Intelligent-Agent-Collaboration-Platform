@@ -20,6 +20,7 @@ from app.api.v1.skills import router as skills_router
 from app.api.v1.storage_admin import router as storage_admin_router
 from app.api.v1.system import router as system_router
 from app.api.v1.tasks import router as tasks_router
+from app.api.v1.teams import router as teams_router
 from app.api.v1.uploads import router as uploads_router
 from app.api.v1.users import router as users_router
 from app.api.v1.websocket import router as ws_router
@@ -51,6 +52,7 @@ api_router.include_router(skills_router)
 api_router.include_router(projects_router)
 api_router.include_router(auth_router)
 api_router.include_router(users_router)
+api_router.include_router(teams_router)
 api_router.include_router(roles_router)
 api_router.include_router(audit_router)
 api_router.include_router(permission_admin_router)

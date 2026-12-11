@@ -29,7 +29,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 import yaml
-
 from k8s_verify import ClusterError, check, kubectl_json
 
 # 应用启动必需、只能由部署方提供的 Secret 键（其余有默认值）

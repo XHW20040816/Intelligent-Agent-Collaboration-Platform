@@ -1,6 +1,6 @@
 """用户服务 — 用户查询、创建、状态管理。"""
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time_utils import iso_utc
@@ -8,15 +8,27 @@ from app.models.refresh_token import RefreshToken
 from app.models.user import User
 
 
-async def list_users(db: AsyncSession, page: int = 1, page_size: int = 20) -> dict:
-    """分页查询用户列表。"""
+async def list_users(
+    db: AsyncSession, page: int = 1, page_size: int = 20, q: str = ""
+) -> dict:
+    """分页查询用户列表；q 同时匹配用户名、昵称与邮箱。"""
     offset = (page - 1) * page_size
-    result = await db.execute(
-        select(User).order_by(User.created_at.desc()).offset(offset).limit(page_size)
-    )
+    stmt = select(User).order_by(User.created_at.desc())
+    count_stmt = select(func.count(User.id))
+    keyword = q.strip()
+    if keyword:
+        pattern = f"%{keyword}%"
+        condition = or_(
+            User.username.ilike(pattern),
+            User.nickname.ilike(pattern),
+            User.email.ilike(pattern),
+        )
+        stmt = stmt.where(condition)
+        count_stmt = count_stmt.where(condition)
+    result = await db.execute(stmt.offset(offset).limit(page_size))
     users = result.scalars().all()
 
-    count_result = await db.execute(select(func.count(User.id)))
+    count_result = await db.execute(count_stmt)
     total = count_result.scalar()
 
     return {
@@ -27,6 +39,7 @@ async def list_users(db: AsyncSession, page: int = 1, page_size: int = 20) -> di
                 "nickname": u.nickname,
                 "email": u.email,
                 "role": u.role,
+                "team_id": u.team_id,
                 "status": u.status,
                 "created_at": iso_utc(u.created_at),
             }
@@ -50,6 +63,7 @@ async def get_user(db: AsyncSession, user_id: str) -> dict:
         "nickname": user.nickname,
         "email": user.email,
         "role": user.role,
+        "team_id": user.team_id,
         "status": user.status,
         "created_at": iso_utc(user.created_at),
         "updated_at": iso_utc(user.updated_at),

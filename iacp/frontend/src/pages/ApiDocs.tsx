@@ -55,6 +55,19 @@ const FALLBACK_ENDPOINTS: EndpointItem[] = [
   { method: 'GET', path: '/api/v1/users/{user_id}', desc: '获取用户详情' },
   { method: 'PUT', path: '/api/v1/users/{user_id}/status', desc: '更新用户状态', body: '{status}' },
   {
+    method: 'PUT',
+    path: '/api/v1/users/{user_id}/team',
+    desc: '分配/移出团队（team_id 为 null 表示移出）',
+    body: '{team_id}',
+  },
+  { method: 'GET', path: '/api/v1/teams', desc: '获取团队列表（登录可读）' },
+  { method: 'POST', path: '/api/v1/teams', desc: '新建团队', body: '{name, description?}' },
+  {
+    method: 'DELETE',
+    path: '/api/v1/teams/{team_id}',
+    desc: '删除团队（成员移出、团队条目收回私有）',
+  },
+  {
     method: 'POST',
     path: '/api/v1/agents',
     desc: '注册智能体',
@@ -133,7 +146,19 @@ const FALLBACK_ENDPOINTS: EndpointItem[] = [
     query: 'offset, limit',
   },
   { method: 'GET', path: '/api/v1/knowledge/articles/{article_id}', desc: '获取知识文章详情' },
+  {
+    method: 'PATCH',
+    path: '/api/v1/knowledge/articles/{article_id}',
+    desc: '调整文章可见范围（仅所有者/管理员）',
+    body: '{visibility, project_id?, team_id?}',
+  },
   { method: 'DELETE', path: '/api/v1/knowledge/articles/{article_id}', desc: '删除知识文章' },
+  {
+    method: 'GET',
+    path: '/api/v1/knowledge/quality',
+    desc: '知识质量报告（空内容/过短/重复/注入指令/疑似密钥）',
+    query: 'limit（默认 500，上限 5000）',
+  },
   { method: 'GET', path: '/api/v1/knowledge/ontology', desc: '获取本体概念' },
   {
     method: 'POST',

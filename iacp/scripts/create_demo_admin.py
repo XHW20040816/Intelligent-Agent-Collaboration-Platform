@@ -60,9 +60,9 @@ async def main() -> int:
     parser.add_argument("--yes", action="store_true", help="生产环境必须显式确认")
     args = parser.parse_args()
 
-    import app.models  # noqa: F401 - 确保所有模型注册到 Base.metadata
     from sqlalchemy import delete, select, update
 
+    import app.models  # noqa: F401 - 确保所有模型注册到 Base.metadata
     from app.config import settings
     from app.db import async_session
     from app.models.refresh_token import RefreshToken

@@ -10,6 +10,11 @@ const createMock = vi.fn();
 const updateMock = vi.fn();
 const deleteMock = vi.fn();
 const activateAllMock = vi.fn();
+const runtimeMock = vi.fn();
+const startRuntimeMock = vi.fn();
+const stopRuntimeMock = vi.fn();
+const createGlobalMock = vi.fn();
+const approveMock = vi.fn();
 
 vi.mock('../../api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api')>();
@@ -21,6 +26,11 @@ vi.mock('../../api', async (importOriginal) => {
       create: (...a: unknown[]) => createMock(...a),
       update: (...a: unknown[]) => updateMock(...a),
       delete: (...a: unknown[]) => deleteMock(...a),
+      runtime: (...a: unknown[]) => runtimeMock(...a),
+      startRuntime: (...a: unknown[]) => startRuntimeMock(...a),
+      stopRuntime: (...a: unknown[]) => stopRuntimeMock(...a),
+      createGlobal: (...a: unknown[]) => createGlobalMock(...a),
+      approve: (...a: unknown[]) => approveMock(...a),
     },
     configApi: {
       ...actual.configApi,
@@ -130,11 +140,29 @@ describe('智能体管理页', () => {
     updateMock.mockReset();
     deleteMock.mockReset();
     activateAllMock.mockReset();
+    runtimeMock.mockReset();
+    startRuntimeMock.mockReset();
+    stopRuntimeMock.mockReset();
+    createGlobalMock.mockReset();
+    approveMock.mockReset();
     listMock.mockResolvedValue(agents);
     createMock.mockResolvedValue({ name: '我的智能体', api_key: 'sk-plain-999' });
     updateMock.mockResolvedValue({});
     deleteMock.mockResolvedValue({});
     activateAllMock.mockResolvedValue({ activated: 2 });
+    // 默认：托管查询成功且未运行（非管理员看不到内置智能体，不会触发 404）
+    runtimeMock.mockResolvedValue({ running: false, supported: true });
+    startRuntimeMock.mockResolvedValue({
+      managed: true,
+      runtime: { running: true, supported: true, pid: 1234, endpoint: 'http://127.0.0.1:9101' },
+    });
+    stopRuntimeMock.mockResolvedValue({ stopped: true });
+    createGlobalMock.mockResolvedValue({
+      id: 'g1',
+      name: 'GlobalCode',
+      api_key: 'sk-global-1',
+    });
+    approveMock.mockResolvedValue({ id: 'a4', status: 'online' });
     consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
@@ -427,6 +455,49 @@ describe('智能体管理页', () => {
     expect(await screen.findByText('已审批 0 个待上线智能体')).toBeInTheDocument();
   });
 
+  it('管理员注册全局智能体并展示一次性密钥', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Coder');
+    await user.click(screen.getByRole('button', { name: /注册全局智能体/ }));
+    const dialog = screen.getAllByRole('dialog').at(-1) as HTMLElement;
+    await user.type(within(dialog).getByLabelText('智能体名称'), 'GlobalCode');
+    await user.type(within(dialog).getByLabelText('智能体类型'), 'code_agent');
+    await user.type(within(dialog).getByLabelText('LLM 模型'), 'gpt-4o');
+    await user.type(within(dialog).getByLabelText('API 密钥'), 'sk-global-1');
+    await user.click(within(dialog).getByRole('button', { name: /注\s*册/ }));
+
+    await waitFor(() =>
+      expect(createGlobalMock).toHaveBeenCalledWith({
+        name: 'GlobalCode',
+        type: 'code_agent',
+        model: 'gpt-4o',
+        api_format: 'openai_chat',
+        base_url: '',
+        api_key: 'sk-global-1',
+        description: '',
+        endpoint: '',
+      }),
+    );
+    expect(await screen.findByText('已注册全局智能体 GlobalCode')).toBeInTheDocument();
+    expect(await screen.findByText('sk-global-1')).toBeInTheDocument();
+  });
+
+  it('单条审批待上线智能体：成功与失败分支', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Coder');
+    const row = screen.getByText('Idle').closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: /审\s*批/ }));
+    await waitFor(() => expect(approveMock).toHaveBeenCalledWith('a4'));
+    expect(await screen.findByText('已审批 Idle')).toBeInTheDocument();
+
+    approveMock.mockRejectedValueOnce(httpError('尚未上报端点'));
+    const row2 = screen.getByText('Idle').closest('tr') as HTMLElement;
+    await user.click(within(row2).getByRole('button', { name: /审\s*批/ }));
+    expect(await screen.findByText('尚未上报端点')).toBeInTheDocument();
+  });
+
   it('删除智能体：确认后成功与失败分支', async () => {
     const user = userEvent.setup();
     renderPage();
@@ -456,5 +527,96 @@ describe('智能体管理页', () => {
     expect(screen.queryAllByRole('button', { name: 'edit' })).toHaveLength(0);
     expect(screen.queryAllByRole('button', { name: 'delete' })).toHaveLength(0);
     expect(screen.getByRole('button', { name: /新增我的智能体/ })).toBeInTheDocument();
+  });
+
+  it('回填托管运行态：未运行显示启动按钮，运行中显示停止按钮', async () => {
+    runtimeMock.mockImplementation((id: string) =>
+      Promise.resolve({ running: id === 'a1', supported: true }),
+    );
+    renderPage();
+    await screen.findByText('Coder');
+
+    // GET /agents/{id}/runtime 为每一行回填状态
+    await waitFor(() => expect(runtimeMock).toHaveBeenCalledTimes(agents.length));
+    expect(await screen.findByText('运行中')).toBeInTheDocument();
+    expect(screen.getAllByText('未运行')).toHaveLength(agents.length - 1);
+    expect(screen.getByRole('button', { name: /停止服务/ })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /启动服务/ })).toHaveLength(agents.length - 1);
+  });
+
+  it('点击启动服务调用托管接口并提示成功', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Coder');
+    await waitFor(() => expect(runtimeMock).toHaveBeenCalledTimes(agents.length));
+
+    await user.click(screen.getAllByRole('button', { name: /启动服务/ })[0]);
+    await waitFor(() => expect(startRuntimeMock).toHaveBeenCalledWith('a1'));
+    expect(await screen.findByText('已启动 Coder 的托管服务')).toBeInTheDocument();
+    // 启动后端会回填 endpoint，页面需要重新拉一次列表
+    await waitFor(() => expect(listMock.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it('点击停止服务调用托管接口并区分是否真的停掉', async () => {
+    const user = userEvent.setup();
+    runtimeMock.mockResolvedValue({ running: true, supported: true });
+    renderPage();
+    await screen.findByText('Coder');
+    await waitFor(() => expect(runtimeMock).toHaveBeenCalledTimes(agents.length));
+
+    await user.click(screen.getAllByRole('button', { name: /停止服务/ })[0]);
+    await waitFor(() => expect(stopRuntimeMock).toHaveBeenCalledWith('a1'));
+    expect(await screen.findByText('已停止 Coder 的托管服务')).toBeInTheDocument();
+
+    stopRuntimeMock.mockResolvedValueOnce({ stopped: false });
+    await user.click(screen.getAllByRole('button', { name: /停止服务/ })[0]);
+    expect(await screen.findByText('Coder 的托管服务当前未运行')).toBeInTheDocument();
+  });
+
+  it('启动失败时展示后端 detail 与兜底文案', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByText('Coder');
+    await waitFor(() => expect(runtimeMock).toHaveBeenCalledTimes(agents.length));
+
+    startRuntimeMock.mockRejectedValueOnce(httpError('已运行 2 个托管智能体'));
+    await user.click(screen.getAllByRole('button', { name: /启动服务/ })[0]);
+    expect(await screen.findByText('已运行 2 个托管智能体')).toBeInTheDocument();
+
+    startRuntimeMock.mockRejectedValueOnce({});
+    await user.click(screen.getAllByRole('button', { name: /启动服务/ })[0]);
+    expect(await screen.findByText('启动托管服务失败')).toBeInTheDocument();
+  });
+
+  it('停止失败时展示后端 detail 与兜底文案', async () => {
+    const user = userEvent.setup();
+    runtimeMock.mockResolvedValue({ running: true, supported: true });
+    renderPage();
+    await screen.findByText('Coder');
+    await waitFor(() => expect(runtimeMock).toHaveBeenCalledTimes(agents.length));
+
+    stopRuntimeMock.mockRejectedValueOnce(httpError('进程仍在退出'));
+    await user.click(screen.getAllByRole('button', { name: /停止服务/ })[0]);
+    expect(await screen.findByText('进程仍在退出')).toBeInTheDocument();
+
+    stopRuntimeMock.mockRejectedValueOnce({});
+    await user.click(screen.getAllByRole('button', { name: /停止服务/ })[0]);
+    expect(await screen.findByText('停止托管服务失败')).toBeInTheDocument();
+  });
+
+  it('托管不支持与查询失败的行分别展示不支持与占位', async () => {
+    runtimeMock.mockImplementation((id: string) => {
+      if (id === 'a1')
+        return Promise.resolve({ running: false, supported: false, reason: '仅 Linux' });
+      if (id === 'a2') return Promise.reject(httpError('Agent not found'));
+      return Promise.resolve({ running: false, supported: true });
+    });
+    renderPage();
+    await screen.findByText('Coder');
+    await waitFor(() => expect(runtimeMock).toHaveBeenCalledTimes(agents.length));
+
+    expect(await screen.findByText('不支持')).toBeInTheDocument();
+    // 查询失败（404）不应弹错，只显示占位符
+    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(1);
   });
 });

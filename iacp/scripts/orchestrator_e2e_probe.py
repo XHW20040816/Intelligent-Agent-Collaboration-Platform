@@ -184,7 +184,7 @@ class Probe:
             )
             target = resp.json() if resp.status_code == 200 else target
         else:
-            self.check(f"{agent_type}_approved", True, f"已是 online（无需审批）")
+            self.check(f"{agent_type}_approved", True, "已是 online（无需审批）")
 
         # 审批只改数据库；真正会派单的是这个 endpoint，先确认它活着
         health = await client.get(target["endpoint"].rstrip("/") + "/health")
@@ -364,7 +364,7 @@ class Probe:
 
         只看"有没有行"不够 —— 必须看到双向，否则可能只是建单时插了一条。
         """
-        from sqlalchemy import select, func
+        from sqlalchemy import func, select
 
         from app.db import async_session
         from app.models.message import Message

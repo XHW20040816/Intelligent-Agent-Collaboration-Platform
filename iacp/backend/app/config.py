@@ -527,7 +527,7 @@ def _ensure_jwt_secret() -> None:
             fd = os.open(secret_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(_secrets.token_urlsafe(48))
-            print("[config] 未配置 JWT_SECRET_KEY，已生成 backend/.jwt_secret")
+            logger.info("[config] 未配置 JWT_SECRET_KEY，已生成 backend/.jwt_secret")
         except FileExistsError:
             continue
         except OSError as e:
