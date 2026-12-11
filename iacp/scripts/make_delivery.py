@@ -50,6 +50,12 @@ EXCLUDED_DIRS = {
     ".terraform", "terraform.tfstate.d",
 }
 
+# 按相对路径精确跳过的目录：第三方技能包自带的演示素材（示例视频/图片 30 MB+），
+# 名称不通用，用全路径避免误伤其它叫 demos 的目录
+EXCLUDED_PATHS = {
+    "iacp/backend/skills/pptxgenjs/demos",
+}
+
 # 文件名黑名单：本地密钥、数据库、运行产物、调试符号
 EXCLUDED_FILES = (
     ".env", ".env.local", ".env.development", ".env.production",
@@ -77,8 +83,13 @@ def _excluded(name: str) -> bool:
 def iter_payload(root: Path):
     """按黑名单筛选待打包文件（相对路径）。"""
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIRS)
         base = Path(dirpath)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in EXCLUDED_DIRS
+            and (base / d).relative_to(root).as_posix() not in EXCLUDED_PATHS
+        )
         for name in sorted(filenames):
             if _excluded(name):
                 continue
