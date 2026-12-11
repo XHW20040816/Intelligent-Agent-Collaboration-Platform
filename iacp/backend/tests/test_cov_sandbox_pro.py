@@ -1321,7 +1321,10 @@ async def test_run_cmd_limited_cleanup(monkeypatch, tmp_path):
 
     wait_proc = _Proc(0, wait_error=RuntimeError("gone"))
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _proc_exec(wait_proc))
-    assert (await sandbox._run_cmd(["x"], tmp_path, 5, limited=True))[0] == 126
+    # 这条同样只在 Windows 上走 attach 分支返回 126；Unix 没有 attach，
+    # communicate() 正常返回 0（wait_error 只在超时/终止路径里被触发）。
+    expected = 126 if sys.platform == "win32" else 0
+    assert (await sandbox._run_cmd(["x"], tmp_path, 5, limited=True))[0] == expected
 
 
 @pytest.mark.asyncio

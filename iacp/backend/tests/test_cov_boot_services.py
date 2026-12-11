@@ -1296,7 +1296,9 @@ async def test_run_upload_gc(monkeypatch):
     monkeypatch.setattr(rc, "acquire_lock", _tok)
     monkeypatch.setattr(rc, "release_lock", _release)
     monkeypatch.setattr(maintenance, "purge_stale_upload_sessions", _purge)
-    monkeypatch.setitem(maintenance._LAST_UPLOAD_GC, "monotonic", 0.0)
+    # 用远早于"现在"的节拍而不是 0.0：time.monotonic() 的起点依平台/容器
+    # 而定（容器可能刚启动，值就小于 interval），0.0 不足以保证越过节流。
+    monkeypatch.setitem(maintenance._LAST_UPLOAD_GC, "monotonic", -10**9)
     stats = await maintenance.run_upload_gc()
     assert stats["removed_sessions"] == 1
 

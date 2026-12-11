@@ -556,7 +556,24 @@ async def test_permission_registry_branches(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_maintenance_default_factories():
+async def test_maintenance_default_factories(monkeypatch):
+    # run_upload_gc 自带节流（_LAST_UPLOAD_GC）与 Redis 锁：同一进程里前一个
+    # 用例跑过 GC 后，这里会直接返回 {}，断言就随执行顺序时绿时红。
+    # 用"很久以前"的节拍 + 固定锁把这一步变确定，默认 session factory 仍走真实实现。
+    import app.core.redis_client as rc
+
+    monkeypatch.setattr(maintenance.settings, "upload_gc_enabled", True)
+    monkeypatch.setitem(maintenance._LAST_UPLOAD_GC, "monotonic", -10**9)
+
+    async def _tok(*_a, **_k):
+        return "t"
+
+    async def _release(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(rc, "acquire_lock", _tok)
+    monkeypatch.setattr(rc, "release_lock", _release)
+
     stats = await maintenance.message_stats()
     assert "total" in stats
     token_stats = await maintenance.purge_refresh_tokens(dry_run=True)
