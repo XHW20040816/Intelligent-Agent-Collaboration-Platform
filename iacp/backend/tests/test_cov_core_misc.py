@@ -1,4 +1,4 @@
-"""补齐 app/core 杂项模块的行覆盖率。
+﻿"""补齐 app/core 杂项模块的行覆盖率。
 
 约束：不修改 app/ 业务代码；不访问真实外网/LLM/Docker/Neo4j；
 数据库使用独立测试库（由 TEST_DATABASE_URL 指定），文件系统用 tmp_path。
@@ -960,7 +960,7 @@ class _FakeK32:
 
 def test_windows_api_and_create_job(monkeypatch):
     k32 = _FakeK32()
-    monkeypatch.setattr(pl.ctypes, "WinDLL", lambda *a, **k: k32)
+    monkeypatch.setattr(pl.ctypes, "WinDLL", lambda *a, **k: k32, raising=False)
     lim = pl.ProcessLimiter()
     assert lim._windows_api() is k32
     assert lim._windows_api() is k32  # 缓存
@@ -970,11 +970,11 @@ def test_windows_api_and_create_job(monkeypatch):
     assert lim._job == 1
 
     bad = pl.ProcessLimiter()
-    monkeypatch.setattr(pl.ctypes, "WinDLL", lambda *a, **k: _FakeK32(job=0))
+    monkeypatch.setattr(pl.ctypes, "WinDLL", lambda *a, **k: _FakeK32(job=0), raising=False)
     assert bad.create_job() is False
 
     bad2 = pl.ProcessLimiter()
-    monkeypatch.setattr(pl.ctypes, "WinDLL", lambda *a, **k: _FakeK32(set_ok=0))
+    monkeypatch.setattr(pl.ctypes, "WinDLL", lambda *a, **k: _FakeK32(set_ok=0), raising=False)
     assert bad2.create_job() is False
 
 

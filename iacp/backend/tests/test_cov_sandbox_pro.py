@@ -1265,16 +1265,19 @@ async def test_run_cmd_limited_branches(monkeypatch, tmp_path):
     code, _out, err = await sandbox._run_cmd(["x"], tmp_path, 5, limited=True)
     assert code == 0 and sandbox.has_limit_failure(err)
 
-    # attach 失败 + 严格模式：终止进程树
-    monkeypatch.setattr(settings, "sandbox_require_limits", True)
-    monkeypatch.setattr(sandbox, "ProcessLimiter", _limiter_cls(create=True, attach=False))
-    code, _out, err = await sandbox._run_cmd(["x"], tmp_path, 5, limited=True)
-    assert code == 126 and "已终止" in err
+    # attach 只在 Windows 的 Job Object 路径存在：Unix 用 preexec_fn 的
+    # setrlimit 限额，没有"把进程挂进 job"这一步，attach=False 不产生效果。
+    if sys.platform == "win32":
+        # attach 失败 + 严格模式：终止进程树
+        monkeypatch.setattr(settings, "sandbox_require_limits", True)
+        monkeypatch.setattr(sandbox, "ProcessLimiter", _limiter_cls(create=True, attach=False))
+        code, _out, err = await sandbox._run_cmd(["x"], tmp_path, 5, limited=True)
+        assert code == 126 and "已终止" in err
 
-    # attach 失败 + 非严格：继续并标记
-    monkeypatch.setattr(settings, "sandbox_require_limits", False)
-    code, _out, err = await sandbox._run_cmd(["x"], tmp_path, 5, limited=True)
-    assert code == 0 and sandbox.has_limit_failure(err)
+        # attach 失败 + 非严格：继续并标记
+        monkeypatch.setattr(settings, "sandbox_require_limits", False)
+        code, _out, err = await sandbox._run_cmd(["x"], tmp_path, 5, limited=True)
+        assert code == 0 and sandbox.has_limit_failure(err)
 
 
 @pytest.mark.asyncio
@@ -1312,7 +1315,9 @@ async def test_run_cmd_limited_cleanup(monkeypatch, tmp_path):
     kill_proc = _Proc(0, kill_error=ProcessLookupError())
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _proc_exec(kill_proc))
     monkeypatch.setattr(sandbox, "ProcessLimiter", _limiter_cls(create=True, attach=False))
-    assert (await sandbox._run_cmd(["x"], tmp_path, 5, limited=True))[0] == 126
+    if sys.platform == "win32":
+        # 只有 Windows 有 attach 步骤；Unix 下 attach=False 不改变结果
+        assert (await sandbox._run_cmd(["x"], tmp_path, 5, limited=True))[0] == 126
 
     wait_proc = _Proc(0, wait_error=RuntimeError("gone"))
     monkeypatch.setattr(sandbox.asyncio, "create_subprocess_exec", _proc_exec(wait_proc))

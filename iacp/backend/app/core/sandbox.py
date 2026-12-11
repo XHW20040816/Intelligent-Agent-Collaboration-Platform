@@ -296,6 +296,21 @@ def _sandbox_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+# Node/V8 启动时会为指针压缩 cage 预留数 GB 虚拟地址空间（只是保留，不提交）。
+# 用 RLIMIT_AS=512MB 去限制 node 会直接
+# "Fatal process OOM in Failed to reserve virtual memory for CodeRange" 退出，
+# 在 Linux 上所有 JS/TS 项目的编译与类型检查都会被判失败（Windows 的 Job
+# Object 限制的是提交内存，不受影响，所以本地测不出来）。
+# 因此 node 系命令不设地址空间上限，改用 --max-old-space-size 限制堆；
+# CPU 时间、进程数与执行超时限制保持不变。
+_NODE_BINARIES = frozenset({"node", "nodejs", "npx", "npm", "tsc", "ts-node"})
+
+
+def _is_node_command(args: list[str]) -> bool:
+    exe = str(args[0]).replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return exe in _NODE_BINARIES or exe.startswith("node")
+
+
 async def _run_cmd(
     args: list[str],
     cwd: Path,
@@ -310,6 +325,16 @@ async def _run_cmd(
     整个进程树——`proc.kill()` 只杀直接子进程，孙进程会变成孤儿继续跑。
     限制未能生效时在 stderr 留标记，由调用方如实记 degraded。
     """
+    node_cmd = _is_node_command(args)
+    if node_cmd:
+        # 堆上限取配置内存的一半（至少 128MB、至多 512MB）：既保留内存约束，
+        # 又不让 node 因为虚拟地址预留直接起不来。
+        heap_mb = max(128, min(settings.sandbox_memory_mb // 2, 512))
+        existing = (env_extra or {}).get("NODE_OPTIONS", "")
+        env_extra = {
+            **(env_extra or {}),
+            "NODE_OPTIONS": f"{existing} --max-old-space-size={heap_mb}".strip(),
+        }
     env = _sandbox_env(env_extra)
     limiter: ProcessLimiter | None = None
     limit_failure = ""
@@ -319,6 +344,7 @@ async def _run_cmd(
             memory_mb=settings.sandbox_memory_mb,
             cpu_seconds=settings.sandbox_cpu_limit_seconds,
             max_processes=settings.sandbox_max_processes,
+            limit_address_space=not node_cmd,
         )
         if not limiter.create_job():
             # 常见于父进程已在一个 Windows Job 里（CI / 托管运行环境）。
@@ -1334,6 +1360,9 @@ _TSC_ERR_RE = re.compile(
     re.MULTILINE,
 )
 
+# Windows 盘符绝对路径（C:/x 或 C:\x，已统一成正斜杠）
+_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:/")
+
 
 def _find_tsc() -> list[str] | None:
     """只用全局 tsc；绝不执行项目目录里的 node_modules/.bin。
@@ -1418,6 +1447,11 @@ async def _typecheck_ts(
     for match in _TSC_ERR_RE.finditer(text):
         raw = match.group("file").replace("\\", "/").strip()
         # tsc 输出的是相对项目根的路径或绝对路径，统一成相对路径再判断归属
+        # Windows 盘符路径（C:/x.ts）与 UNC 路径在 POSIX 上不是绝对路径，
+        # Path.is_absolute() 为 False，会被当成"项目内的相对路径"混进 broken。
+        # 这类路径不可能落在 POSIX 项目根里，直接跳过。
+        if _DRIVE_PATH_RE.match(raw) or raw.startswith("//"):
+            continue
         probe = Path(raw)
         try:
             resolved = probe.resolve() if probe.is_absolute() else (project_root / probe).resolve()

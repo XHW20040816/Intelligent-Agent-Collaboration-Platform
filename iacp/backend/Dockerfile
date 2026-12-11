@@ -35,7 +35,7 @@ RUN pip install --no-cache-dir --require-hashes \
     # 装完再卸载比手工裁剪哈希锁安全（不会破坏 --require-hashes 校验）。
     && pip uninstall -y pytest pytest-asyncio pytest-cov iniconfig pluggy >/dev/null 2>&1 || true
 
-# Pro 执行面可选依赖：默认不装（CI/最小镜像），Compose 与生产镜像显式开启。
+# Pro 执行面可选依赖：默认不装（最小镜像），Compose / 生产镜像 / CI 显式开启。
 # Pro 依赖树与基础锁无法合并成单一哈希锁（crewai 1.x 要求 pydantic<2.13），
 # 因此在已校验的基础镜像之上按“精确版本 + 基础约束”安装。
 ARG INSTALL_PRO_EXTRAS=0

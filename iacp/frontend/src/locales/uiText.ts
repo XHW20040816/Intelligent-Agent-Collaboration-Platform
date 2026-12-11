@@ -1011,6 +1011,16 @@ export const EN_TEXT: Record<string, string> = {
   '暂无 prompt 内容，请上传 SKILL.md 文件或手动填写':
     'No prompt content yet; upload a SKILL.md file or fill it in manually',
   暂无检查记录: 'No checks yet',
+  暂无审计日志: 'No audit logs yet',
+  暂无角色: 'No roles yet',
+  暂无团队: 'No teams yet',
+  暂无冲突记录: 'No conflicts yet',
+  回收站为空: 'Recycle bin is empty',
+  该项目的产物未在图投影中关联到概念:
+    "This project's artifacts are not linked to any concept in the graph projection",
+  该任务暂无子任务节点: 'This task has no subtask nodes yet',
+  '没有任务改过这个文件（或图投影中暂无该文件）':
+    'No task has modified this file (or it is not in the graph projection yet)',
   '暂无业务概念，点击「添加概念」或先整理知识自动抽取':
     'No business concepts yet; click "Add concept" or organize knowledge first to extract them',
   '暂无整理后的知识条目，点击「整理知识」从证据中提炼':

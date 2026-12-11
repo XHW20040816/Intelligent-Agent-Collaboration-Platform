@@ -1,4 +1,4 @@
-# Pro 执行面可选依赖（Compose / 生产镜像按需安装；CI 不安装，保持流水线轻量）
+# Pro 执行面可选依赖（Compose / 生产镜像 / CI 安装；基础镜像保持轻量）
 #
 # 安装方式：
 #   pip install -r requirements-pro.txt -c requirements-base-constraints.txt

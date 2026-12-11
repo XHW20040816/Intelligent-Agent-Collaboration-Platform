@@ -1,6 +1,7 @@
 import asyncio
 import mimetypes
 import os
+import re
 import shutil
 import uuid
 import zipfile
@@ -27,6 +28,9 @@ from app.schemas.project import ProjectRename, ProjectResponse
 
 # 产物目录可被 PROJECTS_ROOT 覆盖（云上指向 NAS 挂载点）
 PROJECTS_DIR = projects_root()
+
+# Windows 盘符绝对路径（C:/x），用于跨平台拒绝非相对路径
+_DRIVE_PATH_RE = re.compile(r"^[A-Za-z]:/")
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -206,7 +210,13 @@ async def _read_upload_capped(file: UploadFile, budget: int) -> bytes:
 
 def _safe_project_path(root: Path, rel_path: str) -> Path:
     """安全拼接项目内路径，使用 commonpath 防止同前缀目录绕过。"""
-    rel = str(rel_path).replace("\\", "/").lstrip("/")
+    raw = str(rel_path).replace("\\", "/")
+    # 项目内路径一律是相对路径。Windows 盘符路径（Z:/x）与 UNC 路径
+    # （//host/share）在 POSIX 上不是绝对路径，会被当成普通相对路径拼进项目
+    # 目录，跨平台的"越界"判定因此不一致；这里统一拒绝。
+    if _DRIVE_PATH_RE.match(raw) or raw.startswith("//"):
+        raise HTTPException(status_code=403, detail="路径越界")
+    rel = raw.lstrip("/")
     root_resolved = root.resolve()
     candidate = (root_resolved / rel).resolve()
     try:

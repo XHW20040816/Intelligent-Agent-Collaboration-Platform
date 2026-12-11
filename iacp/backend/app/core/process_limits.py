@@ -80,10 +80,17 @@ class ProcessLimiter:
         memory_mb: int = 512,
         cpu_seconds: int = 90,
         max_processes: int = 16,
+        limit_address_space: bool = True,
     ) -> None:
         self.memory_bytes = max(64, memory_mb) * 1024 * 1024
         self.cpu_seconds = max(5, cpu_seconds)
         self.max_processes = max(2, max_processes)
+        # RLIMIT_AS 限制的是虚拟地址空间，而 Node/V8 在启动时就为指针压缩
+        # cage 预留数 GB 虚拟地址（并不提交内存）。按 512MB 设 RLIMIT_AS 时
+        # node 会直接 "Fatal process OOM in Failed to reserve virtual memory
+        # for CodeRange" 退出。这类运行时改用堆上限（NODE_OPTIONS）约束，
+        # 地址空间上限关闭，CPU 时间/进程数限制保持不变。
+        self.limit_address_space = limit_address_space
         self._job = None
         self._kernel32 = None
 
@@ -97,9 +104,10 @@ class ProcessLimiter:
                 resource.setrlimit(
                     resource.RLIMIT_CPU, (self.cpu_seconds, self.cpu_seconds + 1)
                 )
-                resource.setrlimit(
-                    resource.RLIMIT_AS, (self.memory_bytes, self.memory_bytes)
-                )
+                if self.limit_address_space:
+                    resource.setrlimit(
+                        resource.RLIMIT_AS, (self.memory_bytes, self.memory_bytes)
+                    )
                 try:
                     resource.setrlimit(
                         resource.RLIMIT_NPROC,

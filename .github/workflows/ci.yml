@@ -44,12 +44,23 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: iacp/backend/requirements.lock
+          cache-dependency-path: |
+            iacp/backend/requirements.lock
+            iacp/backend/requirements-pro.txt
       - name: 安装后端依赖（哈希校验）
         working-directory: iacp/backend
         # 锁文件由 CI 在 ubuntu 上生成（scripts/lock_requirements.py），
         # --require-hashes 会拒绝任何与 sha256 不符的包。
         run: pip install --require-hashes -r requirements.lock
+      - name: 安装 Pro 可选依赖（与 Pro 镜像同一口径）
+        working-directory: iacp/backend
+        # 测试套件覆盖 app/pro（CrewAI / AutoGen / LangGraph / Neo4j），这些包
+        # 只写在 requirements-pro.txt：crewai 1.x 要求 pydantic<2.13，与基础锁
+        # 的 2.13.4 冲突，无法合并成单一哈希锁，所以 Dockerfile 是在基础镜像
+        # 之上按"精确版本 + 基础约束"安装的。CI 必须与 Pro 镜像同一口径，
+        # 否则 Pro 用例必然 ModuleNotFoundError（2026-12-11 run 48735615480 的
+        # 14 条失败即此原因）。
+        run: pip install -r requirements-pro.txt -c requirements-base-constraints.txt
       - name: Ruff 静态检查
         working-directory: iacp/backend
         run: |

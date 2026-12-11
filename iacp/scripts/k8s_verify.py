@@ -137,19 +137,52 @@ def check_migrate_job(namespace: str) -> dict[str, Any]:
     )
 
 
+def _deferred_binding_reason(pvc: dict[str, Any]) -> str:
+    """Pending 是否属于"延迟绑定"。
+
+    local-path 这类 StorageClass 的 volumeBindingMode 是 WaitForFirstConsumer：
+    PVC 在第一个使用它的 Pod 调度之前一直是 Pending，这是设计行为而不是故障
+    （备份卷在本地/CI 环境没有 Pod 挂载时永远 Pending）。这时返回一句说明，
+    否则返回空串，仍按未绑定判失败。
+    """
+    sc = (pvc.get("spec") or {}).get("storageClassName") or ""
+    if not sc:
+        return ""
+    proc = kubectl("get", "storageclass", sc, "-o", "json", check=False)
+    if proc.returncode != 0:
+        return ""
+    try:
+        obj = json.loads(proc.stdout)
+    except json.JSONDecodeError:  # pragma: no cover - 集群返回异常
+        return ""
+    if (obj.get("volumeBindingMode") or "Immediate") != "WaitForFirstConsumer":
+        return ""
+    return f"{sc} 为 WaitForFirstConsumer：等待首个 Pod 调度后绑定"
+
+
 def check_pvc(namespace: str) -> dict[str, Any]:
     data = kubectl_json("get", "pvc", "-n", namespace)
     items = data.get("items", [])
     if not items:
         return check("pvc_bound", False, "命名空间内没有 PVC")
-    unbound = [
-        f"{p['metadata']['name']}={p.get('status', {}).get('phase', 'Unknown')}"
-        for p in items
-        if p.get("status", {}).get("phase") != "Bound"
-    ]
+    unbound: list[str] = []
+    deferred: list[str] = []
+    for p in items:
+        name = p["metadata"]["name"]
+        phase = p.get("status", {}).get("phase", "Unknown")
+        if phase == "Bound":
+            continue
+        if phase == "Pending":
+            reason = _deferred_binding_reason(p)
+            if reason:
+                deferred.append(f"{name}=Pending({reason})")
+                continue
+        unbound.append(f"{name}={phase}")
     detail = "; ".join(
         f"{p['metadata']['name']}={p['status']['phase']}" for p in items
     )
+    if deferred:
+        detail += "；延迟绑定: " + ", ".join(deferred)
     return check("pvc_bound", not unbound, detail if not unbound else "未绑定: " + ", ".join(unbound))
 
 
