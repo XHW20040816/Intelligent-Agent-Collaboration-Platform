@@ -694,6 +694,7 @@ OSS_PREFIX=iacp/
 本项目采用 [MIT License](LICENSE)，允许复用、修改与商用，保留版权与许可声明即可。
 
 随仓库分发的第三方内容（运行时依赖、`iacp/backend/skills/` 下的内置技能包、字体与图标）的来源与许可状态见
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；其中 4 个技能包（`ui-ux-pro-max`、`brand`、`banner-design`、`slides`）
-包内未声明许可，公开发布前需按该文件说明补齐或移除。
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。内置技能包来自两个上游仓库（nextlevelbuilder 的设计类技能、
+obra/superpowers 的工程类技能），均为 MIT；作者分发时未逐个目录带许可文件，本仓库已在
+`iacp/backend/skills/` 下按上游补齐 `LICENSE-nextlevelbuilder.txt` 与 `LICENSE-obra-superpowers.txt`（原文逐字复制）。
 
