@@ -281,7 +281,7 @@ export default function Login() {
                     setRecoveryCode('');
                   }}
                 >
-                  {useRecovery ? '改用密码 + 动态验证码' : '验证器丢失？使用恢复码'}
+                  {useRecovery ? t('login.otpToggle') : t('login.recoveryToggle')}
                 </Typography.Link>
               </div>
             )}

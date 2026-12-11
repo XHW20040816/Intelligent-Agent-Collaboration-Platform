@@ -813,6 +813,7 @@ async def test_teams_api_and_team_visibility(
         )
         assert self_assign.status_code == 400, self_assign.text
 
+
         # /users/me 要带上 team_id（前端据此判断能否选"团队可见"）
         me = await demo_client.get("/api/v1/users/me")
         assert me.status_code == 200
@@ -878,3 +879,35 @@ async def test_teams_api_and_team_visibility(
                 update(User).where(User.id == normal.id).values(team_id=None)
             )
             await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_assign_user_team_rejects_unknown_user_and_team(session, seed_users):
+    """兜底：用户/团队不存在时返回 404，而不是把野值写进 users.team_id。"""
+    admin, _normal = seed_users
+
+    with pytest.raises(HTTPException) as missing_user:
+        await team_service.assign_user_team(session, str(uuid.uuid4()), None)
+    assert missing_user.value.status_code == 404
+    assert missing_user.value.detail == "用户不存在"
+
+    with pytest.raises(HTTPException) as missing_team:
+        await team_service.assign_user_team(session, admin.id, str(uuid.uuid4()))
+    assert missing_team.value.status_code == 404
+    assert missing_team.value.detail == "团队不存在"
+
+
+@pytest.mark.asyncio
+async def test_create_team_rejects_blank_name(session):
+    """只填空白字符等同没填：走 400，而不是建出一个无法检索的空名团队。"""
+    with pytest.raises(HTTPException) as blank:
+        await team_service.create_team(session, "   ")
+    assert blank.value.status_code == 400
+    assert blank.value.detail == "团队名称不能为空"
+
+
+@pytest.mark.asyncio
+async def test_team_id_of_short_circuits_for_empty_user(session):
+    """内部调用或用户已被删时 uid 为空，直接返回空串，不再查库。"""
+    assert await knowledge_acl._team_id_of(session, "") == ""
+

@@ -66,7 +66,7 @@
 | LLM 接入 | OpenAI SDK / Anthropic（多模型可配置） |
 | 认证 | JWT（access / refresh token，浏览器经 HttpOnly Cookie 携带）+ bcrypt + 字段加密（cryptography）|
 | 日志 | loguru（按 10 MB 轮转，保留 7 天，落 `backend/logs/iacp_YYYY-MM-DD.log`） |
-| 测试 | pytest + pytest-asyncio（后端 pytest 1894 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 334 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 37 个测试文件、603 项用例，`npm test` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 98.00% / lines 99.90%，已全部达到 97/95/97/97 门禁）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
+| 测试 | pytest + pytest-asyncio（后端 pytest 1897 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96.12%，`--cov-branch` 实测；分支分母含 `# pragma: no cover` 之外的全部条件分支，CI 门禁按行覆盖 ≥98%；独立包 `iacp/agents` + `backend/scripts` 另有 334 项用例，覆盖率 97%、门禁 ≥95%，单独口径统计）；Vitest + Testing Library（前端 37 个测试文件、603 项用例，`npm test` 全绿；覆盖率 statements 99.90% / branches 99.07% / functions 98.00% / lines 99.90%，已全部达到 97/95/97/97 门禁）；Playwright 端到端 26 条（另有 1 条真实模型用例默认跳过） |
 | 存储 | 本地磁盘 / 阿里云 OSS（预签名下载）+ NAS 挂载（`PROJECTS_ROOT`） |
 | 容器化 / 部署 | Docker Compose（本地 PostgreSQL + Redis）、Nginx（`deploy/nginx`）、Terraform（`deploy/aliyun`） |
 
@@ -114,7 +114,7 @@ Intelligent-Agent-Collaboration-Platform/
 │   │   ├── analysis/                # 日志/测试统计分析与可视化（output/ 为产物）
 │   │   ├── scripts/                 # 技能/演示数据导入、备份恢复、OSS 归档、JWT 轮换等脚本
 │   │   ├── skills/                  # 内置技能源（SKILL.md，由 seed_skills.py 导入）
-│   │   ├── tests/                   # 后端业务代码单元测试（pytest 1894 passed / 0 skipped）
+│   │   ├── tests/                   # 后端业务代码单元测试（pytest 1897 passed / 0 skipped）
 │   │   ├── tests_ops/               # 独立包测试（iacp/agents + backend/scripts，334 项，独立覆盖率口径）
 │   │   ├── migrations/              # Alembic 迁移脚本
 │   │   ├── uploads/                 # 项目上传文件（运行产物）
@@ -403,7 +403,7 @@ python analysis/log_analysis.py         # 生成日志/测试统计与可视化�
 
 任务分配对照实验（集中式合同网 vs IoA 自由协商，离线确定性仿真，40 场景）与对照/消融实验（固定评测集 `exp-ds-v4`、30 题 × 3 次重复、判定器版本与口径说明）的结论汇总在 `docs/文档汇编/IACP项目结论汇编.md`，复现脚本为 `iacp/scripts/team_allocation_benchmark.py`。规划子集上 IACP 编排与同提示词单次调用均为 87/90 = 96.7%（任务聚类 Bootstrap 95% CI [91.1%, 100%] 与 [93.3%, 100%]），裸模型为 37/90 = 41.1%（[28.9%, 53.3%]）；配对均值差显示编排减同提示词单次调用为 0.000（[-0.067, +0.056]），说明首轮质量提升主要来自质量维度提示词，审查—修复回路的增量价值是失败恢复：把 10 题小样本的 9 个失败方案全部恢复（9/9；第 9 个 `plan-divergence-01` 经确定性判定器修正为通过）。早期 10 题单次结果（10/10 vs 1/10）因区间过宽、且对题目构成敏感，不再作为对外引用。
 
-测试规模：**后端 pytest 1894 passed / 0 skipped，行覆盖率 100%、分支覆盖率 96%**（2026-12-11 全量口径，`--cov-branch`，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）；另有**独立包 `iacp/agents` + `backend/scripts` 334 项用例、覆盖率 97%**，按独立口径统计与门禁（见上一节）。
+测试规模：**后端 pytest 1897 passed / 0 skipped，行覆盖率 100%（16575 statements / 0 missing）、分支覆盖率 96.12%（5074 branches / 197 半分支）**（2026-12-11 全量口径，`--cov-branch`，单机 9 分 53 秒，结论汇总见 `docs/文档汇编/IACP项目结论汇编.md`）；另有**独立包 `iacp/agents` + `backend/scripts` 334 项用例、覆盖率 97%**，按独立口径统计与门禁（见上一节）。
 
 口径说明：行覆盖率按 coverage 默认口径统计，**88 处 `# pragma: no cover` 标记的防御分支（进程退出兜底、平台不可达的降级分支等）不计入分母**；分支覆盖率是 `--cov-branch` 下「条件分支被走过两个方向」的比例，未走全的分支主要集中在异常兜底与并发竞速的少数路径（如 `execution_engine`、`group_negotiation` 的重试分支）。复测命令：
 

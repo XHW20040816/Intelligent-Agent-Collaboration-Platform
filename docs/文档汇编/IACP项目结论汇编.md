@@ -17,7 +17,7 @@ IACP 是一个以“意图可计算、执行可分层、协作可治理”为主
 2. **编排的可测增量在失败恢复与执行前拦截。** 9 个失败样本经审查—修复回路全部恢复（9/9）；项目级一致性缺陷注入 30 例，单次规划 19/30 → 审计—修复 30/30（McNemar p=0.00098）；自愈故障注入 200 次配对，88/200 → 191/200（p≈1.97e-31）。
 3. **成本可分层。** 单位成功任务调用数：IACP 3.18，同提示词单次调用 2.07，裸模型 4.87。Flash/Pro 双执行面把“快思考/慢思考”固化为执行语义，而不是按模型名临时路由。
 4. **协作主线是集中式合同网，不是自由群聊。** CfP → PROPOSE → ACCEPT/REJECT 的授标过程可审计、可复现；IoA 式自由协商仅作为 40 场景对照实验（`TEAM_EXPERIMENT_ENABLED=true`，seed 20261209）。
-5. **工程结论可复核。** 后端 1894 passed / 0 skipped（行覆盖率 100%、分支 96%），独立部署包（`iacp/agents` + `backend/scripts`）334 项用例、覆盖率 97%，前端 603 项单测（37 个文件，当前行覆盖率 99.90%）与 26 条 E2E 通过；kind 三节点集群 15/15 运行态断言、20/20 编排检查、14/14 Pro 组件探针通过；10 个 Service 均为 ClusterIP、无 NodePort。
+5. **工程结论可复核。** 后端 1897 passed / 0 skipped（行覆盖率 100%、分支 96.12%），独立部署包（`iacp/agents` + `backend/scripts`）334 项用例、覆盖率 97%，前端 603 项单测（37 个文件，当前行覆盖率 99.90%）与 26 条 E2E 通过；kind 三节点集群 15/15 运行态断言、20/20 编排检查、14/14 Pro 组件探针通过；10 个 Service 均为 ClusterIP、无 NodePort。
 
 ---
 
@@ -145,7 +145,7 @@ IACP 是一个以“意图可计算、执行可分层、协作可治理”为主
 
 | 项目 | 结论 |
 |---|---|
-| 后端测试 | 116 个 `test_*.py`，**1894 passed / 0 skipped**，行覆盖率 **100%**（16413 statements / 0 missing）、分支覆盖率 **96%**（5036 branches / 196 半分支） |
+| 后端测试 | 116 个 `test_*.py`，**1897 passed / 0 skipped**（单机全量 9 分 53 秒），行覆盖率 **100%**（16575 statements / 0 missing）、分支覆盖率 **96.12%**（5074 branches / 197 半分支） |
 | 独立包测试 | `iacp/agents`（10 入口 + shared 服务端/引导，1829 行）与 `backend/scripts`（19 个 Python 脚本 + 1 个 shell 脚本）单列一套：`tests_ops` **334 passed / 0 skipped**，覆盖率 **97%**（行 98.6%，2103 statements / 30 missing / 648 branches），CI 门禁 ≥95% |
 | 前端单测 | Vitest 37 个测试文件、**603 项用例**全部通过；覆盖率 statements 99.90% / branches 99.07% / functions 98.00% / lines 99.90%，全部达到 97/95/97/97 门禁 |
 | 端到端 | Playwright 8 个 spec、**26 条用例**通过；另 1 条 `LIVE_MODEL=1` 真实模型用例默认跳过 |
@@ -258,7 +258,7 @@ IACP 是一个以“意图可计算、执行可分层、协作可治理”为主
 | Worker 类型 | 6 类 |
 | K8s Deployment / Service | 10 / 10（Service 全 ClusterIP） |
 | NetworkPolicy | 6 条 |
-| 后端测试 | 1894 passed / 0 skipped，行覆盖率 100%（分支 96%） |
+| 后端测试 | 1897 passed / 0 skipped，行覆盖率 100%（分支 96.12%） |
 | 独立包测试 | 334 passed / 0 skipped，覆盖率 97%（agents + scripts，独立口径） |
 | 前端单测 / E2E | 418 / 26（另 1 条真实模型默认跳过） |
 | 变异测试 | 27/27 killed |

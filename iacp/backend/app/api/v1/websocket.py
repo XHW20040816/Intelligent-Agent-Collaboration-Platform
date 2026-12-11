@@ -7,12 +7,14 @@ WebSocket 端点 — 实时推送任务和子任务状态变更。
 import asyncio
 import json
 import time
+from contextlib import suppress
 from uuid import uuid4
 
 import jwt
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from loguru import logger
 from sqlalchemy import select
+from starlette.websockets import WebSocketState
 
 from app.config import settings
 from app.core import jwt_keys
@@ -369,7 +371,9 @@ async def websocket_status(
                     __name__, "websocket_status", exc, level="warning"
                 )  # pragma: no cover
         await _release_ws_slot(user_key, ws_slot)
-        try:
-            await websocket.close()
-        except Exception as exc:
-            log_swallowed(__name__, "websocket_status", exc, level="warning")
+        # 客户端已断开时 Starlette 已经发过 websocket.close，再关一次会抛
+        # RuntimeError("Unexpected ASGI message 'websocket.close' ...")，
+        # 表现为每次正常断开都打一条无害的 WARNING，掩盖真正的异常。先看状态再关。
+        if websocket.client_state == WebSocketState.CONNECTED:
+            with suppress(Exception):
+                await websocket.close()

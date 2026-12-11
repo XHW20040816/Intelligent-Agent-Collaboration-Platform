@@ -23,6 +23,13 @@ from sqlalchemy.pool import NullPool
 
 # 测试库隔离：显式提供 TEST_DATABASE_URL / TEST_REDIS_URL 时优先使用，
 # 避免测试直接读写开发/生产库。未提供时保持原有行为，避免破坏本地流程。
+# Windows 上把 localhost 换成 127.0.0.1：redis 每次新建连接都要做 IPv6→IPv4
+# 回退解析，实测单次约 2s；而"清提交配额"夹具每个用例都会连一次 Redis，
+# 写成 localhost 会让整个套件慢 2–3 倍（16 个用例 67s → 25s）。
+for _var in ("TEST_DATABASE_URL", "TEST_REDIS_URL"):
+    _val = os.environ.get(_var)
+    if _val and "//localhost" in _val:
+        os.environ[_var] = _val.replace("//localhost", "//127.0.0.1")
 if os.environ.get("TEST_DATABASE_URL"):
     os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 if os.environ.get("TEST_REDIS_URL"):

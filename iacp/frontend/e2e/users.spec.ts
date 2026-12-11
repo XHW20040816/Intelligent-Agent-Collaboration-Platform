@@ -5,7 +5,8 @@ test.describe('用户管理页', () => {
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page);
     await page.goto('/users');
-    await expect(page.getByRole('heading', { name: '用户管理' })).toBeVisible();
+    // 页面有两个同名标题：全局页头 h4 与页头大标题 h2，按层级锁定后者
+    await expect(page.getByRole('heading', { name: '用户管理', level: 2 })).toBeVisible();
   });
 
   test('列表展示真实用户并带角色与状态标签', async ({ page }) => {
