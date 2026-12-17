@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 生产 + cert-manager 自动签发 Ingress 证书。
+#
+# Issuer/Certificate 已抽到 components/certmanager-tls，与
+# overlays/prod-selfhosted-certmanager 共用同一份定义。
+#
+# 用法：
+#   kustomize edit set image iacp-backend=ghcr.io/<owner>/<repo>/backend:sha-xxxx
+#   kubectl apply -k deploy/k8s/overlays/prod-certmanager
+#   kubectl -n iacp wait --for=condition=Ready certificate/iacp-tls --timeout=300s
+#
+# 命名空间级 Issuer 而不是 ClusterIssuer：kustomize 的 namespace 转换器不知道
+# CRD 作用域，会给 ClusterIssuer 也加上 metadata.namespace，集群作用域对象带
+# namespace 会被 API Server 拒绝或产生多环境不一致；Issuer 权限面也更小。
+namespace: iacp
+
+resources:
+  - ../prod
+  - ../../components/certmanager-tls

@@ -1,0 +1,82 @@
+# ── Python ──────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.pytest_tmp*/
+.mypy_cache/
+.cache/
+.venv/
+**/venv/
+
+# ── 运行产物 ────────────────────────────────────────────────────────
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+chroma_db/
+**/uploads/projects/
+**/analysis/output/
+
+# 验证产物：由本地脚本/CI 生成并以 Actions artifact 归档，不随仓库分发
+k8s-evidence/*
+!k8s-evidence/README.md
+
+# ── 二进制调试符号与本地备份（大文件不入库，本地保留） ────────────────
+*.pdb
+*.zip
+*.bak
+*.db.bak.*
+# filter-repo 等工具生成的历史备份包（本地保留，避免误提交大文件）
+*.bundle
+
+# ── 技能执行期投影：表（config.files）在加载时还原到这里 ──────────────
+# 数据源是 skill_configs 表，本目录可随时删除并按表重建，不入库。
+iacp/backend/.skill_runtime/
+
+# ── Node / 前端构建 ─────────────────────────────────────────────────
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+*.local
+
+# ── 环境变量与密钥 ──────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+# 阿里云生产模板只有占位值，必须随仓库分发，否则文档里的 cp 步骤不可用
+!.env.production.example
+# gen-iacp-secrets.sh 的默认输出文件，含明文密钥
+IACP_SECRETS_ENV
+.jwt_secret
+**/.jwt_secret
+
+# ── IDE / 系统 ──────────────────────────────────────────────────────
+.idea/
+.vscode/
+.trae/
+.DS_Store
+Thumbs.db
+
+# ── 临时材料（不纳入版本控制） ──────────────────────────────────────
+.tmp/
+.screenshots/
+
+iacp/backend/backups/
+iacp/frontend/test-results/
+iacp/frontend/playwright-report/
+iacp/frontend/coverage/
+iacp/backend/coverage.json
+.coverage
+
+# ── 仓库发布排除项（实验数据 / 答辩材料 / 本地工具缓存） ──────────────
+/实验README.md
+/iacp/experiments/
+/答辩PPT.pptx
+/答辩PPT.html
+.terraform/
+.hypothesis/
+.ruff_cache/

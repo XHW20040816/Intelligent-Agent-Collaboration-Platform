@@ -1,0 +1,47 @@
+# gitleaks 配置：在官方默认规则之上，只加"本仓库确定是假值"的豁免。
+# 目的很实际——钩子一旦开始误报，就会被 `git commit --no-verify` 长期绕过，
+# 等于没装。默认规则里 `generic-api-key`（按熵判断）和 `jwt` 对测试夹具、
+# 构建产物、本地运行产物几乎必然误报，因此按下述边界豁免。
+#
+# 用法：仓库内直接 `gitleaks git --staged`，配置会自动被发现。
+
+[extend]
+useDefault = true
+
+# ① 本地/构建产物：这些路径本来就被 .gitignore 排除，只在 `gitleaks dir` 全盘
+#    扫描时才会扫到，不属于"提交内容"。
+[[allowlists]]
+description = "gitignore 覆盖的本地与构建产物"
+paths = [
+  '''(?i)^iacp/frontend/(node_modules|dist|build)/''',
+  '''(?i)^iacp/backend/(uploads|logs|backups)/''',
+  '''(?i)^iacp/(experiments/results|\.locks)/''',
+  '''(?i)__pycache__''',
+  '''(?i)(^|/)\.env$''',
+  '''(?i)(^|/)\.env\.(local|production)$''',
+  '''(?i)\.(png|jpg|jpeg|gif|webp|ico|pdf|woff2?|pyc|zip|jar)$''',
+]
+
+# ② 测试与运维脚本：这些文件里出现的 key 全是构造出来的夹具
+#    （`sk-SECRET-SHOULD-NOT-LEAK`、伪造 JWT、口令字符集等），
+#    真实密钥不会写在这里。逐个文件豁免，不做整个 tests/ 目录的"一刀切"。
+[[allowlists]]
+description = "测试夹具与脱敏样本"
+paths = [
+  '''^iacp/backend/tests_ops/''',
+  '''^iacp/backend/tests/test_round9_knowledge_isolation\.py$''',
+  '''^iacp/backend/tests/test_cov_api\.py$''',
+  '''^iacp/backend/tests/test_cov_boot_services\.py$''',
+  '''^iacp/scripts/(pentest_prod_local|create_demo_admin|check_secrets)\.py$''',
+]
+
+# ③ 文档中的占位符与脱敏示例（`CHANGE_ME`、`<pwd>`、`${VAR}`、`***REDACTED***`）。
+[[allowlists]]
+description = "文档占位符"
+regexes = [
+  '''(?i)CHANGE_ME''',
+  '''\$\{[A-Z_]+\}''',
+  '''(?i)\*\*\*REDACTED\*\*\*''',
+  '''(?i)sk-SECRET-SHOULD-NOT-LEAK''',
+  '''LTAI5tExample1234''',
+]

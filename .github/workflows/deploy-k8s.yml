@@ -1,0 +1,333 @@
+name: Deploy (Kubernetes)
+
+# 把镜像真正部署进集群，并在集群里验证结果。
+#
+# 触发：
+#   1. 手动触发（workflow_dispatch）——首发一次必走这条；
+#   2. CI 在 main 上成功后自动触发，但要求仓库变量 AUTO_DEPLOY=true，
+#      否则只在手动触发时部署，避免凭据没配好就一路红灯。
+#
+# 需要的配置（仓库 Settings → Secrets and variables → Actions）：
+#   secrets.KUBE_CONFIG_B64   集群 kubeconfig 的 base64（推荐）
+#   或 secrets.KUBE_CONFIG    原始 kubeconfig 文本
+#   secrets.IACP_SECRETS_ENV  iacp-secrets 的 KEY=VALUE 多行文本
+#                             （DATABASE_URL/POSTGRES_PASSWORD/JWT_SECRET_KEY/ENCRYPTION_KEY 必填）
+#   secrets.GHCR_PAT          带 read:packages 的 PAT，用于创建 regcred
+#   vars.GHCR_USERNAME        GHCR 用户名（缺省用 github.actor）
+#   vars.AUTO_DEPLOY          "true" 时才允许 CI 成功后自动部署
+#   vars.K8S_NAMESPACE        默认 iacp
+#   vars.PROD_DOMAIN          生产域名（只填主机名，如 iacp.example.org）
+#   vars.RWX_STORAGE_CLASS    生产共享卷的存储类：`kubectl get sc` 里支持
+#                             ReadWriteMany 的类（NFS Provisioner / NAS / EFS），集群内即 0 元
+#   vars.BLOCK_STORAGE_CLASS  仅 overlay=prod-selfhosted 需要：PG/Redis/Kafka 数据卷的
+#                             RWO 块存储类，优先 volumeBindingMode=WaitForFirstConsumer
+#                             （本地盘类即可，0 元）
+#   vars.PROD_KAFKA_SECURITY_PROTOCOL  默认 SASL_SSL；托管形态必须含 SSL
+#   vars.ACME_EMAIL           仅 overlay=*-certmanager 时需要：Let's Encrypt 账号邮箱
+#   secrets.PROD_REDIS_URL    托管 Redis/Tair 连接串（必须带认证）
+#                             overlay=prod-selfhosted 不需要：连接串在 iacp-secrets
+#   secrets.PROD_KAFKA_BOOTSTRAP_SERVERS 托管 Kafka broker 列表
+#                             overlay=prod-selfhosted 不需要：固定 kafka:9092
+#   vars.MANAGED_NEO4J_URI    仅 overlay=prod-managed-graph 时需要
+#   iacp-secrets 需包含 AGENT_TOKEN/AGENT_TASK_TOKEN/BOOTSTRAP_ADMIN_TOKEN，
+#   以及图开启时的 NEO4J_PASSWORD；Kafka SASL 用户名/密码也放这里。
+#   overlay=prod-selfhosted 时还要有 REDIS_URL/REDIS_PASSWORD 与
+#   KAFKA_SASL_USERNAME/KAFKA_SASL_PASSWORD（scripts/gen-iacp-secrets.sh 一次生成）。
+#
+# 集群侧准备由流水线里的 scripts/k8s_bootstrap.py 自动完成（幂等）：
+#   namespace iacp、Secret iacp-secrets、Secret regcred。
+# 脚本会拒绝覆盖与集群里指纹不同的 ENCRYPTION_KEY——多副本密钥不一致时，
+# 一个副本写入的 Agent 密文在另一个副本解密会失败，表现为随机 500。
+#
+# 注意：GHCR 私有镜像的拉取凭据不能复用 GITHUB_TOKEN（集群外无法验证），
+# 必须用带 read:packages 的 PAT 建 docker-registry secret。
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 镜像 tag（留空使用本次提交的 sha-<12>）
+        required: false
+      namespace:
+        description: 目标命名空间
+        default: iacp
+      overlay:
+        description: kustomize overlay（prod / prod-selfhosted / prod-selfhosted-certmanager / prod-managed-graph / prod-certmanager）
+        default: prod
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-k8s-${{ github.event.inputs.namespace || 'iacp' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 部署到 Kubernetes
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && vars.AUTO_DEPLOY == 'true')
+    runs-on: ubuntu-latest
+    # 建议在仓库里建同名 Environment 并配置审批人：
+    # 生产发布的最后一道人工闸门不放在脚本里。
+    environment: production
+    env:
+      NAMESPACE: ${{ github.event.inputs.namespace || vars.K8S_NAMESPACE || 'iacp' }}
+      OVERLAY: ${{ github.event.inputs.overlay || 'prod' }}
+      KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+      KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: 解析部署版本
+        id: tag
+        run: |
+          SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+          TAG="${{ github.event.inputs.image_tag }}"
+          if [ -z "$TAG" ]; then TAG="sha-${SHA::12}"; fi
+          echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "部署版本: ${TAG} (${SHA})"
+
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.32.2
+
+      - uses: imranismail/setup-kustomize@v2
+        with:
+          kustomize-version: 5.5.0
+
+      - name: 写入集群凭据
+        run: |
+          mkdir -p "$HOME/.kube"
+          if [ -n "${KUBE_CONFIG_B64}" ]; then
+            printf '%s' "${KUBE_CONFIG_B64}" | base64 -d > "$HOME/.kube/config"
+          elif [ -n "${KUBE_CONFIG}" ]; then
+            printf '%s' "${KUBE_CONFIG}" > "$HOME/.kube/config"
+          else
+            echo "缺少 KUBE_CONFIG_B64 / KUBE_CONFIG，无法部署" >&2
+            exit 1
+          fi
+          chmod 600 "$HOME/.kube/config"
+          kubectl cluster-info
+
+      - name: 注入不可变镜像 tag
+        working-directory: iacp/deploy/k8s/overlays/${{ env.OVERLAY }}
+        run: |
+          # GHCR 路径必须全小写
+          PREFIX="ghcr.io/${GITHUB_REPOSITORY,,}"
+          TAG="${{ steps.tag.outputs.value }}"
+          kustomize edit set image iacp-backend="${PREFIX}/backend:${TAG}"
+          kustomize edit set image iacp-agents="${PREFIX}/agents:${TAG}"
+          kustomize edit set image iacp-web="${PREFIX}/frontend:${TAG}"
+          echo "--- 渲染出的镜像 ---"
+          kustomize build . | grep -E "^\s+image:" | sort -u
+
+      - name: 替换环境相关占位符
+        env:
+          RWX_STORAGE_CLASS: ${{ vars.RWX_STORAGE_CLASS }}
+          BLOCK_STORAGE_CLASS: ${{ vars.BLOCK_STORAGE_CLASS }}
+          MANAGED_NEO4J_URI: ${{ vars.MANAGED_NEO4J_URI }}
+          PROD_DOMAIN: ${{ vars.PROD_DOMAIN }}
+          PROD_REDIS_URL: ${{ secrets.PROD_REDIS_URL }}
+          PROD_KAFKA_BOOTSTRAP_SERVERS: ${{ secrets.PROD_KAFKA_BOOTSTRAP_SERVERS }}
+          PROD_KAFKA_SECURITY_PROTOCOL: ${{ vars.PROD_KAFKA_SECURITY_PROTOCOL || 'SASL_SSL' }}
+          ACME_EMAIL: ${{ vars.ACME_EMAIL }}
+        run: |
+          # 存储类/域名/托管中间件地址都是环境相关值，不应提交进仓库；
+          # 用仓库变量/Secrets 在 CI 工作区替换。任何一项缺失都直接失败，
+          # 不要留占位符进集群（否则 preflight 也会拦，但这里报错更直接）。
+          if [ -z "${PROD_DOMAIN}" ]; then
+            echo "缺少 vars.PROD_DOMAIN（例如 iacp.example.org，不要带 https://）" >&2
+            exit 1
+          fi
+          if [ -z "${RWX_STORAGE_CLASS}" ]; then
+            echo "缺少 vars.RWX_STORAGE_CLASS（支持 RWX 的 StorageClass）" >&2
+            exit 1
+          fi
+          # 自建数据面与托管数据面对"必须提供什么"的要求不同：
+          #   自建：Redis 连接串与 Kafka 地址由集群内 Service + iacp-secrets 决定，
+          #         但 PG/Redis/Kafka 的数据卷需要块存储类；
+          #   托管：需要连接串与 broker 列表，不碰块存储。
+          if [ "${OVERLAY}" = "prod-selfhosted" ]; then
+            if [ -z "${BLOCK_STORAGE_CLASS}" ]; then
+              echo "overlay=prod-selfhosted 需要 vars.BLOCK_STORAGE_CLASS（RWO 块存储类）" >&2
+              exit 1
+            fi
+          else
+            if [ -z "${PROD_REDIS_URL}" ]; then
+              echo "缺少 secrets.PROD_REDIS_URL（托管 Redis/Tair 连接串）" >&2
+              exit 1
+            fi
+            if [ -z "${PROD_KAFKA_BOOTSTRAP_SERVERS}" ]; then
+              echo "缺少 secrets.PROD_KAFKA_BOOTSTRAP_SERVERS（托管 Kafka broker 列表）" >&2
+              exit 1
+            fi
+          fi
+          case "${OVERLAY}" in
+            *certmanager)
+              if [ -z "${ACME_EMAIL}" ]; then
+                echo "overlay=${OVERLAY} 需要 vars.ACME_EMAIL（Let's Encrypt 账号邮箱）" >&2
+                exit 1
+              fi
+              ;;
+          esac
+          export PROD_DOMAIN PROD_REDIS_URL PROD_KAFKA_BOOTSTRAP_SERVERS \
+                 PROD_KAFKA_SECURITY_PROTOCOL ACME_EMAIL OVERLAY
+          export RWX_STORAGE_CLASS BLOCK_STORAGE_CLASS
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          # 占位符可能出现在三处：所选 overlay 自己的 kustomization/附加清单
+          # （如 prod-certmanager 的 Certificate）、被它引用的 prod overlay，
+          # 以及自建数据面组件（components/selfhosted 的 storageClassName）。
+          # 只改其中之一会让 Ingress 域名与证书域名不一致，或让 PVC 永远 Pending
+          # ——现象却分别报在 "证书一直不 Ready" 与 "API 起不来"。
+          overlay = os.environ.get("OVERLAY", "prod").strip() or "prod"
+          overlay_dir = Path(f"iacp/deploy/k8s/overlays/{overlay}")
+          candidates = sorted(overlay_dir.glob("*.yaml"))
+          candidates.append(Path("iacp/deploy/k8s/overlays/prod/kustomization.yaml"))
+          selfhosted_dir = Path("iacp/deploy/k8s/components/selfhosted")
+          if selfhosted_dir.is_dir():
+              candidates.extend(sorted(selfhosted_dir.glob("*.yaml")))
+          # cert-manager 组件（Issuer/Certificate）被 prod-certmanager 与
+          # prod-selfhosted-certmanager 共用，占位符也必须在这里替换，
+          # 否则会带着 REPLACE_WITH_PROD_DOMAIN 进集群，证书签给错误域名。
+          certmgr_dir = Path("iacp/deploy/k8s/components/certmanager-tls")
+          if certmgr_dir.is_dir():
+              candidates.extend(sorted(certmgr_dir.glob("*.yaml")))
+
+          domain = os.environ["PROD_DOMAIN"].strip()
+          for prefix in ("https://", "http://"):
+              if domain.startswith(prefix):
+                  domain = domain[len(prefix):]
+          # 缺失时保留占位符而不是替换成空串：空串会让清单"看起来合法"
+          # （storageClassName: "" 等价于用默认类），preflight 就再也拦不住。
+          replacements = {
+              "REPLACE_WITH_PROD_DOMAIN": domain,
+              "REPLACE_WITH_REDIS_URL": os.environ.get("PROD_REDIS_URL") or "REPLACE_WITH_REDIS_URL",
+              "REPLACE_WITH_KAFKA_BOOTSTRAP_SERVERS": os.environ.get("PROD_KAFKA_BOOTSTRAP_SERVERS") or "REPLACE_WITH_KAFKA_BOOTSTRAP_SERVERS",
+              "REPLACE_WITH_KAFKA_SECURITY_PROTOCOL": os.environ["PROD_KAFKA_SECURITY_PROTOCOL"],
+              "REPLACE_WITH_RWX_STORAGE_CLASS": os.environ["RWX_STORAGE_CLASS"],
+              "REPLACE_WITH_BLOCK_STORAGE_CLASS": os.environ.get("BLOCK_STORAGE_CLASS") or "REPLACE_WITH_BLOCK_STORAGE_CLASS",
+              "REPLACE_WITH_ACME_EMAIL": os.environ.get("ACME_EMAIL", ""),
+          }
+          touched = []
+          for path in dict.fromkeys(candidates):
+              if not path.exists():
+                  continue
+              text = path.read_text(encoding="utf-8")
+              original = text
+              for key, value in replacements.items():
+                  if key in text:
+                      text = text.replace(key, value)
+                      touched.append(f"{path}:{key}")
+              if text != original:
+                  path.write_text(text, encoding="utf-8")
+          print("占位符替换完成:", ", ".join(touched) or "无")
+          PY
+          if [ "${OVERLAY}" = "prod-managed-graph" ]; then
+            if [ -z "${MANAGED_NEO4J_URI}" ]; then
+              echo "overlay=prod-managed-graph 需要 vars.MANAGED_NEO4J_URI" >&2
+              exit 1
+            fi
+            sed -i "s|REPLACE_WITH_MANAGED_NEO4J_URI|${MANAGED_NEO4J_URI}|" \
+              "iacp/deploy/k8s/overlays/prod-managed-graph/kustomization.yaml"
+          fi
+
+      - name: 集群侧引导（namespace / iacp-secrets / regcred）
+        working-directory: iacp
+        env:
+          IACP_SECRETS_ENV: ${{ secrets.IACP_SECRETS_ENV }}
+          REGISTRY_USERNAME: ${{ vars.GHCR_USERNAME || github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GHCR_PAT }}
+        run: |
+          # 把注释里的三条 kubectl 命令变成固定一步；缺密钥直接失败，
+          # 而不是 apply 之后等 Pod 用随机密钥起来再排查。
+          if [ -z "${IACP_SECRETS_ENV}" ]; then
+            echo "缺少 secrets.IACP_SECRETS_ENV（iacp-secrets 的 KEY=VALUE 文本）" >&2
+            exit 1
+          fi
+          if [ -z "${REGISTRY_TOKEN}" ]; then
+            echo "缺少 secrets.GHCR_PAT（read:packages），无法创建 regcred" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "${IACP_SECRETS_ENV}" > /tmp/iacp-secrets.env
+          trap 'rm -f /tmp/iacp-secrets.env' EXIT
+          python scripts/k8s_bootstrap.py \
+            --namespace "$NAMESPACE" \
+            --env-file /tmp/iacp-secrets.env \
+            --registry ghcr.io \
+            --registry-user "${REGISTRY_USERNAME}" \
+            --registry-token "${REGISTRY_TOKEN}"
+
+      - name: 发布前集群体检
+        working-directory: iacp
+        run: |
+          # 云端集群与 kind 的差异不会以"环境错"出现，而是伪装成业务错：
+          # 没默认 StorageClass → PVC 一直 Pending；缺 regcred → 全员
+          # ImagePullBackOff；清单里 REPLACE_WITH_* 没换 → 拉一个不存在的镜像。
+          # 这些都在 apply 之前判掉，避免 10 分钟后收一句"等 postgres 超时"。
+          python scripts/k8s_cluster_preflight.py \
+            --overlay "deploy/k8s/overlays/${OVERLAY}" \
+            --namespace "$NAMESPACE" \
+            --json-out "../k8s-evidence/cluster-preflight.json"
+
+      - name: 发布（记录回滚基线）
+        working-directory: iacp
+        run: |
+          # 部署逻辑抽在 scripts/k8s_release.py 里，与 kind 上的回滚回归验证
+          # 跑同一份实现：删除不可变 Job → apply → 等迁移 → 等滚动 → 记基线。
+          python scripts/k8s_release.py deploy \
+            --namespace "$NAMESPACE" \
+            --overlay "deploy/k8s/overlays/${OVERLAY}" \
+            --json-out "../k8s-evidence/release.json" \
+            --baseline-out /tmp/baseline.json
+
+      - name: 集群内验证
+        id: verify
+        working-directory: iacp
+        run: |
+          python scripts/k8s_verify.py \
+            --namespace "$NAMESPACE" \
+            --json-out "../k8s-evidence/deploy.json"
+
+      - name: 归档验证证据
+        if: always() && steps.verify.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: k8s-evidence-${{ steps.tag.outputs.value }}
+          path: k8s-evidence/
+          retention-days: 30
+
+      - name: 失败时收集现场
+        if: failure()
+        run: |
+          kubectl get pods -n "$NAMESPACE" -o wide || true
+          kubectl describe pods -n "$NAMESPACE" | tail -200 || true
+          kubectl logs -n "$NAMESPACE" -l app=iacp-api --tail=100 --all-containers || true
+
+      - name: 回滚到发布前版本
+        if: failure()
+        working-directory: iacp
+        run: |
+          # 只对镜像真的变过的 Deployment 执行 undo，避免把上一次正常发布
+          # 一起退掉；回滚后会重新读镜像核对是否真的回到基线。
+          if [ ! -f /tmp/baseline.json ]; then
+            echo "没有发布基线（失败发生在发布之前），跳过回滚"
+            exit 0
+          fi
+          cat /tmp/baseline.json
+          python scripts/k8s_release.py rollback \
+            --namespace "$NAMESPACE" \
+            --baseline /tmp/baseline.json

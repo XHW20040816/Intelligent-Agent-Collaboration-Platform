@@ -1,0 +1,49 @@
+# ── Ruff 静态检查配置（显式化，不再依赖工具默认值）────────────────────
+# CI 与本地均锁定 ruff==0.8.4（见 .github/workflows/ci.yml 与 requirements.lock），
+# 本文件保证"跑哪些规则"同样可预期，避免"规则集随工具版本漂移"。
+
+target-version = "py312"
+# 仅作记录：当前启用集不含 E501（行超长），与 0.8.4 默认行为一致
+line-length = 120
+exclude = ["venv", ".venv", "logs", "uploads"]
+
+[lint]
+# E4/E7/E9 = pycodestyle 子集（缩进、比较、运行时语法），F = pyflakes
+# （未用导入/未定义名/格式化串问题），与 ruff 默认集一致；
+# I = import 排序，W = 尾随空白等空白类问题 —— 新增的两类零争议规则，
+# 全部支持 --fix 自动修复。
+select = ["E4", "E7", "E9", "F", "I", "W", "B"]
+
+# 暂无豁免项：B 组（含 B904 异常链）全部纳入门禁。
+# 需要临时豁免时优先精确到单行 `# noqa: <规则> - <理由>`，不要在此处放宽整组。
+
+[lint.flake8-bugbear]
+# 以下调用都是声明式注册（FastAPI 依赖/参数默认位、权限校验装饰器工厂），
+# 在导入期求值一次且不可变，不属于"函数调用默认参数"的误用模式。
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Body",
+    "fastapi.Path",
+    "fastapi.Header",
+    "fastapi.Cookie",
+    "fastapi.Form",
+    "fastapi.File",
+    "fastapi.Security",
+    "app.api.deps.require_permission",
+    "require_permission",
+]
+
+[lint.per-file-ignores]
+# 测试文件允许更宽松的断言风格（用例按被测模块分节、import 就近写在节首）。
+# 同时写两条 glob：`tests/*` 匹配"在 backend 目录下跑"（CI），`**/tests/*` 匹配
+# "从仓库根跑"（pre-commit 传的是 iacp/backend/tests/... 这样的相对路径）。
+# 只写前者时两种跑法判定不同——本地提交报 E402、CI 却绿。
+"tests/*" = ["E402"]
+"**/tests/*" = ["E402"]
+
+[lint.isort]
+# 显式声明第一方包：不写时 ruff 靠"配置文件同级是否存在同名目录"探测，
+# Windows 与 Linux 对边界路径的归一化不同，同一份代码会出现在 CI 判 I001、
+# 本机判通过的分裂（2026-12-15 实测）。写死之后两端排序结果完全一致。
+known-first-party = ["app", "agents", "scripts", "tests", "tests_ops"]

@@ -1,0 +1,16 @@
+{
+  // 测试代码的类型检查配置：主 tsconfig.json 把 *.test.tsx 排除在外，
+  // 于是 IDE 对打开中的测试文件走 inferred project（没有 vitest 全局与
+  // jest-dom 匹配器类型），会冒出"变量明明声明了却报找不到"的假红线。
+  // 这里把测试目录一起纳入，保证编辑器诊断与 CI 口径一致。
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // 测试跑在 Node（>=18）与 jsdom 里，不是浏览器产物，
+    // 所以 lib 可以放到 ES2022 以便使用 Array.prototype.at 等新 API；
+    // 生产构建仍按上级配置的 ES2020 输出。
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vitest/globals", "node"]
+  },
+  "include": ["src"],
+  "exclude": ["node_modules"]
+}

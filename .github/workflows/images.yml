@@ -1,0 +1,110 @@
+name: Images
+
+# 构建并推送运行镜像到 GHCR。
+#
+# 之前的问题：清单里的镜像名是 `iacp-backend:latest`，仓库里没有任何
+# 构建/推送步骤，部署时只能在集群节点上手工 build，无法回溯某个 Pod
+# 跑的是哪次提交。这里用 git sha 作为不可变 tag，`kubectl rollout undo`
+# 才有意义。
+#
+# 需要的仓库权限：packages: write（GITHUB_TOKEN 自带，无需额外 secret）。
+# 首次推送后到 Packages 设置里把可见性改成 private，避免镜像公开。
+#
+# 依赖变更（requirements-*.txt / Dockerfile）也会在 PR 上触发一次“只构建不推送”，
+# 因为 Pro 依赖的冲突往往只在 `INSTALL_PRO_EXTRAS=1` 的镜像里才暴露：本地跑
+# pytest 用的是另一套环境，PR 静态检查也发现不了。合并到 main 后仍会构建并
+# 推送 `sha-<12>` 镜像，部署流水线按同一 commit 的 tag 拉取。
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "iacp/backend/requirements*.txt"
+      - "iacp/backend/requirements.lock"
+      - "iacp/backend/Dockerfile"
+      - "iacp/agents/**"
+      - "iacp/frontend/**"
+      - ".github/workflows/images.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    name: 构建 ${{ matrix.name }} 镜像
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 后端镜像承载 API / 5 类 Worker / WebSocket / 迁移 Job，
+          # 生产必须装 Pro 可选依赖（LangGraph / LangChain / 双执行面）。
+          - name: backend
+            context: iacp/backend
+            file: iacp/backend/Dockerfile
+            build_args: INSTALL_PRO_EXTRAS=1
+          # Agent 镜像承载 5 类 Agent，其中 Doc Agent 的四阶段文档流水线跑在
+          # CrewAI 上；不装就等于那条分支只在 import 处失败并静默回退，
+          # 外部看到的是"文档照常生成"，流水线一次都没跑。因此显式开启
+          # （Dockerfile 的默认值也是 1，这里写出来是为了让生产意图可查）。
+          - name: agents
+            context: iacp
+            file: iacp/agents/Dockerfile
+            build_args: INSTALL_PRO_EXTRAS=1
+          - name: frontend
+            context: iacp/frontend
+            file: iacp/frontend/Dockerfile
+            build_args: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 计算镜像前缀与 tag
+        id: meta
+        run: |
+          # GHCR 要求全小写：仓库名带大写时直接 push 会被拒绝
+          echo "prefix=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          echo "sha_tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          echo "ref_tag=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 登录 GHCR
+        # PR 只构建不推送；fork PR 的 token 没有 packages:write，跳过登录
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-args: ${{ matrix.build_args }}
+          # 只允许在非 PR 上推送：PR 分支没有写包权限，也避免污染仓库
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: |
+            ${{ steps.meta.outputs.prefix }}/${{ matrix.name }}:${{ steps.meta.outputs.sha_tag }}
+            ${{ steps.meta.outputs.prefix }}/${{ matrix.name }}:${{ steps.meta.outputs.ref_tag }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: 输出镜像引用
+        run: |
+          echo "### ${{ matrix.name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.meta.outputs.prefix }}/${{ matrix.name }}:${{ steps.meta.outputs.sha_tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"

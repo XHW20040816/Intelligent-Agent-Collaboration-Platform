@@ -1,0 +1,111 @@
+# 零成本自建 Redis：任务队列 / 执行锁 / 取消信号 / 登录限流都在这上面。
+#
+# 定位：替代云 Redis/Tair。单副本 + AOF（everysec）：进程重启后队列仍在，
+# 最坏情况丢最近 1 秒的写入。**不是高可用**——Pod 重建期间 Flash 任务暂停，
+# 不会丢已落盘的任务。
+#
+# 密码来自 iacp-secrets 的 REDIS_PASSWORD，同时 REDIS_URL 也必须带上同一个
+# 密码（rediss:// 不需要，集群内不加密）：
+#   redis://:<REDIS_PASSWORD>@redis:6379/0
+# 两个值不一致时的现象是 API 就绪探针超时、Worker 反复重连，而不是明显的
+# 认证错误——所以 scripts/gen-iacp-secrets.sh 一次生成，别手工改其中一个。
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: iacp
+spec:
+  selector:
+    app: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis
+  namespace: iacp
+spec:
+  # 用 StatefulSet 而不是 Deployment + emptyDir：队列数据必须跟着 Pod 走，
+  # 重建后还能从 AOF 恢复。
+  serviceName: redis
+  replicas: 1
+  selector:
+    matchLabels:
+      app: redis
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: iacp-secrets
+                  key: REDIS_PASSWORD
+          # 密码通过 shell 变量展开进启动命令，而不是写进 args 字面量：
+          # 后者会让密码出现在 Pod spec（kubectl get pod -o yaml 可见）。
+          command: ["sh", "-c"]
+          args:
+            - |
+              exec redis-server \
+                --appendonly yes \
+                --appendfsync everysec \
+                --maxmemory 512mb \
+                --maxmemory-policy noeviction \
+                --requirepass "$REDIS_PASSWORD"
+          ports:
+            - containerPort: 6379
+              name: redis
+          # 注意 --maxmemory-policy noeviction：这个实例同时承载任务队列、
+          # 执行锁和取消信号，用 allkeys-lru 会把排队中的任务当缓存驱逐掉，
+          # 现象是"任务莫名消失"而不是报错。内存满了宁可写入失败。
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping | grep -q PONG
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping | grep -q PONG
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              # 必须明显高于 maxmemory(512mb)：fork 做 AOF rewrite 时 RSS 会翻倍，
+              # 上限贴着 512Mi 会在 rewrite 期间被 OOMKilled。
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # 块存储。Redis AOF 依赖 fsync；NFS 上 fdatasync 语义不可靠且延迟高，
+        # 会拖慢整个任务队列。
+        storageClassName: REPLACE_WITH_BLOCK_STORAGE_CLASS
+        resources:
+          requests:
+            storage: 10Gi

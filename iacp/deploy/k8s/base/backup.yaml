@@ -1,0 +1,128 @@
+# 每日备份：数据库逻辑备份 + 上传产物归档。
+#
+# 为什么用独立 Pod 而不是在 API/Worker 里定时跑：
+# - 备份进程与业务进程生命周期解耦，API 滚动发布不会切断正在写的备份；
+# - 备份失败只体现为 CronJob 的 Job 失败，不会拖垮业务容器；
+# - 备份卷与上传卷分离，产物写满时不会把备份一起吞掉。
+#
+# 为什么用 postgres:16-alpine 而不是后端镜像：
+# 后端镜像是 python:slim，没有 pg_dump；自己 apt 装 postgresql-client 会把
+# 备份工具塞进业务镜像，扩大攻击面。这里只依赖官方 PostgreSQL 客户端镜像，
+# 版本必须不低于服务端（RDS for PostgreSQL 16 / infra-dev 的 postgres:16-alpine）。
+#
+# 恢复方式（示例，先确认目标库）：
+#   kubectl -n iacp exec -it deploy/iacp-api -- sh -c 'ls /app/uploads'
+#   # 从备份卷拷出文件后：
+#   pg_restore --clean --if-exists -d "$DATABASE_URL" iacp-YYYYmmdd-HHMMSS.dump
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: iacp-backups
+  namespace: iacp
+spec:
+  # 与 iacp-uploads 一样：CronJob 只在一个节点上跑，RWO 也能用，
+  # 但 prod overlay 会统一按 RWX 存储类声明（NAS/EFS/Filestore），
+  # 便于后续把备份 Job 调度到任意节点或做快照。
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: iacp-backup
+  namespace: iacp
+spec:
+  # 每天 03:00（北京时间）执行；Kubernetes 1.27+ 支持 spec.timeZone
+  schedule: "0 3 * * *"
+  timeZone: Asia/Shanghai
+  # 上一轮还没结束就跳过本轮：备份重叠会同时写同一个卷并拖慢数据库。
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      # 备份超过 1 小时视为卡死，避免一直占着卷和数据库连接
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app: iacp-backup
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            # 与 backend/agents 的非 root 用户对齐；postgres 镜像里的工具
+            # 对任意 uid 可读可执行，这里显式指定避免以 root 写备份卷。
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: postgres:16-alpine
+              # 官方镜像的 tag 会随小版本移动；每天重拉一次没有意义，
+              # 节点/仓库已有镜像时直接复用。
+              imagePullPolicy: IfNotPresent
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+              env:
+                # pg_dump 只认 libpq 连接串；SQLAlchemy 的 postgresql+asyncpg://
+                # 在 shell 里换成 postgresql:// 后再传给 pg_dump。
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: iacp-secrets
+                      key: DATABASE_URL
+              command:
+                - sh
+                - -c
+                - |
+                  set -eu
+                  STAMP="$(date +%Y%m%d-%H%M%S)"
+                  mkdir -p /backup/pg /backup/files
+                  DUMP="/backup/pg/iacp-${STAMP}.dump"
+                  # 失败时不要留下半截文件：恢复时它看起来像一份可用备份，
+                  # 真正回滚才发现读不出来。
+                  trap 'rm -f "$DUMP"' EXIT
+                  DB_URL="$(printf '%s' "$DATABASE_URL" | sed 's|^postgresql+asyncpg://|postgresql://|')"
+                  pg_dump --no-owner --no-privileges --format=custom \
+                    --file "$DUMP" "$DB_URL"
+                  trap - EXIT
+                  ARCHIVE="/backup/files/uploads-${STAMP}.tar.gz"
+                  # 上传卷只读挂载：备份进程不能反过来改动业务产物。
+                  tar -czf "$ARCHIVE" -C /data .
+                  # 保留 7 天；按文件 mtime 清理，不做全量扫描以外的事。
+                  find /backup/pg -type f -name 'iacp-*.dump' -mtime +7 -delete
+                  find /backup/files -type f -name 'uploads-*.tar.gz' -mtime +7 -delete
+                  echo "[backup] 完成 $STAMP"
+                  ls -lh "$DUMP" "$ARCHIVE"
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "1"
+                  # pg_dump 大库时客户端侧内存有限，但 tar/gzip 会吃缓冲；
+                  # 1Gi 足够，超出说明卷或库异常，不值得继续.
+                  memory: 1Gi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backup
+                - name: uploads
+                  mountPath: /data
+                  readOnly: true
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: iacp-backups
+            - name: uploads
+              persistentVolumeClaim:
+                claimName: iacp-uploads

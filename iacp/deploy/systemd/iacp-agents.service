@@ -1,0 +1,17 @@
+[Unit]
+Description=IACP Agents (8001-8005)
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/iacp
+Environment=PLATFORM_URL=http://backend:8000/api/v1
+ExecStart=/usr/bin/docker compose -f deploy/aliyun/docker-compose.prod.yml up agents
+ExecStop=/usr/bin/docker compose -f deploy/aliyun/docker-compose.prod.yml stop agents
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

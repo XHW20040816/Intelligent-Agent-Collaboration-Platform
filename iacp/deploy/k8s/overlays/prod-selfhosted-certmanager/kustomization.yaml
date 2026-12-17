@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 零成本自建数据面 + cert-manager 自动签发 TLS —— 一条命令的完整生产形态。
+#
+#   kubectl apply -k deploy/k8s/overlays/prod-selfhosted-certmanager
+#
+# 组成：
+#   ../prod-selfhosted              prod 的镜像/TLS/RWX 约定 + 集群内 PG/Redis/Kafka
+#   ../../components/certmanager-tls Issuer(staging/prod) + Certificate，签发 iacp-tls
+#
+# 需要的仓库变量：PROD_DOMAIN、RWX_STORAGE_CLASS、BLOCK_STORAGE_CLASS、ACME_EMAIL
+# 需要的 iacp-secrets 键（脚本一次生成）：
+#   DATABASE_URL / POSTGRES_PASSWORD / REDIS_URL / REDIS_PASSWORD
+#   JWT_SECRET_KEY / ENCRYPTION_KEY / BOOTSTRAP_ADMIN_TOKEN
+#   AGENT_TOKEN / AGENT_TASK_TOKEN / KAFKA_SASL_USERNAME / KAFKA_SASL_PASSWORD
+#
+# 为什么单独建一个 overlay 而不是把 certmanager-tls 直接塞进 prod-selfhosted：
+# 不是每个集群都装 cert-manager。塞进去会让"没装 cert-manager 但要手工建
+# iacp-tls"的部署方式直接不可用（CRD 缺失时整份清单 apply 失败）。
+namespace: iacp
+
+resources:
+  - ../prod-selfhosted
+  - ../../components/certmanager-tls

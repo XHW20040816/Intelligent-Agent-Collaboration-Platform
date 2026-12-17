@@ -1,0 +1,56 @@
+# 前端静态站点的 nginx 配置（K8s 用）。
+#
+# 为什么不复用 deploy/nginx/default.conf：那份是 Compose 口径，里面 `upstream iacp_backend`
+# 指 compose 服务名、并按单入口补齐 /api 反代。K8s 里 API 由 Ingress 按前缀分流到
+# iacp-api / iacp-websocket，web 只负责静态资源，所以这里只保留"托管 dist + SPA 兜底"。
+#
+# 监听 8080：容器以非 root（uid 101）运行，不能绑定 80。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iacp-web-nginx
+  namespace: iacp
+data:
+  default.conf: |
+    server {
+        listen 8080;
+        server_name _;
+        root /usr/share/nginx/html;
+        index index.html;
+
+        # 与后端 MAX_UPLOAD_BYTES（50MB）对齐并留 multipart 余量；
+        # K8s 下 /api 由 Ingress 直连 backend，这里主要兜住静态资源。
+        client_max_body_size 64m;
+
+        # 入口层屏蔽 API 文档，不向外网确认"这里有文档"
+        location = /docs        { return 404; }
+        location = /redoc       { return 404; }
+        location = /openapi.json { return 404; }
+
+        # 带指纹的构建产物可长缓存。
+        # 不在 location 内写 add_header：nginx 一旦出现 add_header 就不再
+        # 继承 server 级安全头（CSP/XFO/nosniff 会整体丢失）。
+        location /assets/ {
+            expires 1y;
+        }
+
+        # index.html 不缓存，保证发版后立即生效（expires -1 产生 no-cache）
+        location = /index.html {
+            expires -1;
+        }
+
+        # history 路由兜底：/executions 之类的深链回落到 index.html，
+        # 否则刷新页面会 404（镜像默认配置没有 try_files）
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+
+        # 安全响应头：与 Compose 的 default.conf 保持一致口径。
+        # 放在 server 级，由所有未自行 add_header 的 location 继承。
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options DENY always;
+        add_header Referrer-Policy strict-origin-when-cross-origin always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" always;
+        # HTTPS 由 Ingress 终止；浏览器只在 HTTPS 下接受该头，HTTP 访问会自动忽略
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    }

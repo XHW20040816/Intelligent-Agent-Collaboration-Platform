@@ -1,0 +1,61 @@
+# Let's Encrypt ACME 签发者（命名空间级）。
+#
+# 同时提供 staging 与 prod 两个 Issuer：
+# - staging 签发的是不受信任的测试证书，但不计入 Let's Encrypt 的频率限制，
+#   首次验证 DNS/Ingress 链路时用它反复调试；
+# - prod 才是浏览器信任的证书。
+#
+# ACME 账号邮箱必须是真实可达地址：证书到期/吊销通知与账户恢复都靠它。
+# 由部署流水线用 vars.ACME_EMAIL 替换 REPLACE_WITH_ACME_EMAIL；
+# 未替换时预检的 no_placeholders 会在 apply 前直接拦住。
+#
+# 校验方式用 HTTP-01：cert-manager 会临时创建 Ingress 响应
+# http://<domain>/.well-known/acme-challenge/...，因此要求：
+#   1) 域名已解析到 Ingress Controller 的入口地址；
+#   2) 80 端口从公网可达；
+#   3) ingressClassName 与 base/frontend.yaml 里 Ingress 的类一致
+#      （当前是 nginx；换控制器时两处一起改）。
+#
+# ingressTemplate 里的 ssl-redirect=false 是必须的：prod overlay 给业务 Ingress
+# 开了 ssl-redirect，集群若还配了全局 force-ssl-redirect，challenge 的 HTTP 请求
+# 会被 308 跳到 https，Let's Encrypt 取不到校验文件，签发会一直卡在
+# "Waiting for HTTP-01 challenge propagation" 或反复失败。
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: letsencrypt-staging
+  namespace: iacp
+spec:
+  acme:
+    email: REPLACE_WITH_ACME_EMAIL
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+            ingressTemplate:
+              metadata:
+                annotations:
+                  nginx.ingress.kubernetes.io/ssl-redirect: "false"
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: letsencrypt-prod
+  namespace: iacp
+spec:
+  acme:
+    email: REPLACE_WITH_ACME_EMAIL
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+            ingressTemplate:
+              metadata:
+                annotations:
+                  nginx.ingress.kubernetes.io/ssl-redirect: "false"

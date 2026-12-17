@@ -1,0 +1,234 @@
+name: K8s Runtime
+
+# 集群运行时验证：只在"真集群 + 真负载"下才成立的三个行为。
+#
+# 每小时跑一次没有意义：要构建 6.6GB 后端镜像、装 metrics-server、灌 400+ 条
+# 消息，单次 20~25 分钟。触发方式定为手动 + 每周一次，作为发版前的回归。
+#
+#   rollback：故意发一个坏 tag → 断言发布确实失败 → 走生产同一份回滚脚本
+#             （scripts/k8s_release.py）→ 断言镜像回到基线、Pod 恢复、修订号前进
+#   hpa     ：放开被本地 overlay 钉死的 1/1，压 CPU，断言副本被拉起
+#   kafka   ：停消费者 → 灌 300 条 → 断言积压成立 → 恢复消费者 → 断言归零
+#             → 杀消费 Pod 触发重平衡 → 再灌 120 条确认仍能消费
+#   kafka-ha：三副本主题 → 杀一个 broker → 断言 leader 迁移、降级仍可读写
+#             → 恢复后 ISR 归位、无欠副本分区
+#   最后再跑一次"凭据驱动发布"演练：只给一段 base64 kubeconfig，走发布 →
+#   故意坏版本 → 失败 → 回滚的完整链路（scripts/k8s_remote_release.py）。
+#   仓库配了 secrets.KUBE_CONFIG_B64 就指向那个集群，没配则用 kind 自带的
+#   kubeconfig——两种情况下"凭据能驱动发布"这条链路都被真跑过。
+#
+# 结果写入 k8s-evidence/*.json 并作为 artifact 归档。
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 每周一 02:00（UTC+8）——周一早上能看到上周的回归结论
+    - cron: "0 18 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: k8s-runtime
+  cancel-in-progress: false
+
+env:
+  NAMESPACE: iacp
+
+jobs:
+  runtime:
+    name: 运行时验证（回滚 / HPA / Kafka）
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 创建 kind 集群
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: iacp
+
+      - name: 构建本地镜像
+        run: |
+          docker build --build-arg INSTALL_PRO_EXTRAS=1 \
+            -t iacp-backend:local -f iacp/backend/Dockerfile iacp/backend
+          docker build -t iacp-agents:local -f iacp/agents/Dockerfile iacp
+          docker build -t iacp-web:local -f iacp/frontend/Dockerfile iacp/frontend
+
+      - name: 导入镜像并释放宿主副本
+        run: |
+          kind load docker-image iacp-backend:local iacp-agents:local iacp-web:local --name iacp
+          # runner 根分区 ~14GB，宿主这份与节点副本叠加会把 kubelet 逼到 DiskPressure
+          docker image prune -af
+          df -h /
+
+      - name: 准备命名空间与 Secret
+        run: |
+          kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic iacp-secrets -n "$NAMESPACE" \
+            --from-literal=DATABASE_URL="postgresql+asyncpg://postgres:ci-pass@postgres:5432/iacp" \
+            --from-literal=POSTGRES_PASSWORD="ci-pass" \
+            --from-literal=JWT_SECRET_KEY="$(openssl rand -hex 32)" \
+            --from-literal=ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+            --from-literal=BOOTSTRAP_ADMIN_TOKEN="$(openssl rand -hex 16)" \
+            --from-literal=AGENT_TOKEN="$(openssl rand -hex 16)" \
+            --from-literal=AGENT_TASK_TOKEN="$(openssl rand -hex 16)" \
+            --from-literal=NEO4J_PASSWORD="ci-neo4j-pass" \
+            --from-literal=NEO4J_AUTH="neo4j/ci-neo4j-pass"
+
+      - name: 安装 metrics-server
+        run: |
+          kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.7.2/components.yaml
+          # kind 的 kubelet 用自签证书，metrics-server 默认校验会失败
+          kubectl patch deployment metrics-server -n kube-system --type=json \
+            -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+          kubectl rollout status deployment/metrics-server -n kube-system --timeout=180s
+          for i in $(seq 1 30); do
+            if kubectl top pods -n "$NAMESPACE" >/dev/null 2>&1; then
+              echo "指标可用"; break
+            fi
+            sleep 10
+          done
+          kubectl top pods -n "$NAMESPACE" | head -5
+
+      - name: 发布前集群体检（云端演练同一份脚本）
+        working-directory: iacp
+        run: |
+          # 这条在 kind 上跑，证明的是"脚本本身可用"：云端拿到 KUBE_CONFIG_B64
+          # 之后走的是同一段代码，而不是一段从没执行过的 YAML。
+          python scripts/k8s_cluster_preflight.py \
+            --overlay deploy/k8s/overlays/local \
+            --namespace "$NAMESPACE" \
+            --json-out ../k8s-evidence/cluster-preflight.json
+
+      - name: 部署（与生产同一份发布脚本）
+        working-directory: iacp
+        run: |
+          python scripts/k8s_release.py deploy \
+            --namespace "$NAMESPACE" \
+            --overlay deploy/k8s/overlays/local \
+            --json-out ../k8s-evidence/release.json \
+            --baseline-out /tmp/baseline.json
+
+      - name: 部署契约验证
+        working-directory: iacp
+        run: python scripts/k8s_verify.py --namespace "$NAMESPACE" --json-out ../k8s-evidence/kind.json
+
+      # 主测试作业只装 requirements.lock，AutoGen/CrewAI/LangChain 都不在里面，
+      # 相关用例会被 importorskip 静默跳过。这里的镜像带 INSTALL_PRO_EXTRAS=1，
+      # 是唯一能真跑这些用例的地方——把测试塞进 Pod 跑，用真依赖而不是跳过。
+      - name: Pro 扩展回归（在带真依赖的镜像内）
+        working-directory: iacp
+        run: |
+          POD=$(kubectl get pod -n "$NAMESPACE" -l app=iacp-api \
+            -o jsonpath='{.items[0].metadata.name}')
+          echo "在 $POD 内运行：真实 AutoGen/CrewAI/LangChain 依赖"
+          kubectl exec -i -n "$NAMESPACE" "$POD" -- \
+            sh -c 'mkdir -p /app/tests && cat > /app/tests/conftest.py' \
+            < backend/tests/conftest.py
+          kubectl exec -i -n "$NAMESPACE" "$POD" -- \
+            sh -c 'cat > /app/tests/test_pro_experiments.py' \
+            < backend/tests/test_pro_experiments.py
+          kubectl exec -n "$NAMESPACE" "$POD" -- \
+            sh -c 'cd /app && python -m pytest tests/test_pro_experiments.py -k autogen -q -p no:cacheprovider'
+
+      # all 现在也包含 orchestrator 场景：在 Pod 内跑完整派发探针，
+      # 判据是 messages 双向落库 + 子任务完成 + 四阶段模型调用计数，
+      # 不再只是"Agent 入口单独能跑"。
+      - name: 运行时验证（回滚 / HPA / Kafka / 多副本 / 编排器端到端）
+        working-directory: iacp
+        run: |
+          python scripts/k8s_runtime_verify.py all \
+            --namespace "$NAMESPACE" \
+            --timeout 240 \
+            --json-out ../k8s-evidence/runtime.json
+
+      - name: 凭据驱动发布演练（kubeconfig → 发布 → 坏版本 → 回滚）
+        working-directory: iacp
+        # 有远端凭据就用远端集群；没有就用当前 kind 的 kubeconfig，
+        # 证明的是"仅凭一段 base64 就能驱动发布与回滚"这条链路本身。
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+        run: |
+          if [ -z "${KUBE_CONFIG_B64}" ]; then
+            export KUBE_CONFIG_B64="$(base64 -w0 "$HOME/.kube/config")"
+            echo "未配置 secrets.KUBE_CONFIG_B64，用 runner 上 kind 的 kubeconfig 演练凭据链路"
+          else
+            echo "使用仓库配置的远端集群凭据"
+          fi
+          python scripts/k8s_remote_release.py \
+            --namespace "$NAMESPACE" \
+            --overlay deploy/k8s/overlays/local \
+            --json-out ../k8s-evidence/remote-release.json
+
+      - name: 归档证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k8s-runtime-evidence
+          path: k8s-evidence/
+          retention-days: 30
+
+      - name: 失败时收集现场
+        if: failure()
+        run: |
+          kubectl get pods,deploy,hpa,jobs -n "$NAMESPACE" -o wide || true
+          kubectl describe hpa -n "$NAMESPACE" || true
+          kubectl get events -n "$NAMESPACE" --sort-by=.lastTimestamp | tail -40 || true
+          kubectl logs -n "$NAMESPACE" -l app=iacp-api --tail=100 --all-containers || true
+          kubectl logs -n "$NAMESPACE" -l app=pro-worker --tail=100 --all-containers || true
+          kubectl logs -n kube-system -l k8s-app=metrics-server --tail=50 || true
+          df -h / || true
+
+  # 节点级扩容单独一个作业：它需要多节点拓扑，和上面的单节点作业互不干扰。
+  # cluster-autoscaler 本身是云厂商组件，这里验的是它依赖的调度契约——
+  # 容量不足时明确 Pending(Insufficient cpu)、容量出现后在时限内调度成功。
+  node-scale:
+    name: 节点级扩容（3 节点 kind）
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 创建 3 节点 kind 集群
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: iacp-sched
+          config: iacp/deploy/k8s/test/kind-multinode.yaml
+
+      - name: 确认占位容器镜像可得
+        run: |
+          # 占位容器用节点自带的 registry.k8s.io/pause，不依赖 Docker Hub：
+          # 匿名拉取有速率限制（CI 上挂过一次），而这一项验的是调度容量，
+          # 镜像拉取只会把变量搞脏。这里只确认镜像真的在节点里。
+          docker exec iacp-sched-control-plane crictl images | grep pause
+          kubectl get nodes -o wide
+
+      - name: 容量不足 → 补节点 → 调度恢复
+        working-directory: iacp
+        run: |
+          python scripts/k8s_node_scale.py --json-out ../k8s-evidence/node-scale.json
+
+      - name: 归档证据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-scale-evidence
+          path: k8s-evidence/node-scale.json
+          retention-days: 30
+
+      - name: 失败时收集现场
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -n node-scale-check -o wide || true
+          kubectl describe pods -n node-scale-check | tail -60 || true
+          kubectl get events -A --sort-by=.lastTimestamp | tail -30 || true

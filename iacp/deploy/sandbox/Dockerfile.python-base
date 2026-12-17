@@ -1,0 +1,25 @@
+# 沙箱 Python 基础镜像：python:3.12-slim + pytest。
+#
+# 为什么单独做一层：沙箱镜像（iacp-sbx:<指纹>）是运行期按项目现场构建的，原先在
+# 那份生成出来的 Dockerfile 里 `pip install pytest || true`——联网失败就静默跳过，
+# 于是验证阶段拿不到 pytest，测试环节必然降级成"未执行"。把 pytest 提前烘进
+# 基础镜像后，沙箱构建不需要为测试运行器联网，`|| true` 那条路径也就不再被走到。
+#
+# 构建（在 iacp/ 目录下，演示机默认走阿里云源，官方源不可达时也可用）：
+#   docker build -f deploy/sandbox/Dockerfile.python-base \
+#       -t iacp-sbx-base-python:3.12 deploy/sandbox
+#
+# 构建完成把 .env 里的 SANDBOX_DOCKER_PYTHON_IMAGE 指过来即可：
+#   SANDBOX_DOCKER_PYTHON_IMAGE=iacp-sbx-base-python:3.12
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
+
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+# 固定版本与 backend/requirements.lock 一致，避免"镜像里的 pytest 与仓库要求的
+# pytest 版本不同"这种只在验证阶段才暴露的错位。
+ARG PYTEST_VERSION=9.0.3
+
+RUN pip install --no-cache-dir --only-binary=:all: \
+        --index-url "${PIP_INDEX_URL}" \
+        "pytest==${PYTEST_VERSION}" \
+    && python -m pytest --version

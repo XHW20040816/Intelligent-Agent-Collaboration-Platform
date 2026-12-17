@@ -1,0 +1,1604 @@
+﻿/* ═══════════════════════════════════════════════════════════════
+   ARGO · IACP 视觉系统 v2 —— 「Maison Élara」编辑志 × 古希腊美学
+   米白 / 暖象牙 / 哑光炭灰 / 低饱和陶土金
+   语言：超大衬线标题 · 金色细线小节标签 · 明暗交替 · 细边框卡片 · 大留白
+   ═══════════════════════════════════════════════════════════════ */
+
+:root {
+  /* —— 纸面 —— */
+  --paper: #f7f4ec; /* 米白 */
+  --paper-card: #fbf9f2; /* 卡片象牙 */
+  --ivory-deep: #efe9db; /* 暖象牙 */
+
+  /* —— 炭灰 —— */
+  --charcoal: #201c16; /* 哑光炭灰（暖近黑） */
+  --charcoal-2: #2b2620;
+  --charcoal-3: #34302a;
+
+  /* —— 金属 —— */
+  --gold: #b28d4f; /* 低饱和陶土金（主强调，用于线条与装饰） */
+  --gold-ink: #8a6a2f; /* 同色系文字金：纸面底色上满足 WCAG AA 4.5:1 */
+  --gold-soft: #c8b485;
+  --terracotta: #8a6540; /* 陶土 */
+  --bronze: #6f5f45;
+  --olive: #5c6b4a;
+  --brick: #8c4136;
+  --sand: #86681f;
+
+  /* —— 线与文字 —— */
+  --line: #e3dccb; /* 象牙发丝线 */
+  --line-dark: rgba(240, 233, 216, 0.14);
+  --text-main: #33302b;
+  --text-muted: #5f5747;
+  --text-ivory: #f0e9d9;
+  --text-ivory-muted: rgba(240, 233, 216, 0.8);
+
+  --font-serif:
+    'Palatino Linotype', Palatino, Georgia, 'Times New Roman', 'Songti SC', SimSun, serif;
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
+
+  --shadow-card: 0 1px 2px rgba(51, 48, 43, 0.05), 0 10px 30px rgba(51, 48, 43, 0.06);
+  --shadow-lift: 0 14px 36px rgba(51, 48, 43, 0.12);
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: var(--font-sans);
+  background: var(--paper);
+  color: var(--text-main);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+/* ═══════════ 排版语汇 ═══════════ */
+
+/* 标题衬线 · 正文无衬线 */
+h1.ant-typography,
+h2.ant-typography,
+h3.ant-typography,
+h4.ant-typography,
+h5.ant-typography,
+.app-header-title,
+.logo-text,
+.ant-card-head-title,
+.ant-statistic-content {
+  font-family: var(--font-serif);
+  letter-spacing: 0.3px;
+}
+
+/* 超大衬线展示标题（hero / 编辑志宣言） */
+.display-serif {
+  font-family: var(--font-serif);
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: 0.5px;
+}
+
+/* 金色细线小节标签：— OUR PHILOSOPHY —— */
+.section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 2.6px;
+  text-transform: uppercase;
+  color: var(--gold-ink);
+}
+
+.section-label::before {
+  content: '';
+  width: 24px;
+  height: 1px;
+  background: var(--gold);
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+/* 中央对称变体 */
+.section-label.center::after {
+  content: '';
+  width: 24px;
+  height: 1px;
+  background: var(--gold);
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+/* 编辑志宣言（大号衬线居中段） */
+.editorial-statement {
+  font-family: var(--font-serif);
+  font-size: clamp(26px, 3.4vw, 40px);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.4px;
+  text-align: center;
+  max-width: 880px;
+  margin: 0 auto;
+}
+
+/* 分区明暗容器 */
+.section-dark {
+  background: var(--charcoal);
+  color: var(--text-ivory);
+}
+
+/* ═══════════ 全局滚动条 ═══════════ */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 122, 91, 0.28);
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 122, 91, 0.5);
+}
+
+/* ═══════════ 侧边栏 · 悬浮岛式导航卡 ═══════════
+   不贴页面边缘：四周 14px 留白、圆角 18px、柔和深影、金线细描边；
+   sticky 悬浮（不随内容滚动）；可折叠成 78px 图标窄岛 */
+.app-sider {
+  background: linear-gradient(180deg, #1e1a14 0%, #1b1812 55%, #16130e 100%) !important;
+  position: sticky;
+  top: 14px;
+  height: calc(100vh - 28px);
+  margin: 14px !important;
+  border-radius: 18px !important;
+  border: 1px solid rgba(178, 141, 79, 0.16);
+  box-shadow:
+    0 20px 48px rgba(18, 16, 12, 0.3),
+    0 2px 8px rgba(18, 16, 12, 0.18);
+  overflow: hidden;
+  z-index: 10;
+}
+
+/* 折叠切换小圆钮（品牌行右侧；窄岛态转入下方居中） */
+.sider-toggle {
+  margin-left: auto;
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 50% !important;
+  border: 1px solid rgba(178, 141, 79, 0.65) !important;
+  background: rgba(178, 141, 79, 0.22) !important;
+  color: #f2e7d0 !important;
+  font-size: 15px !important;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(178, 141, 79, 0.1);
+}
+.sider-toggle:hover {
+  background: var(--gold-soft) !important;
+  border-color: var(--gold-soft) !important;
+  color: #201c16 !important;
+  box-shadow: 0 0 14px rgba(178, 141, 79, 0.4);
+}
+
+/* 窄岛态：品牌区纵向居中，隐藏文字 */
+.app-sider.is-collapsed .app-logo {
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 8px 6px;
+  padding-inline: 4px;
+}
+.app-sider.is-collapsed .logo-text,
+.app-sider.is-collapsed .logo-sub {
+  display: none;
+}
+.app-sider.is-collapsed .sider-toggle {
+  margin-left: 0;
+  align-self: center;
+}
+.app-sider.ant-layout-sider-collapsed .sider-footer {
+  display: none;
+}
+
+/* 柱式凹槽肌理（多立克竖线，纤细低透明度） */
+.app-sider::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 9px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    rgba(240, 233, 216, 0.07) 0 1px,
+    transparent 1px 4px
+  );
+  border-left: 1px solid rgba(240, 233, 216, 0.1);
+}
+
+.app-sider .ant-menu {
+  background: transparent;
+  padding-top: 10px;
+}
+
+.app-sider .ant-menu-item {
+  color: rgba(240, 233, 216, 0.6);
+  font-size: 13px;
+  letter-spacing: 0.6px;
+  margin-block: 3px;
+  transition: all 0.3s ease;
+}
+
+.app-sider .ant-menu-item:hover {
+  color: var(--text-ivory);
+  background: rgba(240, 233, 216, 0.05) !important;
+}
+
+/* 选中项：陶土金细竖线 + 刻度底色（模拟柱身线条） */
+.app-sider .ant-menu-item-selected {
+  background: rgba(178, 141, 79, 0.12) !important;
+  color: #efe3c8 !important;
+  box-shadow: inset 2px 0 0 var(--gold);
+}
+
+.app-sider .ant-menu-item svg {
+  width: 17px;
+  height: 17px;
+}
+
+.app-logo {
+  padding: 26px 12px 20px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 14px 6px;
+  padding-inline: 4px 8px;
+  border-bottom: 1px solid rgba(200, 180, 133, 0.22);
+  position: relative;
+}
+/* 文字块可收缩：防止 min-content 把折叠按钮挤出岛外 */
+.app-logo > div:not(.app-logo-badge) {
+  min-width: 0;
+}
+.app-logo .logo-text,
+.app-logo .logo-sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 品牌分隔线末端金色小菱形 */
+.app-logo::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: -3px;
+  width: 5px;
+  height: 5px;
+  transform: rotate(45deg);
+  background: rgba(178, 141, 79, 0.75);
+}
+
+.app-logo-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(178, 141, 79, 0.1);
+  border: 1px solid rgba(200, 180, 133, 0.35);
+  color: #e6d9c0;
+  flex-shrink: 0;
+}
+
+.logo-text {
+  font-family: 'Cinzel', 'Trajan Pro', var(--font-serif);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 5.5px;
+  color: var(--text-ivory);
+  white-space: nowrap;
+}
+
+.logo-sub {
+  font-size: 10.5px;
+  color: var(--text-ivory-muted);
+  letter-spacing: 2px;
+  white-space: nowrap;
+  margin-top: 3px;
+}
+
+/* 侧栏 · 柱廊幽影（底部） */
+.sider-art {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 210px;
+  pointer-events: none;
+  background: url('/art/gen/colonnade.jpg') no-repeat center bottom / cover;
+  opacity: 0.12;
+  filter: grayscale(0.4) brightness(0.9);
+  -webkit-mask-image: radial-gradient(ellipse 90% 80% at 50% 100%, #000 25%, transparent 85%);
+  mask-image: radial-gradient(ellipse 90% 80% at 50% 100%, #000 25%, transparent 85%);
+}
+
+/* 侧栏底部铭牌（叠在柱廊幽影之上） */
+.sider-footer {
+  position: absolute;
+  left: 0;
+  right: 14px;
+  bottom: 18px;
+  z-index: 2;
+  padding-left: 24px;
+  pointer-events: none;
+}
+
+.sider-footer-rule {
+  width: 28px;
+  height: 1px;
+  background: rgba(178, 141, 79, 0.7);
+  margin-bottom: 9px;
+}
+
+.sider-footer-caption {
+  font-family: 'Cinzel', 'Trajan Pro', var(--font-serif);
+  font-size: 10px;
+  letter-spacing: 3.2px;
+  color: rgba(236, 223, 196, 0.85);
+}
+
+.sider-footer-sub {
+  font-size: 10px;
+  letter-spacing: 2.4px;
+  color: rgba(240, 233, 216, 0.45);
+  margin-top: 4px;
+}
+
+/* ═══════════ 顶栏 · 象牙浮签 + 金发丝线 ═══════════
+   sticky 悬浮 + 近实底磨砂：上滑内容从顶栏下方掠过，不再透出重叠 */
+.app-header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  height: auto !important; /* 覆盖 antd 固定 64px：标题组高于 64px 会溢出压到内容 */
+  line-height: 1.5; /* 覆盖 antd Header 默认 line-height:64px，眉题行框会被撑到 64px 把标题推出顶栏 */
+  min-height: 64px;
+  padding: 10px 32px !important;
+  background: rgba(251, 249, 242, 0.97) !important;
+  backdrop-filter: saturate(160%) blur(14px);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  box-shadow: 0 6px 24px rgba(32, 28, 22, 0.06);
+}
+
+/* 顶栏底部：金色渐隐发丝线 */
+.app-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(178, 141, 79, 0.55) 0%,
+    rgba(178, 141, 79, 0.14) 40%,
+    rgba(178, 141, 79, 0) 100%
+  );
+}
+
+.app-header-title-group {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 顶栏 kicker：金色小字距大写 */
+.header-kicker {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 3.4px;
+  color: var(--gold-soft);
+  text-transform: uppercase;
+  margin-bottom: 2px;
+}
+
+.app-header-title {
+  font-family: var(--font-serif);
+  font-size: 18px !important;
+  font-weight: 600 !important;
+  letter-spacing: 1.2px;
+  color: #2e2a23 !important;
+}
+
+/* 标题下方纤细水平装饰线 + 中央菱形 */
+.header-rule {
+  width: 76px;
+  height: 1px;
+  margin-top: 4px;
+  position: relative;
+  background: linear-gradient(
+    90deg,
+    rgba(178, 141, 79, 0) 0%,
+    rgba(178, 141, 79, 0.7) 28%,
+    rgba(178, 141, 79, 0.7) 72%,
+    rgba(178, 141, 79, 0) 100%
+  );
+}
+.header-rule::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  width: 5px;
+  height: 5px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--gold-soft);
+  opacity: 0.8;
+}
+
+/* 顶栏右侧控件：形态切换胶囊 / 用户名 / 状态签，统一暖象牙规格 */
+.app-header .ant-segmented {
+  background: rgba(32, 28, 22, 0.055);
+  border-radius: 4px;
+}
+.app-header .ant-segmented-item-selected {
+  background: #fffdf8;
+  box-shadow: 0 1px 4px rgba(32, 28, 22, 0.12);
+}
+.app-header .ant-segmented-item {
+  color: #4a443a;
+}
+.app-header .header-user {
+  font-weight: 500;
+  letter-spacing: 0.4px;
+  color: #3d382f;
+}
+.app-header .ant-tag {
+  border-radius: 4px;
+}
+.app-header .ant-btn-default {
+  background: transparent;
+  border-color: rgba(178, 141, 79, 0.38);
+  color: #4a443a;
+}
+.app-header .ant-btn-default:hover {
+  border-color: var(--gold-soft);
+  color: var(--gold-ink);
+}
+
+/* ═══════════ 内容区 · 整幅象牙纸面（编辑志留白） ═══════════ */
+.app-content {
+  position: relative;
+  z-index: 0;
+  margin: 30px 34px;
+  padding: 8px 6px 48px;
+  background: transparent;
+  min-height: 280px;
+  overflow: auto;
+}
+
+/* ── 全站 3D 动画感 ──
+   路由切换：内容自下方 16px + 轻微俯身（rotateX）3D 浮入；
+   按钮悬停：微微上浮 + 金色投影，触感更立体 */
+.page-enter {
+  animation: page-enter-fade 0.55s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+/* 仅 opacity 浮入：transform（即使恒等矩阵）会永久劫持后代的
+   background-attachment: fixed / position: fixed，导致横幅开窗层
+   与整页底图按不同盒子裁切——呈现为「两张图叠加」。opacity 无此副作用 */
+@keyframes page-enter-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.ant-btn {
+  transition:
+    transform 0.18s cubic-bezier(0.22, 0.61, 0.36, 1),
+    box-shadow 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    background-color 0.18s ease;
+}
+.ant-btn:not(.ant-btn-text):not(.ant-btn-link):hover {
+  transform: translateY(-1.5px);
+  box-shadow: 0 4px 12px rgba(178, 141, 79, 0.22);
+}
+.ant-btn:not(.ant-btn-text):not(.ant-btn-link):active {
+  transform: translateY(0);
+  box-shadow: none;
+}
+.app-sider .ant-menu-item {
+  transition:
+    transform 0.18s ease,
+    color 0.2s ease,
+    background-color 0.2s ease;
+}
+.app-sider .ant-menu-item:hover {
+  transform: translateX(2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-enter,
+  .login-stage::before,
+  .login-rays,
+  .login-particles span,
+  .login-haze,
+  .login-topbar,
+  .login-hero-kicker,
+  .login-hero-title,
+  .login-hero-sub,
+  .login-panel {
+    animation: none !important;
+  }
+  .login-particles span {
+    display: none;
+  }
+  .login-card {
+    transform: none !important;
+  }
+  .ant-btn,
+  .app-sider .ant-menu-item {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+/* ── 整页底图 · 真镂空双层层叠 ──
+   ::after（z -2）：底图全强度铺满视口（fixed 锚定）——整幅"画"只有这一份；
+   ::before（z -1）：象牙纸纱罩在画上（0.82 不透明），画在纱下只剩 ~0.18 的淡影；
+   横幅（hero-art / page-art）不带任何图片，只是镂空窗口：深炭渐变窗纱
+   （左 0.92 → 右 0.10）直接罩在画上——透过它看到的就是底图本身，
+   与窗外纱下的淡影天然同源对齐，两处即同一幅画的明暗两个层次 */
+.app-content::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: var(--page-art);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  opacity: 1;
+  pointer-events: none;
+  z-index: -2;
+}
+
+.app-content::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: rgba(251, 249, 242, 0.82);
+  pointer-events: none;
+  z-index: -1;
+}
+
+.page-agents.app-content {
+  --page-art: url('/art/gen/agents.jpg');
+}
+.page-projects.app-content {
+  --page-art: url('/art/gen/projects.jpg');
+}
+.page-intents.app-content {
+  --page-art: url('/art/gen/intents.jpg');
+}
+.page-intent-manage.app-content {
+  --page-art: url('/art/gen/intent-manage.jpg');
+}
+.page-tasks.app-content {
+  --page-art: url('/art/gen/tasks.jpg');
+}
+.page-executions.app-content {
+  --page-art: url('/art/gen/executions.jpg');
+}
+.page-knowledge.app-content {
+  --page-art: url('/art/gen/knowledge.jpg');
+}
+.page-messages.app-content {
+  --page-art: url('/art/gen/messages.jpg');
+}
+.page-skills.app-content {
+  --page-art: url('/art/gen/skills.jpg');
+}
+.page-users.app-content {
+  --page-art: url('/art/gen/users.jpg');
+}
+
+.page-ops.app-content {
+  --page-art: url('/art/gen/ops.jpg');
+}
+
+.page-pro.app-content {
+  --page-art: url('/art/gen/pro-tools.jpg');
+}
+.page-permissions.app-content {
+  --page-art: url('/art/gen/permissions.jpg');
+}
+.page-system-health.app-content {
+  --page-art: url('/art/gen/health.jpg');
+}
+.page-api-docs.app-content {
+  --page-art: url('/art/gen/apidocs.jpg');
+}
+.page-examples.app-content {
+  --page-art: url('/art/gen/examples.jpg');
+}
+.page-dashboard.app-content {
+  --page-art: url('/art/gen/temple-dusk.jpg');
+}
+
+/* 视口不够高时隐藏侧栏铭牌，避免与菜单末项重叠 */
+@media (max-height: 860px) {
+  .sider-footer {
+    display: none;
+  }
+}
+
+/* ═══════════ 卡片 · 编辑志细边框 + 顶部金色发丝线 ═══════════ */
+.ant-card {
+  position: relative;
+  background: var(--paper-card);
+  transition:
+    box-shadow 0.45s ease,
+    transform 0.45s ease,
+    border-color 0.3s ease;
+}
+
+/* ── 无卡片化：内容区内所有卡片/表格透明化，内容直接浮现在底图上 ── */
+.app-content .ant-card {
+  background: transparent;
+  border: none;
+  box-shadow: none !important;
+}
+.app-content .ant-card.hoverable:hover,
+.app-content .hover-lift:hover {
+  box-shadow: none !important;
+  transform: none;
+}
+.app-content .ant-table,
+.app-content .ant-table-container table,
+.app-content .ant-table-thead > tr > th,
+.app-content .ant-table-tbody > tr > td {
+  background: transparent;
+}
+
+.ant-card .ant-card-head {
+  border-bottom: 1px solid var(--line);
+}
+
+.ant-card .ant-card-head::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 44px;
+  height: 2px;
+  background: linear-gradient(90deg, var(--gold) 0%, rgba(178, 141, 79, 0) 100%);
+  pointer-events: none;
+}
+
+.ant-card.hoverable:hover,
+.hover-lift:hover {
+  box-shadow: var(--shadow-lift) !important;
+  transform: translateY(-3px);
+  border-color: #d8cfba;
+}
+
+/* 卡片标题：衬线 + 微字距 */
+.ant-card-head-title {
+  font-weight: 600;
+}
+
+/* ═══════════ 状态色（温润庄重） ═══════════ */
+.ant-table-thead > tr > th {
+  font-weight: 600 !important;
+  letter-spacing: 0.2px;
+}
+
+/* 表格空态文案属于正文信息（并非禁用控件），antd 默认用 colorTextDisabled，
+   在象牙纸面上只有 1.6:1，这里改用可读的次级文字色。 */
+.app-content .ant-table-wrapper .ant-table-tbody > tr.ant-table-placeholder > td,
+.app-content .ant-table-wrapper .ant-table-tbody > tr.ant-table-placeholder {
+  color: #6f6859;
+}
+
+/* 列表空态同理：antd 用 colorTextDisabled，读不清。 */
+.app-content .ant-list .ant-list-empty-text {
+  color: #6f6859;
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 6px;
+}
+
+.status-dot.online {
+  background: var(--olive);
+}
+.status-dot.offline {
+  background: var(--brick);
+}
+.status-dot.running {
+  background: var(--terracotta);
+  animation: pulse 1.8s infinite;
+}
+.status-dot.busy {
+  background: var(--sand);
+}
+.status-dot.completed {
+  background: var(--olive);
+}
+.status-dot.failed {
+  background: var(--brick);
+}
+.status-dot.pending {
+  background: #d8d0bc;
+}
+.status-dot.waiting {
+  background: var(--sand);
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ═══════════ 预设标签降噪（陶土/橄榄/青铜系） ═══════════ */
+.ant-tag-blue,
+.ant-tag-geekblue {
+  background: #efe7d6 !important;
+  color: #7a5f3c !important;
+  border-color: #e0d5bc !important;
+}
+.ant-tag-purple {
+  background: #ede2d2 !important;
+  color: #6f5f45 !important;
+  border-color: #decdb4 !important;
+}
+.ant-tag-cyan {
+  background: #e9eddc !important;
+  color: #6e7b52 !important;
+  border-color: #d9e0c4 !important;
+}
+.ant-tag-green {
+  background: #e9eedf !important;
+  color: #5f7050 !important;
+  border-color: #d4dec2 !important;
+}
+.ant-tag-gold {
+  background: #f2e9d3 !important;
+  color: #6d5a25 !important;
+  border-color: #e4d7b4 !important;
+}
+.ant-tag-red,
+.ant-tag-volcano,
+.ant-tag-error {
+  background: #f2e1da !important;
+  color: #8c4136 !important;
+  border-color: #e4cfc5 !important;
+}
+.ant-tag-orange {
+  background: #f2e9dc !important;
+  color: #7a5228 !important;
+  border-color: #e4d5b8 !important;
+}
+.ant-tag-magenta,
+.ant-tag-pink {
+  background: #efe0dc !important;
+  color: #7d4740 !important;
+  border-color: #e0ccc5 !important;
+}
+/* success 标签：antd 由 colorSuccess 派生的底色偏灰，与文字只有 2.5:1，统一到橄榄色系 */
+.ant-tag-success,
+.ant-tag-processing {
+  background: #e9eedf !important;
+  color: #4a5c3a !important;
+  border-color: #d4dec2 !important;
+}
+
+/* /api-docs 的 PATCH 方法标签走 antd cyan 默认色（#08979c on #e6fffb ≈ 3.6:1），
+   达不到 4.5:1；压深前景、底与描边保持同色系 */
+.ant-tag-cyan {
+  background: #e6fffb !important;
+  color: #0b5f63 !important;
+  border-color: #b5e8e0 !important;
+}
+
+/* ═══════════ 仪表盘 · 编辑志英雄横幅（神庙黄昏） ═══════════
+   真镂空窗口：自身不带图片与底色，只有深炭窗纱——透出的就是整页底图本身 */
+.hero-art {
+  position: relative;
+  min-height: 320px;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 28px;
+  display: flex;
+  align-items: center;
+  background: transparent;
+}
+
+/* 开窗图层：与整页底图同源同参（var(--page-art) 继承 + fixed cover center），
+   全强度垫在窗纱之下——横幅框内透出的就是画本身 */
+.hero-art::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: var(--page-art) no-repeat center / cover fixed;
+}
+.hero-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(32, 28, 22, 0.92) 0%,
+    rgba(32, 28, 22, 0.72) 38%,
+    rgba(32, 28, 22, 0.28) 72%,
+    rgba(32, 28, 22, 0.1) 100%
+  );
+}
+
+.hero-art-content {
+  position: relative;
+  z-index: 2;
+  padding: 44px 48px;
+  color: var(--text-ivory);
+  max-width: 720px;
+}
+
+.hero-art-kicker {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 3px;
+  color: var(--gold-soft);
+  text-transform: uppercase;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.hero-art-kicker::before {
+  content: '';
+  width: 24px;
+  height: 1px;
+  background: var(--gold-soft);
+}
+
+.hero-art-title {
+  font-family: var(--font-serif);
+  font-size: clamp(30px, 3.6vw, 44px);
+  font-weight: 600;
+  color: #f6efe1;
+  margin: 0 0 14px;
+  line-height: 1.18;
+  letter-spacing: 0.5px;
+}
+
+.hero-art-sub {
+  font-size: 14.5px;
+  line-height: 1.85;
+  color: rgba(240, 233, 216, 0.82);
+  max-width: 560px;
+  margin: 0;
+}
+
+.hero-art-chips {
+  margin-top: 22px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hero-art-chip {
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(200, 180, 133, 0.45);
+  background: rgba(32, 28, 22, 0.4);
+  color: var(--text-ivory);
+  font-size: 12.5px;
+  letter-spacing: 0.4px;
+  backdrop-filter: blur(4px);
+}
+
+/* 仪表盘 · 指标画廊（细边框统计卡） */
+.stat-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 14px;
+  margin-bottom: 28px;
+}
+
+/* 统计卡 · 镂空：与 ant-card 同一处理——内容直接浮现在整页底图上，
+   仅保留发丝边框维持网格结构，无实心底、无投影 */
+.stat-card {
+  text-align: left;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 20px 22px 16px;
+  transition:
+    border-color 0.4s ease,
+    transform 0.4s ease;
+}
+
+.stat-card:hover {
+  border-color: rgba(178, 141, 79, 0.55);
+  transform: translateY(-2px);
+}
+
+.stat-card .ant-statistic-title {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  letter-spacing: 0.5px;
+  margin-bottom: 6px;
+}
+
+.stat-card .ant-statistic-content {
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+/* 仪表盘 · 编辑志分区标签行 */
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 6px 0 16px;
+  flex-wrap: wrap;
+}
+
+.section-head-title {
+  font-family: var(--font-serif);
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--text-main);
+}
+
+/* ═══════════ DAG 画布 ═══════════ */
+.dag-container {
+  width: 100%;
+  height: calc(100vh - 200px);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.react-flow__node-dagNode {
+  padding: 12px 20px;
+  border-radius: 2px;
+  font-size: 13px;
+  border: 1px solid var(--line);
+  background: var(--paper-card);
+  min-width: 160px;
+  text-align: center;
+  box-shadow: 0 2px 10px rgba(51, 48, 43, 0.06);
+}
+
+.react-flow__node-dagNode.running {
+  border-color: var(--terracotta);
+  background: #f1e8da;
+}
+
+.react-flow__node-dagNode.completed {
+  border-color: var(--olive);
+  background: #edf0e2;
+}
+
+.react-flow__node-dagNode.failed {
+  border-color: var(--brick);
+  background: #f4e4df;
+}
+
+.react-flow__node-dagNode.pending {
+  border-color: #d8d0bc;
+  background: #f7f3e9;
+}
+
+/* ═══════════ 代码 / 日志 · 哑光炭灰 ═══════════ */
+.code-card {
+  background-color: var(--charcoal-2);
+  border-radius: 4px;
+  padding: 16px;
+  overflow: auto;
+  max-height: 500px;
+}
+
+.code-card pre {
+  color: #cfc8b8;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.execution-log {
+  background-color: var(--charcoal-2);
+  border-radius: 4px;
+  padding: 16px;
+  min-height: 360px;
+  max-height: 400px;
+  overflow-y: auto;
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 13px;
+  color: #cfc8b8;
+  line-height: 1.8;
+}
+
+.execution-log .log-info {
+  color: var(--gold-soft);
+}
+.execution-log .log-success {
+  color: #9db08a;
+}
+.execution-log .log-error {
+  color: #d19287;
+}
+.execution-log .log-warn {
+  color: #c8a96e;
+}
+
+/* 代码 / 日志 · 暗调古典纹理（柱廊光影，柔光混合） */
+.code-card,
+.execution-log {
+  --page-art: url('/art/gen/colonnade.jpg');
+  background-size: cover;
+  background-position: center 22%;
+  background-blend-mode: soft-light;
+}
+
+/* ═══════════ 页眉艺术横幅（通用页面） ═══════════
+   真镂空窗口：页面里的 inline 背景图一律屏蔽（!important 压过 inline style），
+   只留深炭窗纱——透出的就是整页底图本身 */
+.page-art {
+  position: relative;
+  min-height: 176px;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 20px;
+  display: flex;
+  align-items: center;
+  background: transparent !important;
+}
+
+/* 开窗图层：同 hero-art，var(--page-art) 继承自内容区，全强度垫底 */
+.page-art::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: var(--page-art) no-repeat center / cover fixed;
+}
+
+.page-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(32, 28, 22, 0.92) 0%,
+    rgba(32, 28, 22, 0.72) 38%,
+    rgba(32, 28, 22, 0.28) 72%,
+    rgba(32, 28, 22, 0.1) 100%
+  );
+}
+
+.page-art-content {
+  position: relative;
+  z-index: 1;
+  padding: 22px 30px;
+  color: var(--text-ivory);
+}
+
+.page-art-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 2.6px;
+  color: var(--gold-soft);
+  text-transform: uppercase;
+  margin-bottom: 6px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.page-art-kicker::before {
+  content: '';
+  width: 24px;
+  height: 1px;
+  background: var(--gold-soft);
+}
+
+.page-art-title {
+  font-family: var(--font-serif);
+  font-size: 21px;
+  font-weight: 600;
+  color: #f6efe1;
+  margin: 0;
+}
+
+.page-art-sub {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: rgba(240, 233, 216, 0.78);
+  margin: 7px 0 0;
+  max-width: 640px;
+}
+
+/* ═══════════ 登录页 · 爱琴晨光 3D 舞台 ═══════════
+   背景层 fixed 锚定视口：登录/注册两个 Tab、页面任意滚动，背景都是同一张、同一大小；
+   「生机」环境动画：暖金光晕漂移 + 光束扫过 + 云影掠过 + 金色浮尘上浮 + 微雾呼吸；
+   卡片固定正对屏幕，不随鼠标移动（原 tilt 交互已移除） */
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: var(--charcoal);
+}
+
+/* 背景裁剪层：fixed 锚定视口——不随页面内容增高/滚动，登录注册恒定同一画面 */
+.login-stage-clip {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 全幅晨光神庙背景：恒定一张图（fixed 锚定视口，登录/注册同大小） */
+.login-stage {
+  position: absolute;
+  inset: 0;
+  background: url('/art/gen/login-morning.jpg') no-repeat center 40% / cover;
+}
+
+/* 环境光 · 暖金光晕沿画面漂移（如晨光流转） */
+.login-stage::before {
+  content: '';
+  position: absolute;
+  inset: -12%;
+  background:
+    radial-gradient(42% 38% at 68% 30%, rgba(255, 214, 150, 0.32) 0%, rgba(255, 214, 150, 0) 70%),
+    radial-gradient(36% 30% at 22% 64%, rgba(255, 190, 130, 0.2) 0%, rgba(255, 190, 130, 0) 72%);
+  animation: stage-glow 14s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+@keyframes stage-glow {
+  0% {
+    transform: translate3d(-3.5%, -2%, 0);
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(3.5%, 2%, 0);
+    opacity: 1;
+  }
+}
+
+/* 环境光 · 斜向金光束缓缓扫过（晨曦透林） */
+.login-rays {
+  position: absolute;
+  inset: -18%;
+  background: linear-gradient(
+    113deg,
+    rgba(255, 236, 200, 0) 18%,
+    rgba(255, 236, 200, 0.1) 30%,
+    rgba(255, 244, 218, 0.24) 37%,
+    rgba(255, 236, 200, 0.1) 44%,
+    rgba(255, 236, 200, 0) 52%,
+    rgba(255, 236, 200, 0) 58%,
+    rgba(255, 226, 170, 0.08) 68%,
+    rgba(255, 226, 170, 0.16) 73%,
+    rgba(255, 226, 170, 0) 82%
+  );
+  animation: stage-rays 16s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+@keyframes stage-rays {
+  0% {
+    transform: translate3d(-14%, -4%, 0);
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(14%, 4%, 0);
+    opacity: 0.6;
+  }
+}
+
+/* 生机 · 金色浮尘：细小金粒自下而上漂升、左右摇曳（Login.tsx 生成 26 粒，伪随机分布） */
+.login-particles {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.login-particles span {
+  position: absolute;
+  bottom: -14px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(255, 232, 180, 0.95) 0%,
+    rgba(255, 208, 130, 0.35) 55%,
+    rgba(255, 208, 130, 0) 100%
+  );
+  animation: particle-rise linear infinite;
+  will-change: transform;
+}
+@keyframes particle-rise {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(var(--sway, 20px), -56vh, 0);
+  }
+  100% {
+    transform: translate3d(calc(var(--sway, 20px) * -0.45), -114vh, 0);
+  }
+}
+
+/* 环境光 · 暖雾薄纱轻呼吸（明亮版：仅轻压底部保证文字可读） */
+.login-haze {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(32, 28, 22, 0.5) 0%,
+    rgba(32, 28, 22, 0.42) 42%,
+    rgba(32, 28, 22, 0.84) 100%
+  );
+  animation: stage-haze 9s ease-in-out infinite alternate;
+}
+@keyframes stage-haze {
+  from {
+    opacity: 0.82;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 顶部品牌条 */
+.login-topbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 44px;
+  border-bottom: 1px solid var(--line-dark);
+  background: rgba(32, 28, 22, 0.25);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: rise-3d 0.8s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.login-brand-text {
+  font-family: 'Cinzel', 'Trajan Pro', var(--font-serif);
+  font-size: 16px;
+  letter-spacing: 4px;
+  color: var(--text-ivory);
+}
+
+.login-brand-sub {
+  font-size: 11px;
+  letter-spacing: 1.6px;
+  color: var(--text-ivory-muted);
+  margin-top: 2px;
+}
+
+/* 中央编辑志舞台：文案不再随鼠标漂移，仅保留入场浮升与轻呼吸 */
+.login-hero {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 56px 24px 40px;
+  transform-style: preserve-3d;
+}
+
+.login-hero-kicker {
+  /* 用无衬线系统字体：原来 12px + 3.4px 字距 + 深金色，在深色舞台背景上
+     又小又糊，投影仪上几乎看不清。放大字号、收紧字距、换成浅金提高对比。 */
+  font-family:
+    'Inter',
+    'Segoe UI',
+    system-ui,
+    -apple-system,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 1.2px;
+  color: #f0dcae;
+  text-transform: uppercase;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-shadow: 0 1px 6px rgba(18, 16, 12, 0.55);
+  animation: rise-3d 0.9s 0.05s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.login-hero-kicker::before,
+.login-hero-kicker::after {
+  content: '';
+  width: 32px;
+  height: 1px;
+  background: var(--gold-soft);
+  opacity: 0.8;
+}
+
+.login-hero-title {
+  font-family: var(--font-serif);
+  font-size: clamp(44px, 6.4vw, 84px);
+  line-height: 1.08;
+  color: #f7f1e3;
+  margin: 0 0 16px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  animation: rise-3d 0.9s 0.15s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  text-shadow:
+    0 2px 0 rgba(32, 28, 22, 0.35),
+    0 22px 44px rgba(18, 16, 12, 0.5);
+}
+
+.login-hero-sub {
+  font-size: 14.5px;
+  line-height: 1.9;
+  color: rgba(240, 233, 216, 0.82);
+  max-width: 560px;
+  margin: 0 0 36px;
+  animation: rise-3d 0.9s 0.25s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+/* 3D 浮入：下方 24px + 轻微俯身展开 */
+@keyframes rise-3d {
+  from {
+    opacity: 0;
+    transform: translateY(26px) rotateX(6deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 象牙色登录面板：perspective 容器 + 卡片随鼠标 tilt 俯仰 */
+.login-panel {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto 72px;
+  padding: 0 20px;
+  perspective: 1100px;
+  animation: rise-3d 0.9s 0.35s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.login-card {
+  width: 100%;
+  background: rgba(251, 249, 242, 0.97);
+  border: 1px solid rgba(227, 220, 203, 0.9);
+  box-shadow: 0 24px 60px rgba(18, 16, 12, 0.4);
+  /* 卡片固定正对屏幕：不再跟随鼠标做 rotateX/rotateY。
+     斜置时整块表单会随鼠标漂移、文字发虚，输入体验很差。 */
+}
+
+/* 卡片内容不再做 translateZ 分层：没有 3D 倾斜后这些位移只会让文字
+   落在非整数像素上，反而变糊。 */
+
+.login-foot {
+  margin-top: 22px;
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 0.8px;
+  color: var(--text-muted);
+}
+
+.login-lang {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+.header-user {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 900px) {
+  .login-hero-title {
+    font-size: clamp(36px, 8vw, 56px);
+  }
+  .login-topbar {
+    padding: 16px 20px;
+  }
+}
+
+/* ─── 无障碍：键盘跳转与焦点可见 ─── */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 1000;
+  padding: 10px 16px;
+  background: var(--gold);
+  color: #fff;
+  border-radius: 0 0 6px 0;
+  text-decoration: none;
+}
+.skip-link:focus {
+  left: 0;
+  outline: 2px solid #33302b;
+  outline-offset: 2px;
+}
+
+#main-content:focus {
+  outline: none;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ═══════════ 移动端 / 触屏适配 ═══════════ */
+
+/* 读屏镜像区域：aria-live 文本对视觉隐藏，仅供辅助技术读取 */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ─── 窄屏（手机 / 竖屏平板） ─── */
+@media (max-width: 768px) {
+  .app-content {
+    margin: 14px;
+    padding: 4px 2px 32px;
+  }
+
+  .app-sider {
+    margin: 10px !important;
+    top: 10px;
+    height: calc(100vh - 20px);
+  }
+
+  .ant-table-wrapper,
+  .ant-table-content,
+  .ant-table-body {
+    max-width: 100%;
+  }
+  .ant-table-content {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+  .ant-table-content table.ant-table-fixed,
+  .ant-table-content table {
+    min-width: 640px;
+  }
+
+  .ant-form-item {
+    margin-bottom: 14px;
+  }
+
+  .app-header {
+    flex-wrap: wrap;
+    height: auto !important;
+    min-height: 56px;
+    padding-inline: 12px !important;
+    row-gap: 4px;
+    line-height: normal;
+  }
+  .app-header-title {
+    font-size: 15px !important;
+  }
+  .app-header .ant-space {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    justify-content: flex-end;
+    max-width: 100%;
+  }
+  .app-header .ant-space-item {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .app-header .header-user {
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ant-input,
+  .ant-input-affix-wrapper input,
+  .ant-select-selection-search-input,
+  textarea.ant-input {
+    font-size: 16px !important;
+  }
+
+  .ant-modal {
+    max-width: calc(100vw - 16px);
+    margin: 8px auto;
+  }
+  .ant-modal .ant-modal-content {
+    padding: 16px;
+  }
+
+  .hero-art-content {
+    padding: 28px 22px;
+  }
+}
+
+/* ─── 触屏设备：放宽点击热区 ─── */
+@media (pointer: coarse) {
+  .ant-btn-sm,
+  .ant-tag {
+    min-height: 32px;
+  }
+  .ant-btn {
+    min-height: 40px;
+  }
+  .ant-menu-item {
+    min-height: 44px !important;
+    line-height: 44px !important;
+  }
+}

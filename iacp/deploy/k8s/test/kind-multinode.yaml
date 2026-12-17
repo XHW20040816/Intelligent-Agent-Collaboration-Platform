@@ -1,0 +1,11 @@
+# 三节点 kind 集群：只为验证"容量不足 → 补节点 → 调度恢复"。
+#
+# 为什么不用默认单节点：单节点集群里没有第二个节点可以腾挪，"加节点"这件事
+# 无法模拟；cordon 唯一的节点只能得到全站 Pending，证明不了调度器会把 Pod
+# 放到新容量上。1 control-plane + 2 worker 是可复现这条契约的最小拓扑。
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker

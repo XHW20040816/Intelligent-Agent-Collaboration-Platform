@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 演示用集群内中间件（PostgreSQL / Redis / Kafka / Neo4j）。
+#
+# 单独拆成一个目录而不是 base 里的一个文件：kustomize 默认的 load restrictor
+# 只允许 overlay 引用上层**目录**（可以跨层），不允许引用上层目录里的单个文件。
+# 拆成组件目录后，本地 overlay 用 `resources: [../../base/infra-dev]` 即可，
+# 生产 overlay 不引用它，天然只用托管中间件。
+#
+# 明确本地限定：单节点 Kafka 无副本，broker 故障时主题写入直接不可用，
+# 只能用于演示与验收，不能承载生产流量。
+
+resources:
+  - manifests.yaml

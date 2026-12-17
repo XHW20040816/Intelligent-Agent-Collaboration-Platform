@@ -1,0 +1,126 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iacp-web
+  namespace: iacp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: iacp-web
+  template:
+    metadata:
+      labels:
+        app: iacp-web
+    spec:
+      securityContext:
+        # 镜像已换成 nginx-unprivileged（uid/gid 101），显式声明让 kubelet 拒绝以 root 启动，
+        # 也不必再为绑特权端口放行 NET_BIND_SERVICE。
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: web
+          image: iacp-web:latest
+          imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - containerPort: 8080
+          volumeMounts:
+            # SPA 兜底（try_files）+ 静态缓存策略；镜像默认配置没有这段
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+          readinessProbe:
+            httpGet:
+              path: /index.html
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /index.html
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: iacp-web-nginx
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: iacp-web
+  namespace: iacp
+spec:
+  selector:
+    app: iacp-web
+  ports:
+    # 对外仍是 80（Ingress/Service 口径不变），只把容器端口换成非 root 的 8080
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: iacp
+  namespace: iacp
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # ingress-nginx 默认只放行 1MB 请求体：不设这项时，超过 1MB 的项目
+    # 上传/技能上传会在 Ingress 层直接 413，根本到不了 backend 的 50MB 校验。
+    # 与 web 侧 nginx 一样留出 multipart 开销余量。
+    nginx.ingress.kubernetes.io/proxy-body-size: "64m"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: iacp.example.com
+      http:
+        paths:
+          # WebSocket 专用接入层（/api/v1/ws 更长前缀优先于 /api 命中）
+          - path: /api/v1/ws
+            pathType: Prefix
+            backend:
+              service:
+                name: iacp-websocket
+                port:
+                  number: 8000
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: iacp-api
+                port:
+                  number: 8000
+          # 监控/验收用宿主 /health；不单独走 API 路径会落到前端 SPA。
+          - path: /health
+            pathType: Prefix
+            backend:
+              service:
+                name: iacp-api
+                port:
+                  number: 8000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: iacp-web
+                port:
+                  number: 80

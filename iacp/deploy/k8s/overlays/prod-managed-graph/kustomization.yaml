@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 生产 + 托管 Neo4j（Aura / 企业版）：在 prod 基础上显式打开图投影。
+#
+# prod 默认关闭图（NEO4J_ENABLED=false），因为它只是只读派生索引。
+# 只有确实购买了托管实例时才使用本 overlay：
+#   1. 修改下面的 NEO4J_URI（必须带 +s，例如 neo4j+s://<id>.databases.neo4j.io）；
+#   2. 在 iacp-secrets 里提供 NEO4J_PASSWORD；
+#   3. 部署时把 overlay 参数指向 prod-managed-graph。
+#
+# 保留 REPLACE_WITH_MANAGED_NEO4J_URI 占位符而不是 ${NEO4J_URI}：
+# kustomize 不做 shell 变量展开，而 preflight 的 no_placeholders 会在
+# apply 前把它当成阻断项并指名道姓报出来——等价于部署期的 `${NEO4J_URI:?}`。
+
+namespace: iacp
+
+resources:
+  - ../prod
+
+patches:
+  - target:
+      kind: ConfigMap
+      name: iacp-config
+    patch: |-
+      - op: replace
+        path: /data/NEO4J_ENABLED
+        value: "true"
+      - op: replace
+        path: /data/NEO4J_MANAGED
+        value: "true"
+      - op: replace
+        path: /data/NEO4J_URI
+        value: REPLACE_WITH_MANAGED_NEO4J_URI

@@ -1,0 +1,26 @@
+# CI 运行态验证（scripts/k8s_runtime_verify.py 的 HPA 场景）会创建一个压测
+# Deployment（app=k8s-runtime-loadgen）持续请求 http://iacp-api:8000/health，
+# 用来把 API 的 CPU 压过 70% 触发扩容。
+#
+# base 的 iacp-api-ingress 只放行 Ingress Controller 与 Agent，压测 Pod 会被
+# 一起拒掉：请求全部超时、CPU 不动，HPA 断言随之失败，而现象看起来像
+# "HPA 不工作"。这条策略只存在于 local overlay，生产清单不会带上压测放行。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: iacp-api-ingress-loadgen
+  namespace: iacp
+spec:
+  podSelector:
+    matchLabels:
+      app: iacp-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: k8s-runtime-loadgen
+      ports:
+        - protocol: TCP
+          port: 8000

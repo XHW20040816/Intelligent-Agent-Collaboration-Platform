@@ -1,0 +1,12 @@
+# 测试专用依赖：不进生产镜像、不进 requirements.lock。
+#
+# 为什么单独一份：`tests/test_property_invariants.py` 用 hypothesis 做取消 /
+# 重投递 / 幂等重放的性质测试。hypothesis 只在跑测试时需要，写进
+# requirements.txt 会被 requirements.lock 一并锁住并装进基础镜像（Dockerfile
+# 装完再卸载 pytest 系列是既有做法，但锁文件按 Linux 目标平台生成，本机
+# 改不了），因此单独成文件，由本地开发与 CI 显式安装。
+#
+# 版本写死到小版本：性质测试的 generation 策略对 hypothesis 的默认健康检查
+# 与 examples 数量敏感，升级需要重跑 `pytest tests/test_property_invariants.py`
+# 确认不出现 flaky。
+hypothesis==6.173.3

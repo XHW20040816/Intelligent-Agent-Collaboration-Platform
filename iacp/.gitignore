@@ -1,0 +1,76 @@
+# 仓库尚未初始化 git 时也先放好，避免以后误把凭据提交上去
+
+# Python / Node 产物
+backend/venv/
+**/__pycache__/
+*.pyc
+frontend/node_modules/
+frontend/dist/
+# vitest 覆盖率产物（npm run test:coverage 生成）
+frontend/coverage/
+frontend/coverage-*/
+
+# 环境与凭据
+.env
+.env.local
+.env.production
+# gen-iacp-secrets.sh 的输出，含明文密钥
+IACP_SECRETS_ENV
+backend/.jwt_secret
+backend/.encryption_key
+deploy/aliyun/.env.production
+# 证书目录整体不入库，但保留目录占位：否则全新克隆里没有该路径，
+# docker compose 会把空路径自动建成 root 所有的目录，普通用户再放不进证书。
+deploy/nginx/certs/*
+!deploy/nginx/certs/.gitkeep
+
+# Terraform
+deploy/aliyun/terraform/.terraform/
+deploy/aliyun/terraform/*.tfstate*
+deploy/aliyun/terraform/terraform.tfvars
+deploy/aliyun/outputs.json
+
+# 运行时
+# 本地构建/回归日志：含命令输出、依赖解析与部分环境信息，交付包里不该带
+*.log
+# HuggingFace 模型缓存（默认 HF_HOME，几百 MB，不入库）
+backend/.cache/
+backend/uploads/
+backend/chroma_db/
+backend/logs/
+backend/backups/
+# 本地数据库与测试产物：可能含用户密码哈希与加密后的 Agent 凭据
+backend/*.db
+backend/*.db.bak*
+backend/.coverage
+backend/coverage.json
+# 盲评/可落地审计的工作目录（1.6MB、含方案原文卡片）：属运行产物，
+# 由 scripts/build_blind_audit_pack.py → score_blind_audit.py 重跑重建。
+# 注：早期的 experiments/results/ 已拍平为 experiments/<dataset>/ 并随包分发，
+# 旧规则已删除——里面不再有"含模型原文的逐轮记录"，只有可入库的逐格汇总。
+experiments/blind-audit/
+# ⚠️ 例外：聚合层证据（小体积 summary / 报告 / 图，不含模型原文）用
+# `git add -f` 强制入库，否则 clone 下来核不到数字（答辩第一条就会被问）。
+# 口径见 README 附录 E「证据与口径说明」；新增条目同样用 -f 加入，
+# 不要放宽上面这条规则，否则逐次运行记录会一起进来。
+deploy/cpolar/cpolar.stdout.log*
+deploy/cpolar/public_urls.json
+deploy/cpolar/verify_result.json
+redis/*.log
+redis/dump.rdb
+# Windows 版 Redis 二进制由本地安装/解压生成，不入库（用 docker-compose 或自备）
+redis/*.exe
+redis/*.dll
+redis/*.pdb
+
+# 一次性诊断脚本（模型连通性/延迟/余额探测），不入库
+backend/_probes/
+# 一次性实验脚本（余额/成本探测、分片启动）：本地留档，不进仓库；
+# 需要被复算的脚本一律放 iacp/scripts/，才能进 ruff 与 tests_ops 覆盖
+backend/_cost_probe.py
+backend/_wallet_probe.py
+backend/_launch_retry.py
+backend/_launch_shards.py
+
+# 前端证据截图（capture_evidence.mjs 运行产物）
+evidence/

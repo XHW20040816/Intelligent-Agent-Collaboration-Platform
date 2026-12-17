@@ -1,0 +1,85 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# 零成本自建的生产形态：Redis / Kafka / PostgreSQL 全部跑在集群内。
+#
+# 与 overlays/prod 的关系：复用它的镜像、TLS、RWX 存储类与 imagePullSecrets，
+# 只把"中间件来自云托管"换成"中间件来自 components/selfhosted"。
+# 因此部署前仍然需要：
+#   vars.PROD_DOMAIN         —— Ingress host / CORS
+#   vars.RWX_STORAGE_CLASS   —— 上传卷与备份卷
+#   vars.BLOCK_STORAGE_CLASS —— PG / Redis / Kafka 的数据卷（RWO 块存储）
+# 不再需要：
+#   secrets.PROD_REDIS_URL / secrets.PROD_KAFKA_BOOTSTRAP_SERVERS
+# 它们的值由集群内 Service 与 iacp-secrets 决定（见下方 patch）。
+#
+# iacp-secrets 必须包含（scripts/gen-iacp-secrets.sh 一次生成）：
+#   DATABASE_URL / POSTGRES_PASSWORD / REDIS_URL / REDIS_PASSWORD
+#   JWT_SECRET_KEY / ENCRYPTION_KEY / BOOTSTRAP_ADMIN_TOKEN
+#   AGENT_TOKEN / AGENT_TASK_TOKEN
+#   KAFKA_SASL_USERNAME / KAFKA_SASL_PASSWORD
+
+namespace: iacp
+
+resources:
+  - ../prod
+  - ../../components/selfhosted
+
+patches:
+  # 1) 总线指向集群内 Kafka，并启用 SASL 账号密码。
+  #    KAFKA_BOOTSTRAP_SERVERS 用 Service 名 kafka:9092：客户端拿到元数据后
+  #    会被重定向到 kafka-N.kafka-headless 的 Pod DNS，后者只在集群内可解析。
+  # 2) 删掉 REDIS_URL：自建 Redis 有密码，连接串必须随密码一起放进 Secret，
+  #    留在 ConfigMap 里既会明文暴露密码，也会与 Secret 版本不一致
+  #    （改密码只改一处，另一处仍是旧值 → 认证失败）。
+  - target:
+      kind: ConfigMap
+      name: iacp-config
+    patch: |-
+      - op: replace
+        path: /data/KAFKA_BOOTSTRAP_SERVERS
+        value: kafka:9092
+      - op: replace
+        path: /data/KAFKA_SECURITY_PROTOCOL
+        value: SASL_PLAINTEXT
+      - op: replace
+        path: /data/KAFKA_SASL_MECHANISM
+        value: PLAIN
+      - op: remove
+        path: /data/REDIS_URL
+  # 3) 后端工作负载从 Secret 注入连接串与 SASL 凭据。
+  #    这三个键必须走 secretKeyRef：base 的 ConfigMap 只有 REDIS_URL 占位，
+  #    而 KAFKA_SASL_* 在 base 里从未注入过（configmap.yaml 的注释说"放
+  #    iacp-secrets"，但没有任何清单引用它们）——托管 SASL 形态同样受此影响，
+  #    这里是第一次真正把它们接进容器。
+  #
+  #    刻意不匹配 iacp-web：前端是 nginx 静态站点，不连 Redis/Kafka，
+  #    把数据面凭据塞进它只会扩大泄露面（任何前端 RCE/日志打印都能读到）。
+  - target:
+      kind: Deployment
+      name: ^(iacp-api|iacp-websocket|flash-worker|pro-worker|outbox-relay|notification-worker|knowledge-worker|neo4j-sync-worker)$
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: iacp-secrets
+              key: REDIS_URL
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: KAFKA_SASL_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: iacp-secrets
+              key: KAFKA_SASL_USERNAME
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: KAFKA_SASL_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: iacp-secrets
+              key: KAFKA_SASL_PASSWORD

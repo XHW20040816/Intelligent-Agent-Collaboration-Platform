@@ -1,0 +1,77 @@
+# See https://pre-commit.com for more information
+# 安装：任意 Python 环境 `pip install pre-commit`（仓库已改走 .githooks/ + core.hooksPath，
+# 因此不需要 `pre-commit install`，装好二进制即可被 .githooks/pre-commit 调用）。
+# 覆盖范围：密钥扫描、后端 ruff（检查 + 格式化）、前端 eslint/prettier、通用文本与 YAML 校验。
+# 后端快速测试子集属于"手动钩子"（耗时 ≈ 一次应用冷启动），不挂在每次提交上：
+#   pre-commit run --hook-stage manual backend-smoke --all-files
+# 全仓密钥体检（含已跟踪文件）：
+#   python iacp/scripts/check_secrets.py --all
+# 网络说明：只有 pre-commit-hooks 这一个远端仓库需要从 GitHub 拉取（首次约几十 MB）。
+# ruff 不再走 astral-sh/ruff-pre-commit，而是由 pre-commit 建 venv 从 PyPI 装固定版本——
+# 国内网络下 PyPI 通常可用，GitHub 常被 reset，这样至少格式/静态检查不受影响。
+# 若 GitHub 完全不可达，`pre-commit run --files <仅本地钩子涉及的文件>` 仍可用；
+# 必要时 `git commit --no-verify` 后手工跑 check_secrets.py。
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: \.(md|svg)$
+      - id: end-of-file-fixer
+        exclude: \.(md|svg)$
+      - id: check-yaml
+      - id: check-added-large-files
+        args: ['--maxkb=1024']
+
+  # 前端与后端同等门禁：原来只有后端 ruff，前端 lint/格式全靠 CI 兜底。
+  # 这里用 local 钩子复用仓库已锁定的 node_modules（npx --no-install），
+  # 不额外下载工具链；未安装依赖时钩子会明确失败而不是静默跳过。
+  - repo: local
+    hooks:
+      # 密钥门禁排在最前：真出了凭据泄漏，后面的格式检查已无意义。
+      # 用仓库自带纯标准库脚本，离线可用；本机装了 gitleaks 时再叠一层它的规则库
+      # （扫暂存区，按 .gitleaks.toml 的豁免规则），没装则静默跳过，不阻断提交。
+      - id: secrets-scan
+        name: 密钥扫描（API Key / 私钥 / 带口令连接串）
+        entry: python iacp/scripts/check_secrets.py --gitleaks
+        language: system
+        pass_filenames: true
+        exclude: (?i)^(iacp/frontend/(node_modules|dist)/|.*\.(png|jpg|jpeg|gif|webp|ico|pdf|woff2?)$)
+      # ruff 固定 0.8.4：与 CI（ci.yml 的 `pip install ruff==0.8.4`）和 ruff.toml 同一口径。
+      # language: python 让 pre-commit 自建隔离环境从 PyPI 安装，不依赖远端 hook 仓库
+      # （GitHub 不可达时会卡住提交）。只挂 `ruff check`，不挂 `ruff format`：
+      # 仓库现存代码是 88 列手写风格，而 ruff.toml 的 line-length=120 会让 format 整文件
+      # 重排（单文件几十行 diff）；CI 也只跑 check，格式化不单列门禁。
+      - id: ruff
+        name: ruff（后端静态检查）
+        entry: ruff check --fix --config iacp/backend/ruff.toml
+        language: python
+        additional_dependencies: ['ruff==0.8.4']
+        # 必须与 CI 的 `ruff check app scripts tests tests_ops ../scripts ../agents` 同范围：
+        # 原来只写了 (app|scripts|tests)，tests_ops 与仓库级 iacp/scripts、iacp/agents
+        # 都不在钩子里——新增用例的 import 顺序问题在本地"全绿"、到 CI 才 red。
+        # --config 显式指到 backend/ruff.toml：从仓库根跑时 ruff 找不到该配置，
+        # 会退回默认规则，和 CI（在 backend 下跑、自动加载 ruff.toml）不是一套口径。
+        files: ^iacp/(backend/(app|scripts|tests|tests_ops)|scripts|agents)/.*\.py$
+      # 前端两个钩子走 iacp/scripts/precommit_frontend.py 而不是 bash：
+      # Windows 上 PATH 的 bash 是 C:\Windows\system32\bash.exe（WSL 空壳），
+      # pre-commit 起它会直接报 execvpe(/bin/bash) failed，导致只能 --no-verify。
+      # Python 入口在本地与 CI 行为一致，同时把仓库根相对路径换算成前端相对路径。
+      - id: frontend-eslint
+        name: eslint（前端静态检查）
+        entry: python iacp/scripts/precommit_frontend.py eslint
+        language: system
+        files: ^iacp/frontend/src/.*\.(ts|tsx)$
+        pass_filenames: true
+      - id: frontend-prettier
+        name: prettier（前端格式化）
+        entry: python iacp/scripts/precommit_frontend.py prettier
+        language: system
+        files: ^iacp/frontend/src/.*\.(ts|tsx|css|json)$
+        pass_filenames: true
+      - id: backend-smoke
+        name: pytest 快速子集（手动触发）
+        entry: bash -c 'cd iacp/backend && python -m pytest -q tests/test_permission_matrix.py tests/test_kms.py tests/test_race_semantic.py'
+        language: system
+        pass_filenames: false
+        stages: [manual]

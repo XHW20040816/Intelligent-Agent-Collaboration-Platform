@@ -1,0 +1,90 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: iacp-config
+  namespace: iacp
+data:
+  # 生产模式：缺少 JWT_SECRET_KEY / BOOTSTRAP_ADMIN_TOKEN 等关键配置时
+  # 直接拒绝启动，而不是静默退化为进程内随机密钥或开放注册
+  ENVIRONMENT: production
+  REDIS_URL: redis://redis:6379/0
+  # 双执行面：Web 只路由，Flash/Pro 由独立 Worker 执行
+  EXECUTION_MODE: external
+  EVENT_BUS: kafka
+  # 生产必须使用托管 Kafka（或至少 3 broker 的自建集群，主题副本数 >= 3）；
+  # 多个地址用逗号分隔。下面的 kafka:9092 仅对应 infra-dev 演示集群。
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_CONSUMER_GROUP: iacp-pro
+  # 托管 Kafka 认证：PLAINTEXT / SASL_PLAINTEXT / SASL_SSL / SSL
+  KAFKA_SECURITY_PROTOCOL: PLAINTEXT
+  KAFKA_SASL_MECHANISM: PLAIN
+  # KAFKA_SASL_USERNAME / KAFKA_SASL_PASSWORD 放 iacp-secrets
+  KAFKA_TOPIC_EXECUTION_REQUESTED: iacp.execution.requested
+  KAFKA_TOPIC_EXECUTION_CANCEL: iacp.execution.cancel_requested
+  KAFKA_TOPIC_TASK_STATUS: iacp.task.status_changed
+  KAFKA_TOPIC_KNOWLEDGE_REQUESTED: iacp.knowledge.organize_requested
+  KAFKA_TOPIC_ONTOLOGY_CHANGED: iacp.ontology.changed
+  PRO_LANGGRAPH_ENABLED: "true"
+  # 7.2 Pro 模型统一：profile=pro 的模型调用经 LangChain，依赖缺失时回落原版封装
+  PRO_LANGCHAIN_ENABLED: "true"
+  # AutoGen / CrewAI 是真实执行路径，不是"装了包就算实现"：这里开启开关，
+  # 但真正调用还要求「前端 Agents 页注册过 model/api_key」——没有凭据时
+  # plan_with_review / generate_document 会明确回落内置流程，并在返回值里
+  # 标注 backend=builtin-debate / builtin-pipeline，不谎报使用了框架。
+  # 关闭它们只会让三个真实实现变成死代码，所以默认开启，由凭据做闸门。
+  PRO_AUTOGEN_ENABLED: "true"
+  PRO_CREWAI_ENABLED: "true"
+  # 规划/审查节点：开启后 Pro 任务在 build_or_load_plan 阶段真的跑一次
+  # 规划者/审查者讨论（AutoGen 群聊或内置流程），结论写入 Checkpoint。
+  PRO_PLAN_REVIEW_ENABLED: "true"
+  # Agent 侧的模型代理令牌有效期。Doc Agent 的 CrewAI 是四阶段串行
+  # （提纲→正文→审查→修订），每阶段一次模型调用；默认 900s 对长文档偏紧，
+  # 令牌在第三、四阶段过期只会表现为"流水线失败、回退单次调用"——功能看着
+  # 还在，多阶段白跑。给到 1800s，与 PRO_EXTENSION_TIMEOUT_SECONDS 的量级匹配。
+  AGENT_LLM_PROXY_TOKEN_TTL: "1800"
+  PRO_REPAIR_MAX_ROUNDS: "2"
+  PRO_EXTENSION_TIMEOUT_SECONDS: "120"
+  NEO4J_ENABLED: "true"
+  # 社区版单副本：图是派生索引，丢了靠 scripts/neo4j_rebuild.py 从事件重建。
+  # 需要多副本/因果集群时改用 components/neo4j-managed（托管 Aura/企业版），
+  # 那时 NEO4J_MANAGED 置 true，集群内不再部署 neo4j StatefulSet。
+  NEO4J_MANAGED: "false"
+  NEO4J_URI: bolt://neo4j:7687
+  NEO4J_USER: neo4j
+  CORS_ORIGINS: https://iacp.example.com
+  # 公开注册：生产基线关闭自助注册，账号由管理员在 Users 页开通。
+  # 需要在公网开放注册时显式置 "true"（并建议同时设置
+  # REGISTRATION_EMAIL_DOMAINS 限定邮箱域）。首个管理员引导不受此开关影响，
+  # 仍由 iacp-secrets 里的 BOOTSTRAP_ADMIN_TOKEN 把关。
+  ALLOW_REGISTRATION: "false"
+  # Agent 自注册只接受内网来源：共享 AGENT_TOKEN 泄露时，公网调用方无法
+  # 用它抢占尚未注册的内置 Agent 名称。Agent 部署在集群外网段时置 "false"。
+  AGENT_REGISTER_INTERNAL_ONLY: "true"
+  # 单用户存储配额（字节，默认 2GB）：项目产物与分片临时文件共用
+  # iacp-uploads 卷，不设上限时一个账号可循环写入把卷写满，导致所有租户
+  # 落盘/DB 写入失败。置 "0" 关闭限制；上限不能超过 2147483647
+  # （projects.total_size 是 32 位整型列）。调大前先确认 PVC 容量与告警。
+  USER_STORAGE_QUOTA_BYTES: "2000000000"
+  # HTTPS 链路必须开启：HttpOnly Cookie 仅经 TLS 传输，防中间人降级窃取
+  COOKIE_SECURE: "true"
+  # 部署在 Ingress/nginx 之后：信任其注入的 X-Real-IP / X-Forwarded-For
+  TRUST_PROXY_HEADERS: "true"
+  DOCS_ENABLED: "false"
+  # uvicorn worker 数。刻意不是 4：api 镜像里有 torch / chromadb / sentence-transformers，
+  # kind 上实测单 worker 常驻约 0.55GiB，4 worker 直接越过 2Gi 上限被 OOMKill（exit 137）。
+  # 这里 2 worker 配 4Gi 上限，给任务期的峰值留余量；并发不够时优先加副本（HPA），
+  # 副本之间不共享内存，而 worker 是线性吃内存的纵向扩张。
+  WEB_CONCURRENCY: "2"
+  ORPHAN_REQUEUE_ENABLED: "true"
+  ORPHAN_REQUEUE_MAX_ATTEMPTS: "3"
+  # 生成代码沙箱：生产启动硬门槛（app/config.py::_ensure_sandbox_isolation）。
+  # on = 必须容器隔离（无网络、不挂载宿主目录），auto 会静默退回宿主进程；
+  # REQUIRE_LIMITS=true = 拿不到 Job Object/rlimit 就拒绝执行，不降级跑。
+  SANDBOX_DOCKER_ISOLATION: "on"
+  SANDBOX_REQUIRE_LIMITS: "true"
+  # 迁移只由 iacp-migrate Job 执行；API/Worker 启动时跳过，避免多副本 DDL 竞争
+  SKIP_MIGRATIONS: "1"
+  # Pro 过程数据保留期
+  PRO_IDEMPOTENCY_RETENTION_DAYS: "7"
+  PRO_OUTBOX_RETENTION_DAYS: "7"
+  PRO_CHECKPOINT_RETENTION_DAYS: "30"
