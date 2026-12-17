@@ -83,6 +83,14 @@ export const EN_TEXT: Record<string, string> = {
   健康检查: 'Health',
   'API 文档': 'API docs',
   意图示例: 'Examples',
+  // 权限点名称由后端 permission_registry 下发（中文 label），英文模式下按同一张表翻译
+  智能体与技能管理: 'Agents & skills',
+  知识库管理: 'Knowledge base',
+  系统配置管理: 'System settings',
+  审计日志查看: 'Audit log view',
+  审计日志清理: 'Audit log purge',
+  消息日志查看: 'Message log view',
+  意图示例管理: 'Intent examples',
   'IACP · 智能体协作平台': 'IACP · Agent collaboration platform',
   // ── 仪表盘 ─────────────────────────────────────────────
   在线智能体: 'Agents online',
