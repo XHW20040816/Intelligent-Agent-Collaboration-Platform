@@ -335,12 +335,20 @@ jobs:
         run: python -m alembic upgrade head
       - name: 启动后端
         working-directory: iacp/backend
+        # 就绪后立即退出循环；120s 还没起来就打印 uvicorn 日志并失败。
+        # 之前循环末尾是 sleep，后端崩了这一步也返回 0，错误要到
+        # “准备演示账号”才以 Connection refused 的形式露出来，看不到真实原因。
         run: |
           nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8010 > /tmp/backend.log 2>&1 &
           for i in $(seq 1 60); do
-            curl -sf http://127.0.0.1:8010/health && break
+            if curl -sf http://127.0.0.1:8010/health >/dev/null; then
+              exit 0
+            fi
             sleep 2
           done
+          echo "::error::后端 120s 内未就绪，以下是启动日志"
+          cat /tmp/backend.log
+          exit 1
       - name: 准备演示账号
         working-directory: iacp/backend
         run: python scripts/seed_e2e_users.py

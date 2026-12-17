@@ -31,9 +31,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 from app.core.experiment_stats import wilson_interval  # noqa: E402
-from harness import empirical_game as eg  # noqa: E402
 from app.pro import orchestration_policy as policy  # noqa: E402
 from app.pro import payoff  # noqa: E402
+from harness import empirical_game as eg  # noqa: E402
 
 ARM_ACTIONS: dict[str, dict[str, str]] = {
     "baseline": {"planner": "bare", "review": "off", "repair": "off"},

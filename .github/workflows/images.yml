@@ -73,7 +73,13 @@ jobs:
         id: meta
         run: |
           # GHCR 要求全小写：仓库名带大写时直接 push 会被拒绝
-          echo "prefix=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          # 包名带 -images 后缀：仓库重建后，上一代仓库留下的同名包
+          # （.../intelligent-agent-collaboration-platform/{backend,agents,frontend}）
+          # 仍挂旧仓库的 linkage，新仓库的 GITHUB_TOKEN 推上去只会得到
+          #   denied: permission_denied: write_package
+          # 而删除旧包需要 delete:packages scope。换成未被占用的包名即可自愈；
+          # 若日后在 Packages 设置里删掉旧包，可把 -images 去掉改回规范名。
+          echo "prefix=${REGISTRY}/${GITHUB_REPOSITORY,,}-images" >> "$GITHUB_OUTPUT"
           echo "sha_tag=sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
           echo "ref_tag=${GITHUB_REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
 

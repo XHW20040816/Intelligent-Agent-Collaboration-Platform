@@ -122,8 +122,8 @@ jobs:
       - name: 注入不可变镜像 tag
         working-directory: iacp/deploy/k8s/overlays/${{ env.OVERLAY }}
         run: |
-          # GHCR 路径必须全小写
-          PREFIX="ghcr.io/${GITHUB_REPOSITORY,,}"
+          # GHCR 路径必须全小写；-images 后缀必须与 images.yml 的 prefix 一致
+          PREFIX="ghcr.io/${GITHUB_REPOSITORY,,}-images"
           TAG="${{ steps.tag.outputs.value }}"
           kustomize edit set image iacp-backend="${PREFIX}/backend:${TAG}"
           kustomize edit set image iacp-agents="${PREFIX}/agents:${TAG}"

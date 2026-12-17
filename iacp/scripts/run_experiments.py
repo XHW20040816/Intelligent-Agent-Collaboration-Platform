@@ -230,8 +230,8 @@ async def main() -> int:
 
     import inspect
 
-    from harness.planning import run_document_experiment, run_planning_experiment
     from app.pro.graph import _pro_extension_model_config, _pro_model_caller
+    from harness.planning import run_document_experiment, run_planning_experiment
 
     model_config = None
     pinned_model = ""

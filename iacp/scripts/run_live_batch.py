@@ -52,9 +52,8 @@ async def _strict_call(cfg, messages, max_retries=5):
 
 async def run_shard(shard_idx: int, shard_total: int, args) -> dict:
     """跑一个分片：tasks[shard_idx::shard_total]，独立输出目录。"""
-    from harness.planning import load_datasets, run_planning_experiment
     from app.core.llm_client import resolve_env_model_config
-    from app.pro.llm_adapter import pro_chat_completion
+    from harness.planning import load_datasets, run_planning_experiment
 
     cfg = resolve_env_model_config()
     if cfg is None:
@@ -77,7 +76,7 @@ async def run_shard(shard_idx: int, shard_total: int, args) -> dict:
         arms.append("baseline_rubric")
 
     t0 = time.time()
-    summary = await run_planning_experiment(
+    await run_planning_experiment(
         call_model,
         record_dir,
         tasks=tasks,
