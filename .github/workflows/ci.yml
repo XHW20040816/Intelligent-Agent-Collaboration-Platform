@@ -324,6 +324,13 @@ jobs:
       - name: 安装后端依赖（哈希校验）
         working-directory: iacp/backend
         run: pip install --require-hashes -r requirements.lock
+      - name: 安装 Pro 可选依赖（与后端 job 同一口径）
+        working-directory: iacp/backend
+        # app.main 的 lifespan 会 assert_runtime_ready()：PRO_LANGGRAPH_ENABLED /
+        # PRO_LANGCHAIN_ENABLED 默认 true，缺 langgraph / langchain_openai 时
+        # 后端拒绝启动。E2E 要真起 uvicorn，就必须与后端 job、Pro 镜像同口径安装，
+        # 否则表现为 curl /health 一直不通、后续步骤 Connection refused。
+        run: pip install -r requirements-pro.txt -c requirements-base-constraints.txt
       - name: 安装前端依赖
         working-directory: iacp/frontend
         run: npm ci

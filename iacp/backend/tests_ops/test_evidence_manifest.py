@@ -18,7 +18,17 @@ import json
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 MANIFEST = Path(__file__).resolve().parents[2] / "evidence-manifest.json"
+
+# 证据清单与 evidence/ 逐格数据属于实验证据包，公开仓库不分发；
+# 缺少清单时这组栅栏无从校验，跳过而不是让整个 tests_ops 变红。
+if not MANIFEST.exists():
+    pytest.skip(
+        "iacp/evidence-manifest.json 未随仓库分发（实验证据包已排除），跳过证据清单校验",
+        allow_module_level=True,
+    )
 
 # README 对外口径（可落地判据）：三臂 90 格
 EXPECTED_DELIVERABLE = {"baseline": 8, "baseline_rubric": 21, "extension": 26}
